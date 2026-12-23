@@ -16,6 +16,7 @@ import com.photonind.vox.push.PhotonHeadlessService
 import com.photonind.vox.push.PushEvents
 import com.photonind.vox.push.PushHandler
 import com.photonind.vox.push.PushPayload
+import com.photonind.vox.secure.Pairing
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.TelecomController
 import org.junit.Assert.assertEquals
@@ -42,6 +43,8 @@ class DeviceAndPushTest {
     TelecomController.resetForTest()
     ForegroundController.resetForTest()
     EventHub.reset()
+    PushHandler.resetForTest()
+    TestSupport.pair(app) // a phone that is signed in; the pushes of one that is not are ignored (below)
   }
 
   // --- cellular mapping --------------------------------------------------------------------------------------------------------
@@ -119,6 +122,30 @@ class DeviceAndPushTest {
     assertEquals(false, v.getBoolean("hasTelephony"))
     assertEquals("out_of_service", v.getString("serviceState"))
     assertEquals("absent", v.getString("simState"))
+  }
+
+  /** December audit, APP-7: a data-only tablet has the radio and service, and perhaps an app that opens for a dial intent, but no phone to call 911 with. */
+  @Test
+  fun aTabletWithARadioForDataOnlyIsADeviceWithoutAPhone() {
+    shadowOf(app.packageManager).setSystemFeature("android.hardware.telephony", true)
+    val tm = shadowOf(app.getSystemService(TelephonyManager::class.java))
+    fun has() = (Recorder().also { PVDeviceModule(TestSupport.reactContext()).getCellularState(it) }.await().value as JavaOnlyMap)
+    assertEquals(true, has().getBoolean("hasTelephony"))
+    tm.setVoiceCapable(false)
+    assertEquals(false, has().getBoolean("hasTelephony"))
+    assertEquals("out_of_service", has().getString("serviceState"))
+  }
+
+  @Test
+  fun aDialerThatFailsInAnyWayIsSaidSoThatPhotonVoxPlacesTheCall() {
+    for ((error, code) in listOf(
+      android.content.ActivityNotFoundException() to "no_dialer", SecurityException() to "dialer_blocked", IllegalStateException() to "dialer_failed",
+    )) {
+      val context = object : com.facebook.react.bridge.BridgeReactContext(app) {
+        override fun startActivity(intent: Intent) = throw error
+      }
+      assertEquals(code, Recorder().also { PVDeviceModule(context).openDialer("911", it) }.await().code)
+    }
   }
 
   @Test
@@ -220,7 +247,11 @@ class DeviceAndPushTest {
   @Test
   fun deviceStringsResolve() {
     val m = PVDeviceModule(TestSupport.reactContext())
-    assertEquals("0.1.0", Recorder().also { m.getAppVersion(it) }.await().value)
+    // What the servers are told: the version and the commit, in vox-api's form for app_version.
+    val version = Recorder().also { m.getAppVersion(it) }.await().value as String
+    assertEquals("0.1.0+${BuildConfig.PV_COMMIT}", version)
+    assertTrue(version, Regex("^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$").matches(version))
+    assertEquals("0.1.0", DeviceNames.appVersion("0.1.0", ""))
     assertTrue((Recorder().also { m.getModel(it) }.await().value as String).isNotEmpty())
     assertTrue((Recorder().also { m.getOsVersion(it) }.await().value as String).startsWith("Android "))
     assertEquals(false, Recorder().also { m.isEmergencyNumber("911; x", it) }.await().value)
@@ -304,6 +335,53 @@ class DeviceAndPushTest {
     EventHub.attach(this) { n, _ -> got.add(n) }
     EventHub.listenerAdded("PVPush.message")
     assertEquals(listOf("PVPush.message"), got)
+  }
+
+  /** December audit, APP-4: signed out, the phone neither rings nor shows who calls, whatever still arrives and whether or not JS runs. */
+  @Test
+  fun aPhoneThatIsNotPairedIgnoresEveryPush() {
+    val prefs = app.getSharedPreferences(Pairing.PREFS, android.content.Context.MODE_PRIVATE)
+    assertTrue(Pairing.stored(app))
+    prefs.edit().clear().commit() // what PVSecureStore.clear() does at sign-out
+    assertFalse(Pairing.stored(app))
+    val got = ArrayList<String>()
+    for (js in listOf(false, true)) {
+      if (js) {
+        EventHub.attach(this) { n, _ -> got.add(n) }
+        EventHub.listenerAdded("PVPush.message")
+      }
+      PushHandler.onMessage(app, mapOf("t" to "call", "c" to "p9", "name" to "Ada", "n" to "201"))
+      PushHandler.onMessage(app, mapOf("t" to "cancel", "c" to "p9"))
+    }
+    assertEquals(0, TelecomController.get(app).registry.size())
+    assertEquals(0, shadowOf(app.getSystemService(android.telecom.TelecomManager::class.java)).allIncomingCalls.size)
+    assertNull(shadowOf(app).nextStartedService)
+    assertEquals(emptyList<String>(), got)
+    // paired again: the same push rings
+    TestSupport.pair(app)
+    PushHandler.onMessage(app, mapOf("t" to "call", "c" to "p10", "name" to "Ada", "n" to "201"))
+    assertEquals(listOf("PVPush.message"), got)
+  }
+
+  /** The check reads the entry the app really writes: the slot of contract.ts's `device_id` in PVSecureStore's own file. */
+  @Test
+  fun thePairingCheckFollowsTheSecureStore() {
+    val store = com.photonind.vox.secure.SecureStore(app.getSharedPreferences(Pairing.PREFS, android.content.Context.MODE_PRIVATE), SoftKeys())
+    store.clear()
+    assertFalse(Pairing.stored(app))
+    store.set("line", "x")
+    assertFalse(Pairing.stored(app))
+    store.set("device_id", "d-1")
+    assertTrue(Pairing.stored(app))
+    store.clear()
+    assertFalse(Pairing.stored(app))
+  }
+
+  @Test
+  fun deleteTokenResolvesWithoutFirebase() {
+    org.junit.Assume.assumeFalse("built with google-services.json", BuildConfig.FIREBASE_CONFIGURED)
+    val m = PVPushModule(TestSupport.reactContext())
+    assertTrue(Recorder().also { m.deleteToken(it) }.await().resolved)
   }
 
   @Test

@@ -72,4 +72,7 @@ object DeviceNames {
   }
 
   fun osVersion(release: String?, sdk: Int): String = "Android ${(release ?: "").ifEmpty { "?" }} (API $sdk)"
+
+  /** "0.1.0+1a2b3c4d5e": the version and the commit it was built from ("" when unknown), in the form the servers take as app_version. */
+  fun appVersion(version: String, commit: String): String = if (commit.isEmpty()) version else "$version+$commit"
 }

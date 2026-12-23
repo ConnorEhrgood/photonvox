@@ -80,3 +80,21 @@ If sign-in answers 401 later: the first thing to check is that the token carries
 (a debug build shows both on screen), and that the app type is JWT.
 
 The web client (399485154533310467) and pairing by code are not touched.
+
+## 6. A return address no other app can claim (December audit, APP-16)
+
+The redirect `com.photonind.vox:/auth/callback` is a scheme any app on the phone may declare too. PKCE makes a stolen answer useless, but another app could start
+a sign-in of its own as "PhotonVox Android" and be handed the answer. A verified https link (Android App Link) closes that: Android gives it only to the app the
+host names. The app side is built and off until a build names the host. To switch it on, in this order:
+
+1. **The release key exists** ([ANDROID-RELEASE.md](ANDROID-RELEASE.md)). The host's file names the key's certificate; a build with the public debug key must never be named there.
+2. **The host serves two things** (a Photon host with a public certificate, for example the web app's; server work, not in this repo's app folder):
+   - `https://<host>/.well-known/assetlinks.json`, `application/json`, no redirect:
+     `[{"relation": ["delegate_permission/common.handle_all_urls"], "target": {"namespace": "android_app", "package_name": "com.photonind.vox", "sha256_cert_fingerprints": ["<the release certificate's SHA-256, AA:BB:...>"]}}]`
+   - `https://<host>/android/auth/callback`: a plain page, "Go back to the PhotonVox app", for the phone where the link was not verified. It must not log or forward its query.
+3. **PhotonID**: on the client "PhotonVox Android" add the redirect URI `https://<host>/android/auth/callback`. Keep the old one while phones still have an old build.
+4. **Build** with `--oidc-redirect-host <host>`. Such a build uses the link only and ignores an answer that comes through the scheme.
+5. Check on a phone: `adb shell pm get-app-links com.photonind.vox` says `verified` for the host; then sign in.
+6. **When every phone has the new build, remove `com.photonind.vox:/auth/callback` from the client in PhotonID.** Only this step closes the finding.
+
+Way back: build without the option (the old URI must still be registered).

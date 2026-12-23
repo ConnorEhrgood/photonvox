@@ -43,6 +43,24 @@ class IncomingCallNotifier(private val context: Context) {
       Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         .putExtra(EXTRA_ACTION, ACTION_ANSWER).putExtra(EXTRA_CALL_ID, callId).putExtra(EXTRA_TOKEN, token)
 
+    /** The channel calls ring on, made when it is not there yet. After that it is the person's: only they can change it, in the phone's settings. */
+    fun ensureChannel(nm: NotificationManager): NotificationChannel? {
+      nm.getNotificationChannel(CHANNEL)?.let { return it }
+      val ch = NotificationChannel(CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+        description = "Rings when someone calls you on PhotonVox"
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        setShowBadge(false)
+        enableVibration(true)
+        vibrationPattern = longArrayOf(0, 700, 500, 700, 500)
+        setSound(
+          RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+          AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+        )
+      }
+      nm.createNotificationChannel(ch)
+      return nm.getNotificationChannel(CHANNEL)
+    }
+
     /** Request codes: three per notification, never reused in this process, so no two PendingIntents are the same intent. */
     private val codes = AtomicInteger(1000)
     private val random = SecureRandom()
@@ -60,24 +78,8 @@ class IncomingCallNotifier(private val context: Context) {
 
   private val nm: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
 
-  private fun ensureChannel() {
-    if (nm.getNotificationChannel(CHANNEL) != null) return
-    val ch = NotificationChannel(CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
-      description = "Rings when someone calls you on PhotonVox"
-      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-      setShowBadge(false)
-      enableVibration(true)
-      vibrationPattern = longArrayOf(0, 700, 500, 700, 500)
-      setSound(
-        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-      )
-    }
-    nm.createNotificationChannel(ch)
-  }
-
   fun show(info: CallInfo) {
-    ensureChannel()
+    ensureChannel(nm)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     val code = codes.getAndAdd(3)
     val token = newToken()

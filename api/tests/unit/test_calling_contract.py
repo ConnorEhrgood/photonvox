@@ -333,9 +333,10 @@ def signing_string(label: str, fields_: Dict[str, Any]) -> str:
 
 def test_the_labels_and_field_orders_are_the_specs():
     assert VECTORS["labels"] == {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1",
-                                 "push": "photonvox-push.v1"}
+                                 "push": "photonvox-push.v1", "sign_out": "photonvox-sign-out.v1", "report": "photonvox-report.v1"}
     assert VECTORS["fields"] == {"connect": ["device_id", "nonce", "host"], "enroll": ["tenant_id", "user_key", "key_sha256", "t"],
-                                 "pair": ["code", "key_sha256", "t"], "push": ["device_id", "kind", "token_sha256", "t"]}
+                                 "pair": ["code", "key_sha256", "t"], "push": ["device_id", "kind", "token_sha256", "t"],
+                                 "sign_out": ["device_id", "t"], "report": ["device_id", "report_sha256", "t"]}
 
 
 @pytest.mark.parametrize("name", ["device", "other"])

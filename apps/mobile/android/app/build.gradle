@@ -13,8 +13,69 @@ if (firebaseConfigured) {
 def pvProp = { String name -> (project.findProperty(name) ?: "").toString().trim() }
 // The gateway's pins: -Pphotonvox.gatewayPins (the demo script's name) or -Pphotonvox.gatewaySpkiPins (the contract's), comma separated.
 def pvPins = pvProp("photonvox.gatewayPins") ?: pvProp("photonvox.gatewaySpkiPins")
+def pvRedirectHost = pvProp("photonvox.oidcRedirectHost").toLowerCase()
+if (pvRedirectHost && !(pvRedirectHost ==~ /[a-z0-9-]+(\.[a-z0-9-]+)+/)) throw new GradleException("photonvox.oidcRedirectHost must be a host name such as app.example.com")
 def pvAbis = (project.findProperty("reactNativeArchitectures") ?: "arm64-v8a").toString().split(",").collect { it.trim() }.findAll { it }
 def pvQuote = { String v -> '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' }
+
+// The version comes from git, so no two builds of different code carry the same number (docs/ANDROID-RELEASE.md): the version code is the commit's
+// UTC time as yyDDDHHMM (it always rises and stays far under Android's limit), and the commit's short hash is shown in Settings and sent to the server.
+// Changes that are not committed add "-dirty". Without git (a source archive) the code is 1 and the commit is empty.
+def pvGit = { String... args ->
+    try {
+        def r = providers.exec {
+            workingDir = rootDir
+            environment("TZ", "UTC")
+            commandLine(["git", *args])
+            ignoreExitValue = true
+        }
+        return r.result.get().exitValue == 0 ? r.standardOutput.asText.get().trim() : ""
+    } catch (Exception ignored) {
+        return ""
+    }
+}
+def pvCommitTime = pvGit("log", "-1", "--date=format-local:%y%j%H%M", "--format=%cd")
+def pvVersionCode = pvCommitTime ==~ /\d{9}/ ? pvCommitTime.toInteger() : 1
+def pvCommit = pvGit("rev-parse", "--short=10", "HEAD")
+if (pvCommit && pvGit("status", "--porcelain", "--", "..", "../../../packages/calling")) pvCommit += "-dirty"
+
+// The release key lives OUTSIDE the repo and is named by these properties, only on the machine that makes releases (docs/ANDROID-RELEASE.md). The
+// password is read from a file, so it is never on a command line. Without the key every release package task fails; there is no fallback key.
+def pvReleaseKeystore = pvProp("photonvox.releaseKeystore")
+def pvReleasePasswordFile = pvProp("photonvox.releasePasswordFile")
+def pvReleaseKeyAlias = pvProp("photonvox.releaseKeyAlias") ?: "photonvox"
+def pvReleasePassword = { -> new File(pvReleasePasswordFile).getText("UTF-8").readLines()[0]?.trim() ?: "" }
+// null when the key can sign a release, else why it can't. Never says anything about the password itself.
+def pvReleaseKeyProblem = { ->
+    if (!pvReleaseKeystore || !pvReleasePasswordFile) return "photonvox.releaseKeystore and photonvox.releasePasswordFile are not set"
+    def store = new File(pvReleaseKeystore)
+    def password = new File(pvReleasePasswordFile)
+    if (!store.isAbsolute() || !password.isAbsolute()) return "the release keystore and its password file must be absolute paths"
+    if (!store.isFile()) return "there is no release keystore at ${store}"
+    if (!password.isFile()) return "there is no password file at ${password}"
+    def repo = rootDir.toPath().resolve("../../..").toRealPath()
+    if (store.toPath().toRealPath().startsWith(repo) || password.toPath().toRealPath().startsWith(repo)) return "the release key and its password must be kept outside the repo"
+    def certificate = { File f, String pass, String alias ->
+        java.security.KeyStore.getInstance(f, pass.toCharArray()).getCertificate(alias)
+    }
+    try {
+        def cert = certificate(store, pvReleasePassword(), pvReleaseKeyAlias)
+        if (cert == null) return "the release keystore has no key named '${pvReleaseKeyAlias}' (photonvox.releaseKeyAlias)"
+        def debugCert = certificate(file("debug.keystore"), "android", "androiddebugkey")
+        if (cert == debugCert || cert.subjectX500Principal.name.contains("CN=Android Debug")) return "that is Android's public debug key, which anyone can sign with"
+    } catch (Exception e) {
+        return "the release keystore can't be opened with that password file (${e.class.simpleName})"
+    }
+    return null
+}
+// Refused before anything is built. Compiling and testing the release variant needs no key.
+gradle.taskGraph.whenReady { graph ->
+    def packaging = ["assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle", "packageReleaseUniversalApk", "signReleaseBundle", "installRelease"]
+    if (graph.allTasks.any { it.project == project && it.name in packaging }) {
+        def problem = pvReleaseKeyProblem()
+        if (problem) throw new GradleException("No release build without the release key: ${problem}. See docs/ANDROID-RELEASE.md. For a demo APK use assembleDebug.")
+    }
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -99,8 +160,11 @@ android {
         applicationId "com.photonind.vox"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode pvVersionCode
         versionName "0.1.0"
+        buildConfigField "String", "PV_COMMIT", pvQuote(pvCommit)
+        // React Native's developer support (it loads code from a server on localhost) only where it is asked for: -PpvDevServer, in a debug build.
+        buildConfigField "boolean", "PV_DEV_SERVER", "false"
         buildConfigField "String", "PV_API_ORIGIN", pvQuote(pvProp("photonvox.apiOrigin"))
         buildConfigField "String", "PV_GATEWAY_URL", pvQuote(pvProp("photonvox.gatewayUrl"))
         buildConfigField "String", "PV_GATEWAY_SPKI_PINS", pvQuote(pvPins)
@@ -108,6 +172,9 @@ android {
         buildConfigField "String", "PV_OIDC_ISSUER", pvQuote(pvProp("photonvox.oidcIssuer"))
         buildConfigField "String", "PV_OIDC_CLIENT_ID", pvQuote(pvProp("photonvox.oidcClientId"))
         buildConfigField "String", "PV_OIDC_PROJECT", pvQuote(pvProp("photonvox.oidcProject"))
+        // The host of the verified link the browser comes back through (docs/A3-SIGNIN.md section 6); empty: the app's own scheme.
+        buildConfigField "String", "PV_OIDC_REDIRECT_HOST", pvQuote(pvRedirectHost)
+        manifestPlaceholders = [pvRedirectHost: pvRedirectHost]
         buildConfigField "boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString()
         // Only the ABIs the app builds (gradle.properties reactNativeArchitectures): react-native-webrtc's AAR carries every ABI.
         ndk { abiFilters.addAll(pvAbis) }
@@ -130,18 +197,33 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            // Empty without the key; pvReleaseKeyProblem then stops the build before a package is made.
+            if (pvReleaseKeystore && pvReleasePasswordFile && new File(pvReleaseKeystore).isFile() && new File(pvReleasePasswordFile).isFile()) {
+                storeFile new File(pvReleaseKeystore)
+                storePassword pvReleasePassword()
+                keyAlias pvReleaseKeyAlias
+                keyPassword pvReleasePassword()
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            buildConfigField "boolean", "PV_DEV_SERVER", project.hasProperty("pvDevServer").toString()
         }
         release {
-            // The release signing key and the Play upload key come with GATE A3a (docs/A3-ANDROID.md); until then a release build is
-            // signed with the committed debug keystore so it installs. It has no cleartext allowance (src/debug only).
-            signingConfig signingConfigs.debug
+            // Never the debug key: it is public, and an app signed with it can be replaced by anyone's. No cleartext either (src/debug only).
+            signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
+    }
+}
+
+if (pvRedirectHost) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/applink/AndroidManifest.xml")
     }
 }
 

@@ -117,6 +117,9 @@ object CallDisplay {
   }
 }
 
+/** Why a call stopped ringing here, as a cancel push says it: the caller hung up, another phone of the line answered, or (an older gateway) not said. */
+enum class CancelReason { GONE, ANSWERED, UNKNOWN }
+
 /** Foreground-service types for the demo's service (docs/A3-ANDROID.md, PVForeground). Plain ints so the logic runs on the JVM. */
 object ForegroundTypes {
   const val PHONE_CALL = 4 // ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL (API 29)
@@ -158,6 +161,8 @@ class ForegroundPolicy {
   }
 
   @Synchronized fun wanted(): Boolean = calls > 0 || stay
+
+  @Synchronized fun staying(): Boolean = stay
 }
 
 /** Which runtime permissions PVTelecom.requestPermissions still has to ask for. */

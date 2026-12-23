@@ -134,6 +134,7 @@ setAudioRoute(route: 'earpiece'|'speaker'|'bluetooth'): Promise<void>           
 getAudioRoutes(): Promise<{current: AudioRoute, available: AudioRoute[]}>
 setRingback(on: boolean): Promise<void>      // the local ringback tone of an outgoing call (section 12)
 requestPermissions(): Promise<{microphone, notifications, fullScreenIntent, phoneState: 'granted'|'denied'}>
+getRingState(): Promise<{notifications, channel, fullScreenIntent, background, stayConnected, pauseIfUnused}>; openRingSettings(what): Promise<void>; clearMissedCalls(): Promise<void>  // A3-RINGING-AND-911.md
 ```
 Events: `answer {callId}`, `reject {callId}`, `disconnect {callId}`, `hold {callId}`, `unhold {callId}`, `mute {muted}`,
 `audioRoute {current, available}`. For a self-managed account Telecom draws no UI: it hands the app the incoming-call notification, and the
@@ -142,7 +143,7 @@ POST_NOTIFICATIONS and READ_PHONE_STATE; the full-screen-intent access (Android 
 `'denied'` until the next call. Kotlin: `registerPhoneAccount(promise)`, `reportIncomingCall(call: ReadableMap, promise)`,
 `startOutgoingCall(call: ReadableMap, promise)`, `setActive(callId: String, promise)`, `setHeld(callId: String, promise)`,
 `endCall(callId: String, reason: String, promise)`, `setMuted(muted: Boolean, promise)`, `setAudioRoute(route: String, promise)`,
-`getAudioRoutes(promise)`, `setRingback(on: Boolean, promise)`, `requestPermissions(promise)`.
+`getAudioRoutes(promise)`, `setRingback(on: Boolean, promise)`, `requestPermissions(promise)`, `getRingState(promise)`, `openRingSettings(what: String, promise)`, `clearMissedCalls(promise)`.
 
 ### PVForeground: the foreground service
 
@@ -161,14 +162,14 @@ isEmergencyNumber(number: string): Promise<boolean>   // TelephonyManager (API 2
 openDialer(number: string): Promise<void>             // ACTION_DIAL only, never ACTION_CALL
 getModel(): Promise<string>
 getOsVersion(): Promise<string>
-getAppVersion(): Promise<string>
+getAppVersion(): Promise<string>      // '0.1.0+<commit>'
 requestUnlock(): Promise<boolean>   // true when the keyguard is not showing or the person unlocks it (section 12)
 randomBytes(count: number): Promise<string>   // 16..64 bytes from SecureRandom, base64url; else rejects invalid_count (the PhotonID sign-in's PKCE)
 openBrowser(url: string): Promise<void>       // ACTION_VIEW, BROWSABLE; only an https page on the PhotonID issuer's host (A3-SIGNIN.md); invalid_url, no_browser, browser_blocked
 ```
 Kotlin: `getCellularState(promise)`, `isEmergencyNumber(number: String, promise)`, `openDialer(number: String, promise)`, `getModel(promise)`,
 `getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`, `randomBytes(count: Int, promise)`, `openBrowser(url: String, promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
-is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, oidcIssuer, oidcClientId, oidcProject}` from BuildConfig, and works in
+is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, commit, oidcIssuer, oidcClientId, oidcProject, oidcRedirectHost}` from BuildConfig, and works in
 the M0 stub. `adapters.ts` `routeDeviceState(cell, osSaysEmergency?)` makes the calling package's `DeviceState` (`power_off` reads `radio_off`;
 an unknown SIM reads `absent`, which never blocks a handoff).
 
@@ -176,8 +177,9 @@ an unknown SIM reads `absent`, which never blocks a handoff).
 
 ```ts
 getToken(): Promise<string | null>   // null when Firebase is not configured in this build (and never an error for that)
+deleteToken(): Promise<void>         // signing out: the push address stops working; resolves whatever happened
 ```
-Events: `token {token}`, `message {data: Record<string, string>}`. Kotlin: `getToken(promise)`; `push/PushEvents.sink` is where
+Events: `token {token}`, `message {data: Record<string, string>}` (none while the phone is not paired). Kotlin: `getToken(promise)`, `deleteToken(promise)`; `push/PushEvents.sink` is where
 `PhotonMessagingService` hands tokens and messages (the `firebase` source set; the `nofirebase` one is an empty service).
 
 ### The push message (the gateway's contract with PVPush; lane G, as built; [A3-PUSH.md](A3-PUSH.md))
@@ -187,7 +189,7 @@ An FCM **data** message, `android.priority` HIGH, `ttl` 30 s, `collapse_key` = t
 | `t` | other keys | The app does |
 |---|---|---|
 | `call` | `c` the call id (a lower-case UUID: exactly the `call_id` of the `ring` that follows), `n` the caller's number (`from.number`), `name` the caller's name (left out when none) | `PVTelecom.reportIncomingCall({callId: c, number: n, name})` at once, then connect (`PVSocket`) and claim it |
-| `cancel` | `c` | `PVTelecom.endCall(c, 'remote')`; no socket needed |
+| `cancel` | `c`, `r` (`gone` the caller hung up, `answered` another phone took it; an older gateway leaves it out) | `PVTelecom.endCall(c, 'remote')`; no socket needed; `r` decides what the missed call leaves behind |
 
 **Claiming:** the gateway holds the INVITE (180 to the caller at once) up to FreeSWITCH's own CANCEL (the extension's ring time). When the device
 connects (`connect`, then `ready`; `ready.calls` does **not** list the held call), the gateway sends `ring {call_id: c, from, sdp, ice}` straight
@@ -212,13 +214,13 @@ empty property means "not set", never a guessed default.
 - **Cleartext HTTP** (a dev vox-api on a LAN address) is allowed by `src/debug/` only (a network security config and
   `usesCleartextTraffic`). `src/main` says `usesCleartextTraffic="false"` and has no network security config; a Jest test pins that.
 - **Debug builds embed the JS bundle** (no Metro needed on the phone); `-PpvDevServer` builds the usual Metro-loading debug app.
-- Signing: the committed standard `debug.keystore` signs debug builds, so a new APK upgrades the last one in place. The release build is
-  signed with it too until the upload/release key exists (GATE A3a).
+- Signing: the committed standard `debug.keystore` signs debug builds, so a new APK upgrades the last one in place. A release is signed with Photon's own
+  key, kept outside the repo, or not made at all; the version code and commit come from git: [ANDROID-RELEASE.md](ANDROID-RELEASE.md) (also pins and the certificate's renewal).
 - Permissions (the Firebase variant was built once with a made-up `google-services.json` to prove it compiles; the real file has not been
   seen): INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, VIBRATE, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH_CONNECT, MANAGE_OWN_CALLS,
-  POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`). **No CALL_PHONE.**
-  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it). React Native adds SYSTEM_ALERT_WINDOW and
-  ACCESS_LOCAL_NETWORK (Android 17's local-network access, for a LAN dev server) to **debug builds only**; the release APK has neither.
+  POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`), RECEIVE_BOOT_COMPLETED. **No CALL_PHONE.**
+  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it). React Native adds
+  ACCESS_LOCAL_NETWORK (Android 17's local-network access, for a LAN dev server) to **debug builds only**; the release APK lacks it. SYSTEM_ALERT_WINDOW is removed everywhere.
 
 ## 5. Tests without an emulator
 
@@ -287,7 +289,7 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 5. **The FCM service account** (HTTP v1 key) for the gateway hosts: a secret in `~/keys`, Bitwarden and one other place, never in the repo;
    `gateway/install.sh … --fcm-service-account <file>` puts it on an engine (root 0600; A3-PUSH.md section 4).
 6. **Google Play Console** as an organization (Photon's legal entity and D-U-N-S, question 13) and the **upload key**, held like
-   PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track; the `release` build then gets its own signing config.
+   PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track (the `release` build's signing: [ANDROID-RELEASE.md](ANDROID-RELEASE.md) section 2).
 7. Later, with A4: the test emergency number (GATE A4b), and the release-build check that no test number is in a release bundle.
 
 ## 9. As built: native modules (lane N, 2026-12-20)
@@ -373,7 +375,7 @@ resume/mute; `audioRoute` -> the call screen. Telecom refusing to ring declines 
 
 **911.** Every dial reads `PVDevice.getCellularState` and `isEmergencyNumber` (each bounded to 1 s; on a failure, a phone with service) and runs
 `route()`. `handoff` calls `PVDevice.openDialer` and nothing else: not the engine, Telecom, the permission prompt or the gateway (tests assert no
-frame, no id, no peer). `voip911` (no radio or no service) goes to the engine at once. Nothing waits on a permission: the hub's own microphone check
+frame, no id, no peer); if the dialer can't be opened, PhotonVox places the call itself (with the notice before first use, the true banners and the reports: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md)). `voip911` (no radio or no service) goes to the engine at once. Nothing waits on a permission: the hub's own microphone check
 is skipped, and `requestMicrophone` (what the media adapter calls before `getUserMedia`) never opens the Telecom permission flow while an
 emergency call is up. A microphone that is not already allowed answers `false`, the engine places the call receive-only and tells the person
 (`no_microphone`). Tested with the real `rnMedia` wired to the hub (`__tests__/hub.test.ts`), not only with `FakeMedia`. **Telecom is told an
@@ -413,9 +415,9 @@ phone is for the phone.
 
 **Screens** (system light/dark, 56 dp targets): Pair (+ an emergency button that only opens the dialer); Dialer (keypad, number field, parked-call
 picker); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up,
-timer, line label, the engine's notices, urgent ones for emergency calls); Recents (this session's calls, call back); People (presence by
+timer, line label, the engine's notices, urgent ones for emergency calls); Recents (the last 100 calls, call back); People (presence by
 extension: names need a PhotonID token the device does not have); Settings (account, Stay connected, microphone, server fields, version, diagnostics,
-sign out). Paste is the text field's long-press (no clipboard module). **Stay connected:** `PVForeground.start/stop`; the client stays up in the
+sign out). Paste is the text field's long-press (no clipboard module). **Stay connected** (after an update or restart: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md) section 4): `PVForeground.start/stop`; the client stays up in the
 background (otherwise it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
 
 **Dependencies added** (versions at least two weeks old): `@testing-library/react-native` 13.3.3 (dev; 14 needs a new renderer package) and

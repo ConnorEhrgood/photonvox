@@ -122,7 +122,7 @@ export async function finishSignIn(d: SignInDeps, url: string, begun?: () => voi
   if (d.now() - pending.startedAt > PENDING_MS || d.now() < pending.startedAt - 60_000) throw new SignInError('expired')
   // Where the code goes is checked again against the build: a stored value is not trusted on its own.
   if (pending.issuer !== d.config.issuer || originOf(pending.tokenEndpoint) !== originOf(d.config.issuer)) throw new SignInError('expired')
-  const { code } = parseCallback(url, pending.state)
+  const { code } = parseCallback(url, pending.state, d.config.redirect)
   return exchangeCode(d.fetch, pending.tokenEndpoint, d.config, code, pending.verifier, d.timeoutMs === undefined ? undefined : Math.min(d.timeoutMs, 15_000))
 }
 

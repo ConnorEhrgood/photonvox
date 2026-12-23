@@ -41,6 +41,16 @@ describe('build-demo-apk.sh', () => {
     expect(run('--dry-run', '--pins', PIN, '--target-sdk', '37').stdout).toContain('-PpvTargetSdk=37')
   })
 
+  test('a pin file may hold the spare key too, one pin per line; a single pin is said to be a risk', () => {
+    const two = join(dir, 'two.pin')
+    writeFileSync(two, `${PIN}\n${PIN.replace('AbCd', 'ZyXw')}\n`)
+    const r = run('--dry-run', '--pin-file', two)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('<2 pin(s)>')
+    expect(r.stderr).not.toContain('only one pin')
+    expect(run('--dry-run', '--pin-file', pinFile).stderr).toContain('only one pin')
+  })
+
   test.each([
     [['--pins', 'not-a-pin'], 'a pin is not the base64'],
     [['--pins', PIN, '--gateway-url', 'ws://10.10.0.60:8443/v1/device'], 'wss://'],
@@ -63,6 +73,10 @@ describe('build-demo-apk.sh', () => {
     expect(r.status).toBe(0)
     expect(r.stdout).toContain('-Pphotonvox.oidcIssuer=https://id.photonind.com -Pphotonvox.oidcClientId=123456789012345678 -Pphotonvox.oidcProject=399485154214543363')
     expect(r.stderr).toContain('PhotonID sign-in via id.photonind.com')
+    expect(r.stdout).not.toContain('oidcRedirectHost')
+    const link = run('--dry-run', '--pins', PIN, '--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012345678', '--oidc-project', '399485154214543363', '--oidc-redirect-host', 'app.vox.example')
+    expect(link.stdout).toContain('-Pphotonvox.oidcRedirectHost=app.vox.example')
+    expect(run('--dry-run', '--pins', PIN, '--oidc-redirect-host', 'app.vox.example').status).toBe(1) // not without the sign-in
     expect(r.stdout + r.stderr).not.toContain(PIN)
   })
 

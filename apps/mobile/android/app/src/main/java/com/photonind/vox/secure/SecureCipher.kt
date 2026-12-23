@@ -2,7 +2,6 @@ package com.photonind.vox.secure
 
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
-import javax.crypto.IllegalBlockSizeException
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -28,8 +27,10 @@ object SecureCipher {
 
   /**
    * The plain bytes, or null when the blob is malformed, from another version, for another name, or tampered with (the tag does not
-   * verify). A problem with the *key* is not that: [Cipher.init] throws [java.security.InvalidKeyException] (a Keystore error, maybe a
-   * passing one) and it propagates, so the caller does not mistake a busy Keystore for a bad blob and delete a good entry.
+   * verify). A problem with the *key* is not that: [Cipher.init] throws [java.security.InvalidKeyException] and, once it is running, the
+   * Android Keystore's cipher throws [javax.crypto.IllegalBlockSizeException] for every error but a bad tag (GCM has no block size to get
+   * wrong). Both may pass and both propagate, so the caller does not mistake a busy Keystore for a bad blob and delete a good entry: the
+   * pairing is one, and without it the phone stops ringing (Pairing).
    */
   fun decrypt(key: SecretKey, name: String, blob: ByteArray): ByteArray? {
     if (blob.size < 1 + IV_BYTES + TAG_BITS / 8 || blob[0] != VERSION) return null
@@ -39,8 +40,6 @@ object SecureCipher {
       cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
       cipher.doFinal(blob, 1 + IV_BYTES, blob.size - 1 - IV_BYTES)
     } catch (e: BadPaddingException) { // AEADBadTagException: tampered, swapped, or sealed with another key
-      null
-    } catch (e: IllegalBlockSizeException) {
       null
     }
   }

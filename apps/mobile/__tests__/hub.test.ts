@@ -1,14 +1,16 @@
 // The wiring (src/calling/hub.ts) over fakes: pairing, the session, Telecom <-> engine, route() on every dial, the 911 handoff, sign-out and
 // the wipe, stay connected, the network. The gateway is packages/calling's scripted one, on the fake PVSocket.
 
+import { fromBase64url, signOutString } from '@photonvox/calling'
 import { FakeMedia } from '../../../packages/calling/test/fakePeer'
 import { SECURE_KEYS } from '../src/native/contract'
 import { stubNative } from '../src/native/fakes'
-import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, EXTENSION_LABEL, extensionName, telecomReason } from '../src/calling/hub'
+import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, EXTENSION_LABEL, SIGNED_OUT_UNTOLD, extensionName, telecomReason } from '../src/calling/hub'
 import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
 import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL, TENANT } from './helpers/harness'
 import type { Harness } from './helpers/harness'
+import type { GatewayScript } from './helpers/gateway'
 import { fakeWebrtc } from './helpers/fakeWebrtc'
 import { OIDC_BUILD, TENANT2, TOKEN, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
 import type { Routes } from './helpers/signinServer'
@@ -16,6 +18,8 @@ import { APP_KEYS } from '../src/pairing/pair'
 import { SIGNIN_MESSAGES } from '../src/ui/text'
 
 const IN = uuidN(900)
+/** A gateway that never gets the phone to `ready`. */
+const SILENT: GatewayScript = { onConnect: () => 'silent' }
 const callFrames = (h: Harness): unknown[] => h.gw.frames.filter((f) => f.type === 'call' || f.type === 'pickup' || f.type === 'answer')
 const telecom = (h: Harness, id: string) => h.b.fake.telecomCalls.get(id)
 const calls = (h: Harness): string[] => h.b.fake.calls.map((c) => c[0] as string)
@@ -60,6 +64,19 @@ describe('pairing', () => {
     await h.clock.advance(10)
     expect(h.b.fake.sockets.get(1)?.spkiPinsBase64).toEqual([a, b])
     expect(h.b.fake.store.get(SECURE_KEYS.pin)).toBe(`${a},${b}`)
+  })
+
+  test("a new build's spare pin covers a phone that was paired with one pin; a build that says 'none' uses the ordinary certificate check", async () => {
+    const live = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
+    const spare = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210+/ZyXwV='
+    const link = `photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://api2.vox.example')}&p=${encodeURIComponent(live)}`
+    for (const [build, want] of [[[live, spare], [live, spare]], [['none'], []]] as const) {
+      const h = await harness({ paired: false, native: { buildConfig: { gatewaySpkiPins: [...build] } } })
+      await h.pair(link)
+      await h.clock.advance(10)
+      expect(h.b.fake.store.get(SECURE_KEYS.pin)).toBe(live)
+      expect(h.b.fake.sockets.get(1)?.spkiPinsBase64).toEqual(want)
+    }
   })
 
   test('a pairing link sets the gateway pin for the socket; the pairing keeps its api origin', async () => {
@@ -625,6 +642,17 @@ describe('911 and route()', () => {
     }
   })
 
+  test('Call tapped twice is one 911 call; a new try later is a new one', async () => {
+    const h = await harness({ native: { cellular: { hasTelephony: false } }, script: SILENT })
+    const [a, b] = (await Promise.all([h.hub.dial('911'), h.hub.dial('911')])) as Array<{ id: string }>
+    expect(b).toEqual(a)
+    expect(h.hub.snapshot().calls).toHaveLength(1)
+    expect((await h.hub.dial('933')).kind).toBe('call') // another number is another call
+    await h.clock.advance(3000)
+    expect((await h.hub.dial('911')) as { id: string }).not.toEqual(a)
+    expect(h.hub.snapshot().calls).toHaveLength(3)
+  })
+
   test('a voip911 call whose microphone is refused goes on without it, and the person is told', async () => {
     const h = await harness({ native: { cellular: { hasTelephony: false } } })
     h.media.prepare = (p) => {
@@ -688,13 +716,243 @@ describe('911 and route()', () => {
     expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
   })
 
-  test('a failing system dialer is said at once', async () => {
-    const h = await harness()
-    h.b.native.device.openDialer = async () => {
-      throw new Error('no dialer')
+  describe("the phone's dialer can't be opened (December audit, APP-7)", () => {
+    test.each([['911', 'no_dialer', '911'], ['9-911', 'dialer_blocked', '911'], ['112', 'no_dialer', '911'], ['933', 'no_dialer', '933']])(
+      'dialing %s on a paired phone with service (%s): PhotonVox places the call itself, at once, and says so',
+      async (typed, code, to) => {
+        const h = await harness({ native: { emergencyNumbers: ['112'] } })
+        h.b.fake.telecomPermissions.microphone = 'denied'
+        const asked = calls(h).filter((c) => c === 'PVTelecom.requestPermissions').length
+        h.b.fake.failNextDialer(code)
+        const o = (await h.hub.dial(typed)) as { kind: string; id: string }
+        expect(o.kind).toBe('call')
+        await h.settle()
+        expect(h.gw.of('call')).toHaveLength(1)
+        expect(h.gw.last('call')).toMatchObject({ call_id: o.id, to })
+        expect(telecom(h, o.id)?.call.number).toBe(EMERGENCY_LABEL) // and Telecom still never gets a number it could dial itself
+        expect(h.hub.snapshot().calls[0]).toMatchObject({ id: o.id, emergency: true })
+        expect(h.hub.snapshot().dialerFailedCalls).toEqual([o.id])
+        expect(calls(h).filter((c) => c === 'PVTelecom.requestPermissions')).toHaveLength(asked) // nothing asked first
+        expect(await h.hub.signOut()).toBe(false) // an emergency call like any other
+        expect(h.reports.flatMap((r) => r.events).filter((e) => e.type === 'emergency_dial')).toEqual([
+          expect.objectContaining({ number: to === '933' ? 'test_933' : 'emergency', route: 'handoff', reason: 'cellular', outcome: 'dialer_failed', fallback: true }),
+        ])
+        h.hub.hangup(o.id)
+        await h.settle()
+        // it was one refusal, not a setting: the next 911 tries the dialer first again, and an ordinary call is an ordinary call
+        expect(await h.hub.dial('911')).toEqual({ kind: 'phone', number: '911' })
+        h.media.permission = 'granted'
+        const next = (await h.hub.dial('202')) as { id: string }
+        await h.settle()
+        expect(h.gw.last('call')).toMatchObject({ to: '202' })
+        expect(telecom(h, next.id)?.call.number).toBe('202')
+      },
+    )
+
+    test('while the line is down the call is placed and waits for the line, as any emergency call does', async () => {
+      const h = await harness({ script: SILENT })
+      h.b.fake.failNextDialer()
+      const o = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      expect(h.hub.snapshot().calls[0]).toMatchObject({ id: o.id, emergency: true })
+      expect(callFrames(h)).toEqual([])
+    })
+
+    test('a phone that is not paired can only say so', async () => {
+      const h = await harness({ paired: false })
+      h.b.fake.failNextDialer()
+      expect(await h.hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
+      expect(h.hub.snapshot().recents.filter((r) => r.emergency)).toEqual([])
+      expect(h.reports).toEqual([]) // no device, nobody to tell
+    })
+
+    test('a call back still never opens the dialer nor falls back', async () => {
+      const h = await harness()
+      h.b.fake.failNextDialer()
+      expect(await h.hub.dial('911', { handoff: false })).toEqual({ kind: 'refused', reason: 'emergency' })
+      expect(h.gw.of('call')).toEqual([])
+    })
+  })
+
+  test('a phone that is not paired and reports no service still gets its own dialer: nothing else is left to try', async () => {
+    const h = await harness({ paired: false, native: { cellular: { serviceState: 'out_of_service' } } })
+    expect(await h.hub.dial('911')).toEqual({ kind: 'phone', number: '911' })
+    expect(h.b.fake.calls).toContainEqual(['PVDevice.openDialer', '911'])
+  })
+
+  describe('PhotonVox cannot carry the 911 call (review of APP-7): nobody is left with a call screen that goes away', () => {
+    const OUT = { serviceState: 'out_of_service' as const }
+    const DOWN: GatewayScript = { answer: (m) => (m.type === 'call' ? { error: 'engine_unavailable' } : undefined) }
+    const dialers = (h: Harness) => h.b.fake.calls.filter((c) => c[0] === 'PVDevice.openDialer')
+
+    test("the phone system's engine is down: a phone without service opens its own dialer, and it is said until it is dismissed or 911 is dialed again", async () => {
+      const h = await harness({ native: { cellular: OUT }, script: DOWN })
+      expect((await h.hub.dial('9911')).kind).toBe('call')
+      await h.settle()
+      expect(h.hub.snapshot().calls).toEqual([])
+      expect(dialers(h)).toEqual([['PVDevice.openDialer', '911']])
+      expect(h.hub.snapshot().emergencyFailed).toMatchObject({ number: '911' })
+      expect(h.reports.flatMap((r) => r.events).filter((e) => e.type === 'emergency_dial').map((e) => [e.route, e.outcome])).toEqual([['voip911', 'call_placed'], ['handoff', 'dialer_opened']])
+      await h.clock.advance(30_000) // once, not again and again
+      expect(dialers(h)).toHaveLength(1)
+      h.hub.dismissEmergencyFailed()
+      expect(h.hub.snapshot().emergencyFailed).toBeUndefined()
+      h.gw.script = {}
+      await h.hub.dial('911')
+      await h.settle()
+      expect(h.hub.snapshot().emergencyFailed).toBeUndefined()
+      expect(h.gw.of('call')).toHaveLength(2)
+    })
+
+    test('a tablet has no dialer to open: it is said, and nothing else happens', async () => {
+      const h = await harness({ native: { cellular: { hasTelephony: false } }, script: DOWN })
+      await h.hub.dial('911')
+      await h.settle()
+      expect(dialers(h)).toEqual([])
+      expect(h.hub.snapshot()).toMatchObject({ emergencyFailed: { number: '911' }, hasPhone: false })
+      await h.hub.signOut()
+      expect(h.hub.snapshot().emergencyFailed).toBeUndefined()
+    })
+
+    test('the dialer failed first and PhotonVox after it: the two do not hand the call back and forth', async () => {
+      const h = await harness({ script: DOWN })
+      h.b.fake.failNextDialer()
+      await h.hub.dial('911')
+      await h.settle()
+      expect(dialers(h)).toHaveLength(1)
+      expect(h.gw.of('call')).toHaveLength(1)
+      expect(h.hub.snapshot().emergencyFailed).toMatchObject({ number: '911' })
+    })
+
+    test('a call the person hangs up, and one that was answered, are no failures', async () => {
+      const h = await harness({ native: { cellular: OUT } })
+      const a = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      h.hub.hangup(a.id)
+      await h.settle()
+      const b = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      h.gw.send('answered', { call_id: b.id, sdp: 'v=0 far end' })
+      await h.settle()
+      h.gw.send('bye', { call_id: b.id, reason: 'remote_hung_up' })
+      await h.settle()
+      expect(h.hub.snapshot().calls).toEqual([])
+      expect(h.hub.snapshot().emergencyFailed).toBeUndefined()
+      expect(dialers(h)).toEqual([])
+    })
+
+    test('signed out by an admin while the call waits for the line: it is still said, on the Pair screen', async () => {
+      const h = await harness({ native: { cellular: OUT }, script: SILENT })
+      await h.hub.dial('911')
+      await h.settle()
+      h.gw.shim?.drop(4410)
+      await h.settle()
+      await h.clock.advance(10)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', calls: [], emergencyFailed: { number: '911' } })
+      expect(dialers(h)).toEqual([['PVDevice.openDialer', '911']])
+    })
+
+    test('an ordinary call that fails opens nothing', async () => {
+      const h = await harness({ script: DOWN })
+      await h.hub.dial('202')
+      await h.settle()
+      expect(dialers(h)).toEqual([])
+      expect(h.hub.snapshot().emergencyFailed).toBeUndefined()
+      expect(await h.hub.openPhone('202')).toEqual({ kind: 'refused', reason: 'invalid' })
+      expect(dialers(h)).toEqual([])
+    })
+
+    test('the line rests (the app was in the back): 911 takes it up again', async () => {
+      const h = await harness({ native: { cellular: { hasTelephony: false } } })
+      h.hub.setVisible(false)
+      expect(h.hub.snapshot().link).toBe('stopped')
+      expect((await h.hub.dial('911')).kind).toBe('call')
+      await h.settle()
+      expect(h.gw.last('call')).toMatchObject({ to: '911' })
+    })
+
+    test('the line is between two tries (up to 30 seconds): 911 tries at once', async () => {
+      let down = true
+      const h = await harness({ native: { cellular: { hasTelephony: false } }, script: { onConnect: () => (down ? 1011 : 'ready') } })
+      await h.clock.advance(120_000) // the wait between two tries has grown to 15 seconds or more
+      expect(h.hub.snapshot().link).toBe('waiting')
+      down = false
+      await h.hub.dial('911')
+      await h.settle()
+      expect(h.gw.last('call')).toMatchObject({ to: '911' }) // the clock has not moved
+    })
+
+    test('the engine refuses to try at all: the dialer, whatever service the phone shows; without one, in words', async () => {
+      for (const [cellular, want] of [[OUT, { kind: 'phone', number: '911' }], [{ hasTelephony: false }, { kind: 'refused', reason: 'offline' }]] as const) {
+        const h = await harness({ native: { cellular } })
+        ;(h.hub as unknown as { session: { engine: { dial: unknown } } }).session.engine.dial = () => ({ ok: false, reason: 'offline' })
+        expect(await h.hub.dial('911')).toEqual(want)
+      }
+    })
+
+    test("while the call waits for the line, the person's tap opens the dialer and the call goes on trying", async () => {
+      const h = await harness({ native: { cellular: OUT }, script: SILENT })
+      const o = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      expect(dialers(h)).toEqual([])
+      expect(await h.hub.openPhone('911')).toEqual({ kind: 'phone', number: '911' })
+      expect(h.hub.snapshot().calls[0]).toMatchObject({ id: o.id, emergency: true })
+      h.b.fake.failNextDialer()
+      expect(await h.hub.openPhone('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
+    })
+  })
+
+  test("Recents never calls 911: 112 was a colleague's extension, and before the phone system's list has come the OS calls it an emergency number", async () => {
+    for (const cellular of [{}, { serviceState: 'out_of_service' as const }, { hasTelephony: false }]) {
+      const h = await harness({ native: { emergencyNumbers: ['112'], cellular } })
+      await h.ring(IN, { number: '112', name: 'Ada Park' })
+      h.gw.send('cancel', { call_id: IN, reason: 'caller_gone' })
+      await h.settle()
+      expect(h.hub.snapshot().recents).toMatchObject([{ number: '112', outcome: 'missed', emergency: false }])
+      expect(await h.hub.callBack(IN)).toEqual({ kind: 'refused', reason: 'emergency' })
+      await h.settle()
+      expect(callFrames(h)).toEqual([])
+      expect(h.b.fake.calls.filter((c) => c[0] === 'PVDevice.openDialer')).toEqual([])
     }
-    expect(await h.hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
-    expect(h.hub.snapshot().recents.filter((r) => r.emergency)).toEqual([])
+  })
+
+  describe('what 911 does right now (December audit, APP-2): emergencyPath is what a dial would do', () => {
+    const OUT = { serviceState: 'out_of_service' as const }
+    test.each([
+      ['service, connected', {}, {}, 'dialer'],
+      ['service, not connected', {}, { script: SILENT }, 'dialer'],
+      ['service, not paired', {}, { paired: false }, 'dialer'],
+      ['airplane mode', { ...OUT, airplaneMode: true }, {}, 'dialer'],
+      ['emergency calls only', { serviceState: 'emergency_only' as const }, {}, 'dialer'],
+      ['no service, connected', OUT, {}, 'photonvox'],
+      ['no service, not connected', OUT, { script: SILENT }, 'none'],
+      ['no service, not paired (the dialer is the last resort)', OUT, { paired: false }, 'dialer'],
+      ['a Wi-Fi tablet, connected', { hasTelephony: false }, {}, 'photonvox'],
+      ['a Wi-Fi tablet, not paired', { hasTelephony: false }, { paired: false }, 'none'],
+    ] as const)('%s', async (_name, cellular, options, want) => {
+      const h = await harness({ ...options, native: { cellular } } as never)
+      expect(h.hub.snapshot().emergencyPath).toBe(want)
+      const o = await h.hub.dial('911')
+      if (want === 'dialer') expect(o.kind).toBe('phone')
+      if (want === 'photonvox') expect(o.kind).toBe('call')
+      if (want === 'none') expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
+    })
+
+    test('it follows the phone: coming back to the app, a new network and the open dialer read the cellular state again', async () => {
+      const h = await harness()
+      expect(h.hub.snapshot().emergencyPath).toBe('dialer')
+      h.b.fake.cellular = { hasTelephony: true, serviceState: 'out_of_service', airplaneMode: false, simState: 'ready' }
+      h.hub.setVisible(true)
+      await h.settle()
+      expect(h.hub.snapshot().emergencyPath).toBe('photonvox')
+      h.b.fake.cellular = { hasTelephony: true, serviceState: 'in_service', airplaneMode: false, simState: 'ready' }
+      h.network.emit({ connected: true, type: 'cellular' })
+      await h.settle()
+      expect(h.hub.snapshot().emergencyPath).toBe('dialer')
+      h.b.fake.failNextDialer()
+      await h.hub.dial('911')
+      expect(h.hub.snapshot().emergencyPath).toBe('photonvox') // its dialer did not open: that is what the next words must say
+    })
   })
 
   test('the device state is read fresh at each dial (no stale emergency verdict, no stale cellular state)', async () => {
@@ -792,6 +1050,90 @@ describe('sign-out and the wipe', () => {
     expect(h.hub.snapshot().phase).toBe('unpaired')
     await h.hub.signOut()
     expect(h.hub.snapshot().phase).toBe('unpaired')
+  })
+
+  describe('vox-api is told (December audit, APP-4)', () => {
+    const signOuts = (h: Harness) => h.fetched.filter((f) => f.url.endsWith('/devices/v1/self/sign-out'))
+
+    test('before the key goes: signed with it, once however often it is tapped, and the push address is dropped', async () => {
+      const h = await harness({ native: { pushToken: 'TESTONLY-token-0123456789' } })
+      const key = (await h.b.native.keystore.ensureKey([...h.b.fake.aliases][0] as string)).publicKeySpki
+      await Promise.all([h.hub.signOut(), h.hub.signOut()])
+      expect(signOuts(h)).toHaveLength(1)
+      const body = signOuts(h)[0]?.body as { device_id: string; proof: { t: number; sig: string } }
+      expect(signOuts(h)[0]?.url).toBe(`${API}/devices/v1/self/sign-out`)
+      expect(Object.keys(body).sort()).toEqual(['device_id', 'proof'])
+      const pub = await crypto.subtle.importKey('spki', Uint8Array.from(fromBase64url(key) as Uint8Array), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+      const said = new TextEncoder().encode(signOutString(DEVICE, body.proof.t))
+      expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, Uint8Array.from(fromBase64url(body.proof.sig) as Uint8Array), said)).toBe(true)
+      expect(calls(h)).toContain('PVPush.deleteToken')
+      expect(await h.b.native.push.getToken()).toBeNull()
+      expect(h.b.fake.aliases.size).toBe(0)
+      expect(h.b.fake.store.size).toBe(0)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined, busy: false })
+    })
+
+    test.each([[404, 'an older server'], [500, 'a failing server']])('%s (%s): signed out all the same, and the person hears what is left to do', async (status) => {
+      const h = await harness({ signOutStatus: status, signOutJson: { detail: 'Not Found' } }) // what FastAPI says for a route it does not have
+      expect(await h.hub.signOut()).toBe(true)
+      expect(h.b.fake.store.size).toBe(0)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'signed_out', text: SIGNED_OUT_UNTOLD } })
+    })
+
+    test('a phone the server no longer lists (404 from the route itself) has nothing left to do', async () => {
+      const h = await harness({ signOutStatus: 404, signOutJson: { detail: 'Not found' } })
+      await h.hub.signOut()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined })
+    })
+
+    test('no answer: it waits a few seconds, not longer', async () => {
+      const h = await harness({ signOutStatus: 0 })
+      h.b.native.push.deleteToken = () => new Promise(() => undefined) // Firebase does not answer either
+      const done = h.hub.signOut()
+      await h.settle()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', busy: true })
+      await h.clock.advance(5000)
+      await h.clock.advance(3000)
+      expect(await done).toBe(true)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', busy: false, banner: { text: SIGNED_OUT_UNTOLD } })
+      expect(h.b.fake.store.size).toBe(0)
+    })
+
+    test("the gateway's own signed_out that follows is not read as an admin's doing", async () => {
+      const h = await harness()
+      const real = h.hub['d'].fetch
+      h.hub['d'].fetch = async (url, init) => {
+        if (String(url).endsWith('/self/sign-out')) h.gw.shim?.drop(4410)
+        return real(url, init)
+      }
+      await h.hub.signOut()
+      await h.settle()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined })
+    })
+
+    test("a sign-out by an admin drops the push address too and asks nothing of vox-api", async () => {
+      const h = await harness()
+      h.gw.shim?.drop(4410)
+      await h.settle()
+      await h.clock.advance(10)
+      expect(h.hub.snapshot().phase).toBe('unpaired')
+      expect(calls(h)).toContain('PVPush.deleteToken')
+      expect(signOuts(h)).toEqual([])
+    })
+
+    test('911 dialed while signing out stops the sign-out', async () => {
+      const h = await harness({ native: { cellular: { hasTelephony: false } } })
+      await h.hub.dial('202')
+      await h.settle()
+      const done = h.hub.signOut()
+      await h.hub.dial('911')
+      await h.clock.advance(1500)
+      await h.clock.advance(2000)
+      expect(await done).toBe(false)
+      expect(h.hub.snapshot().calls.some((c) => c.emergency)).toBe(true)
+      expect(h.b.fake.store.size).toBeGreaterThan(5)
+      expect(signOuts(h)).toEqual([])
+    })
   })
 
   test('a wipe that cannot finish says so and still stops everything it can', async () => {
@@ -1079,7 +1421,7 @@ describe('notices and snapshot', () => {
     }) as never })
     await hub.init()
     expect(hub.snapshot().phase).toBe('unpaired')
-    expect(await hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
+    expect(await hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' }) // not paired: nothing to place it with
     expect(await hub.pair('ABCD2345')).toMatchObject({ ok: false })
     hub.dispose()
   })

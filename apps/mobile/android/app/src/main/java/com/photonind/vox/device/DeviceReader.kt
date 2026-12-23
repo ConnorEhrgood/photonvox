@@ -11,8 +11,20 @@ import android.telephony.TelephonyManager
 class DeviceReader(private val context: Context) {
   private fun telephony(): TelephonyManager? = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
+  /**
+   * Whether there is a phone in this device. A tablet with a SIM card for data only has the radio (FEATURE_TELEPHONY) and may even have an app that takes a
+   * dial intent (a video-call app), but nothing on it can call 911: for route() it is a device without a phone, so PhotonVox places the call itself.
+   * When the OS can't say, there is one: its dialer is tried first, and PhotonVox is the way out when that fails.
+   */
+  @Suppress("DEPRECATION") // isDeviceVoiceCapable, the same answer, is new in API 35
+  private fun hasPhone(): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) && try {
+    telephony()?.isVoiceCapable ?: true
+  } catch (e: Exception) {
+    true
+  }
+
   fun cellular(): Cellular {
-    val hasTelephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    val hasTelephony = hasPhone()
     val airplane = try {
       Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
     } catch (e: Exception) {

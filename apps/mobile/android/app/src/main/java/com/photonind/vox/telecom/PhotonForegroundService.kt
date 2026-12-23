@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.photonind.vox.MainActivity
+import com.photonind.vox.push.PhotonHeadlessService
 
 /**
  * The foreground service that keeps the process and the signaling socket alive (docs/A3-ANDROID.md, PVForeground; types microphone and
@@ -22,6 +23,8 @@ open class PhotonForegroundService : Service() {
     const val ACTION_START = "com.photonind.vox.FOREGROUND_START"
     const val EXTRA_TITLE = "title"
     const val EXTRA_TEXT = "text"
+    /** Start JS too: the service came back without the app (StayConnected). */
+    const val EXTRA_BOOT_JS = "bootJs"
     const val CHANNEL = "pv_foreground"
     const val NOTIFICATION_ID = 4101
     private const val TAG = "PVForeground"
@@ -30,17 +33,27 @@ open class PhotonForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // No intent: Android ended the process and starts the service again (START_STICKY below). Only "stay connected" is worth that.
+    val again = intent == null && !ForegroundController.isStaying()
+    if (again && !StayConnected.wanted(this)) {
+      stopSelf(startId)
+      return START_NOT_STICKY
+    }
+    val words = if (again) ForegroundController.restarted(this) else null
     // Always call startForeground: a service started with startForegroundService must, within seconds, whatever the intent says.
-    val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "PhotonVox"
-    val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: "Connected for calls"
+    val title = words?.first ?: intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "PhotonVox"
+    val text = words?.second ?: intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: "Connected for calls"
     if (!promote(notification(title, text))) {
       // The system refused every type, so the process is not pinned and "stay connected" is not true: take it back (it must not keep
       // asking the system for a service it will not run), then stop.
       Log.w(TAG, "no foreground type accepted; stopping")
       ForegroundController.serviceRefused()
+      if (StayConnected.wanted(this)) StayConnected.remind(this)
       stopSelf(startId)
+      return START_NOT_STICKY
     }
-    return START_NOT_STICKY
+    if (again || intent?.getBooleanExtra(EXTRA_BOOT_JS, false) == true) PhotonHeadlessService.stayConnected(this)
+    return if (ForegroundController.isStaying()) START_STICKY else START_NOT_STICKY
   }
 
   /** The one call to the system, so a test can play a system that refuses. */

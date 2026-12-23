@@ -18,6 +18,9 @@ class MainApplication : Application(), ReactApplication {
           // The PV* native modules (docs/A3-ANDROID.md, apps/mobile/src/native/contract.ts).
           add(PhotonVoxPackage())
         },
+      // React Native's default is "on in every debug build", and then the app runs whatever a server on the phone's localhost hands it. A demo
+      // APK is a debug build, so this is on only when the build asked for a dev server (-PpvDevServer).
+      useDevSupport = BuildConfig.PV_DEV_SERVER,
     )
   }
 

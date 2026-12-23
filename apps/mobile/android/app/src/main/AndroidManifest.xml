@@ -22,6 +22,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
 
+    <!-- "Stay connected" again after the phone restarts (StayConnected) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Brought in by libraries and used by nothing here (December audit, APP-18): drawing over other apps (React Native's debug overlay), and below
+         react-native-webrtc's screen-recording service. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
+
     <!-- Tablets and phones without a SIM install it too; PVDevice.getCellularState says what the device has. -->
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -74,6 +81,10 @@
         android:name="androidx.profileinstaller.ProfileInstallReceiver"
         tools:node="remove" />
 
+      <service
+        android:name="com.oney.WebRTCModule.MediaProjectionService"
+        tools:node="remove" />
+
       <!-- PVTelecom: the self-managed ConnectionService Telecom binds to (decision 22). -->
       <service
         android:name=".telecom.PhotonConnectionService"
@@ -89,6 +100,16 @@
         android:name=".telecom.PhotonForegroundService"
         android:exported="false"
         android:foregroundServiceType="microphone|phoneCall" />
+
+      <!-- "Stay connected" after a restart of the phone or an update of the app: both broadcasts come from the system only. -->
+      <receiver
+        android:name=".telecom.RestartReceiver"
+        android:exported="false">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
 
       <!-- The Decline action of the incoming-call notification (its own PendingIntent only). -->
       <receiver

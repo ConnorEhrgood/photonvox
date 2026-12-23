@@ -2,6 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { REDIRECT_PATH } from '../src/config'
 
 const ANDROID = join(__dirname, '../android')
 const read = (p: string): string => readFileSync(join(ANDROID, p), 'utf8')
@@ -73,7 +74,7 @@ describe('the Android project', () => {
     const manifest = read('app/src/main/AndroidManifest.xml')
     const filters = [...manifest.matchAll(/<intent-filter>([\s\S]*?)<\/intent-filter>/gu)].map((m) => m[1] ?? '')
     const view = filters.filter((f) => f.includes('android.intent.action.VIEW'))
-    expect(view).toHaveLength(2) // the pairing link and the sign-in redirect: no third way in
+    expect(view).toHaveLength(2) // the pairing link and the sign-in redirect: no third way in (a build with a verified link adds it, below)
     const f = filters.find((x) => x.includes('android:scheme="com.photonind.vox"')) ?? ''
     expect(f).toContain('android.intent.category.BROWSABLE')
     expect(f).toContain('android.intent.category.DEFAULT')
@@ -83,6 +84,16 @@ describe('the Android project', () => {
     const activity = manifest.slice(manifest.indexOf('<activity'), manifest.indexOf('</activity>'))
     expect(activity).toContain('android:scheme="com.photonind.vox"')
     expect(activity).toContain('android:launchMode="singleTask"') // the redirect reaches the running app through onNewIntent
+  })
+
+  test('the verified sign-in link (December audit, APP-16) is a manifest of its own, merged only into a build that names its host', () => {
+    const gradle = read('app/build.gradle')
+    expect(gradle).toMatch(/if \(pvRedirectHost\) \{\s+androidComponents[\s\S]*?addStaticManifestFile\("src\/applink\/AndroidManifest.xml"\)/u)
+    expect(gradle).toContain('buildConfigField "String", "PV_OIDC_REDIRECT_HOST", pvQuote(pvRedirectHost)')
+    const manifest = read('app/src/applink/AndroidManifest.xml')
+    expect(manifest).toContain('<intent-filter android:autoVerify="true">')
+    expect(manifest.match(/<data\s[^>]*>/gu)).toEqual([`<data android:scheme="https" android:host="\${pvRedirectHost}" android:path="${REDIRECT_PATH}" />`])
+    expect(read('app/src/main/AndroidManifest.xml')).not.toContain('android:scheme="https"')
   })
 
   test('the PhotonID settings are build properties, public, and no client secret exists anywhere in the app', () => {

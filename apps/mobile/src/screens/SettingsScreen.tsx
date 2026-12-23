@@ -9,8 +9,10 @@ import { runSelfTest } from '../selftest'
 import type { SelfTestRow } from '../selftest'
 import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
+import { RingCheck } from '../ui/RingCheck'
 import { useTheme } from '../ui/theme'
 import { DevSettings } from './DevSettings'
+import { EmergencyText } from './EmergencyNoticeScreen'
 
 export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: NativeBundle; pending?: string | undefined; onPendingDone?: () => void }): React.JSX.Element {
   const hub = useHub()
@@ -71,11 +73,18 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
         <Body sub>{CallingHub.linkText(snap.link)}</Body>
       </Card>
 
+      {snap.ringProblems.length > 0 && (
+        <Card>
+          <Text style={[styles.h2, { color: t.text }]}>Can this phone ring?</Text>
+          <RingCheck all />
+        </Card>
+      )}
+
       <Card>
         <View style={styles.row}>
           <View style={styles.flex}>
             <Text style={[styles.h2, { color: t.text }]}>Stay connected</Text>
-            <Body sub>Keeps PhotonVox running so calls ring even when the app is closed to the background. Uses more battery.</Body>
+            <Body sub>Keeps PhotonVox running in the background, so calls ring while you use other apps or the screen is off. Uses more battery. After the phone restarts, open PhotonVox once.</Body>
           </View>
           <Switch accessibilityLabel="Stay connected" value={snap.stayConnected} onValueChange={(v) => void stay(v)} />
         </View>
@@ -89,11 +98,17 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
       </Card>
 
       <Card>
+        <Text style={[styles.h2, { color: t.text }]}>911 on this phone</Text>
+        <EmergencyText />
+      </Card>
+
+      <Card>
         <Text style={[styles.h2, { color: t.text }]}>About</Text>
         <Body>{`Version ${config?.versionName ?? '...'} (${config?.versionCode ?? '...'}), ${config?.debug === true ? 'debug' : 'release'} build`}</Body>
+        {config !== undefined && config.commit !== '' && <Body sub>{`Commit ${config.commit}`}</Body>}
         <Body sub>{`Server: ${config?.apiOrigin !== undefined && config.apiOrigin !== '' ? config.apiOrigin : 'not set'}`}</Body>
-        {!dev && <Button label="Developer settings" kind="quiet" onPress={() => setDev(true)} />}
-        {dev && config !== undefined && (
+        {!dev && config?.debug === true && <Button label="Developer settings" kind="quiet" onPress={() => setDev(true)} />}
+        {dev && config?.debug === true && (
           <DevSettings
             config={config}
             build={bundle.buildConfig}
@@ -119,7 +134,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
             <Body>Signing out erases this phone's key and settings. To use PhotonVox again, pair it with a new code.</Body>
             <View style={styles.row}>
               <Button kind="quiet" label="Cancel" style={styles.flex} onPress={() => setConfirm(false)} />
-              <Button kind="danger" label="Sign out and erase" style={styles.flex} onPress={() => void signOut()} />
+              <Button kind="danger" label={snap.busy ? 'Signing out...' : 'Sign out and erase'} disabled={snap.busy} style={styles.flex} onPress={() => void signOut()} />
             </View>
           </>
         )}

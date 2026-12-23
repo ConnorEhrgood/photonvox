@@ -1,5 +1,5 @@
 // The app's frame: which screen shows. Not paired: the Pair screen. Paired: four tabs (Dialer, Recents, People, Settings), and the call
-// screen takes over while a call is up or ringing. A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
+// screen takes over while a call is up or ringing. Before the tabs show for the first time, the 911 notice does (never in the way of a call). A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
 // paired, to Settings, which asks). The frame also owns the system-bar insets: the app draws edge to edge, so the status bar and the
 // navigation bar would otherwise cover the screens' top and the tab bar (src/ui/insets.ts).
 
@@ -9,11 +9,14 @@ import { useHub, usePresenceWatch, useSnapshot } from './calling/HubProvider'
 import type { NativeBundle } from './native/registry'
 import { CallScreen } from './screens/CallScreen'
 import { DialerScreen } from './screens/DialerScreen'
+import { EmergencyFailedBanner } from './screens/EmergencyFailedBanner'
+import { EmergencyNoticeScreen } from './screens/EmergencyNoticeScreen'
 import { PairScreen } from './screens/PairScreen'
 import { PeopleScreen } from './screens/PeopleScreen'
 import { RecentsScreen } from './screens/RecentsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { isCallback } from './auth/oidc'
+import { signInConfig } from './config'
 import { Banner, Button } from './ui/kit'
 import { useInsets } from './ui/insets'
 import { useTheme } from './ui/theme'
@@ -34,8 +37,6 @@ function PresenceWatch(): null {
 }
 
 const isPairLink = (url: string | null | undefined): url is string => url != null && /^photonvox:\/\/pair/iu.test(url)
-/** The PhotonID sign-in's redirect (com.photonind.vox:/auth/callback?...): it goes to the hub, never to the Pair field. */
-const isAuthLink = (url: string | null | undefined): url is string => url != null && isCallback(url)
 
 export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Element {
   const snap = useSnapshot()
@@ -50,14 +51,15 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   const setLink = (url: string | undefined): void => setLinked((p) => (url === undefined ? undefined : { url, n: (p?.n ?? 0) + 1 }))
 
   useEffect(() => {
+    const redirect = signInConfig(bundle.buildConfig)?.redirect // read from the build: the redirect may start the app, before the hub has its config
     const arrived = (u: string | null | undefined): void => {
       if (isPairLink(u)) setLink(u)
-      else if (isAuthLink(u)) void hub.signInFinish(u)
+      else if (u != null && isCallback(u, redirect)) void hub.signInFinish(u) // the PhotonID sign-in's redirect: never to the Pair field
     }
     void Linking.getInitialURL().then(arrived).catch(() => undefined)
     const sub = Linking.addEventListener('url', (e) => arrived(e.url))
     return () => sub.remove()
-  }, [hub])
+  }, [hub, bundle])
 
   // A link used to pair is spent; one that arrives on a paired phone waits in Settings for the person's say.
   const phase = snap.phase
@@ -96,6 +98,14 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   if (snap.phase === 'loading') body = <View style={styles.center}><Text style={{ color: t.sub }}>Starting...</Text></View>
   else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} linkKey={linked?.n ?? 0} />
   else if (count > 0 && !adding) body = <CallScreen onAddCall={addCall} />
+  else if (!snap.emergencyConfirmed) {
+    body = (
+      <View style={styles.flex}>
+        <View style={styles.flex}><EmergencyNoticeScreen /></View>
+        {adding && <Button kind="quiet" label="Back to the call" style={styles.back} onPress={() => setAdding(false)} />}
+      </View>
+    )
+  }
   else {
     tabbed = true
     const back = (): void => setAdding(false)
@@ -128,6 +138,7 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
       style={[styles.flex, { backgroundColor: t.bg, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: tabbed ? 0 : insets.bottom }]}
     >
       <StatusBar barStyle={t.dark ? 'light-content' : 'dark-content'} />
+      {(count === 0 || adding) && <EmergencyFailedBanner />}
       {body}
     </View>
   )

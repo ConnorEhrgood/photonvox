@@ -154,8 +154,11 @@ class SocketModuleAndManifestTest {
     val asked = info().requestedPermissions!!.map { it.removePrefix("android.permission.") }.toSet()
     for (p in listOf(
       "INTERNET", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "BLUETOOTH_CONNECT", "MANAGE_OWN_CALLS", "POST_NOTIFICATIONS", "USE_FULL_SCREEN_INTENT",
-      "READ_PHONE_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_PHONE_CALL", "WAKE_LOCK",
+      "READ_PHONE_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_PHONE_CALL", "WAKE_LOCK", "RECEIVE_BOOT_COMPLETED",
     )) assertTrue("missing $p", p in asked)
-    for (p in listOf("CALL_PHONE", "READ_CONTACTS", "ACCESS_FINE_LOCATION", "READ_SMS", "CAMERA", "PROCESS_OUTGOING_CALLS")) assertFalse("must not hold $p", p in asked)
+    for (p in listOf("CALL_PHONE", "READ_CONTACTS", "ACCESS_FINE_LOCATION", "READ_SMS", "CAMERA", "PROCESS_OUTGOING_CALLS", "SYSTEM_ALERT_WINDOW", "FOREGROUND_SERVICE_MEDIA_PROJECTION")) {
+      assertFalse("must not hold $p", p in asked)
+    }
+    assertEquals("a screen-recording service nothing uses", emptyList<String>(), info().services!!.map { it.name }.filter { "MediaProjection" in it })
   }
 }

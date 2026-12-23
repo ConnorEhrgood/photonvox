@@ -182,6 +182,8 @@ Newline-joined UTF-8 (every field is ASCII). The signature is ECDSA P-256 over S
 | enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 | pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 | push | `photonvox-push.v1\n<device_id>\n<kind>\n<token_sha256>\n<unix t>`, accepted within ±300 s and only for a `t` later than the last one accepted for the device (A3, D14). `<kind>` is `fcm`; `<token_sha256>` is the lowercase hex SHA-256 of the push token's UTF-8, so the signature binds the token and the string never carries it. It signs the device's request to `POST /devices/v1/self/push` (vox-api, not the gateway), with the key the device enrolled |
+| sign_out | `photonvox-sign-out.v1\n<device_id>\n<unix t>`, accepted within ±300 s. It signs `POST /devices/v1/self/sign-out` (vox-api): the person signed out on the device |
+| report | `photonvox-report.v1\n<device_id>\n<report_sha256>\n<unix t>`, accepted within ±300 s. `<report_sha256>` is the lowercase hex SHA-256 of the report text's UTF-8, exactly as sent. It signs `POST /devices/v1/self/report` (vox-api) |
 
 **`<host>`** is taken from the URL the device stored at enrollment, never from the gateway's `hello`: its host in lower case, with `:port`
 unless the port is 443, and an IPv6 address in brackets (`wss://GW1.Vox.Example/v1/device` → `gw1.vox.example`,
@@ -207,12 +209,34 @@ the token only from vox-api, inside the sealed registry (`contract/gateway/v1`).
 The token is never in a response, a log line or an audit row: vox-api keeps it sealed (SECRETS_KEY) and hands it to the gateway inside the
 sealed snapshot, where the active device carries `wake: "fcm"` and `push: {kind, token}`.
 
+## What a device tells vox-api about itself (December audit, APP-2, APP-4, APP-5, APP-7)
+
+Two requests from the device to vox-api, authenticated like a rotated push token: by the device key's signature alone, no bearer. An app that meets a
+vox-api without them (404, 405) carries on: it signs out locally anyway, and keeps its reports and tries again later. So the two sides may be deployed in
+either order.
+
+| What | Body and answer |
+|---|---|
+| `POST /devices/v1/self/sign-out` | `{"device_id", "proof": {"t", "sig"}}`. 200 `{}`: the device is revoked as if its person had signed it out in the web app, and its push address is erased. An unknown device, one already signed out and a bad signature are the same 404 (`detail` "Not found": to the app the device is gone, as after a 200); a stale `t` is 422 `stale_proof`. The app waits a few seconds at most |
+| `POST /devices/v1/self/report` | `{"device_id", "report": "<JSON text, 1 to 8000 characters>", "proof": {"t", "sig"}}`. 200 `{"emergency_address": "<the address a 911 call from this line sends, one line>" or null, "wake": "fcm" or "none"}` (`wake`: whether the gateway can wake this device now: `none` when there is no push address, or the gateway lists the device as one it can't wake; on `none` an app with Firebase makes and registers a new address, once per start, so a token FCM dropped heals within a day. Both keys may be left out). Refusals as above. Sent again when an answer was lost, so an event `id` already stored for the device counts as done |
+
+The report is text, not an object, so that what was signed is exactly what is read. It is `{"v": 1, "platform", "app_version", "events": [...]}`, 1 to 20
+events, oldest first, each `{"id", "at", "type", ...}`: `id` is `^[A-Za-z0-9-]{1,40}$`, unique per device; `at` is the phone's clock (UTC, milliseconds). An
+unknown `type` or key is stored or skipped, never refused: phones update late.
+
+| `type` | Other keys | Meaning |
+|---|---|---|
+| `emergency_notice` | `version` | The person read the app's 911 notice of that version and confirmed it |
+| `emergency_dial` | `number` (`emergency`, `test_933`, `test_number`; never the digits), `route` (`handoff`, `voip911`), `reason` (`route()`'s), `outcome` (`dialer_opened`, `dialer_failed`, `call_placed`, `refused`), `fallback` (`true`: the dialer failed, so PhotonVox placed the call) | 911 was dialed in the app. No location, no digits, no content. "Opened" is not "connected": the app can't know |
+| `ring_check` | `problems`: `[]` when calls can ring, else some of `notifications`, `channel`, `background` (these three: no sound at all), `full_screen` (locked: only a small notification), `stay_connected`, `push` (rings only while the app is open) | Whether this phone can ring, sent when it changes and once a day |
+
 ## Vectors
 
 `vectors.json` holds:
 - `keys.device` and `keys.other`: two **TEST-ONLY** P-256 keys whose private scalar is the SHA-256 of a public label. They protect nothing;
   vox-api and the gateway may refuse their public keys outright. Each has `d_hex`, `pkcs8`, `spki` (base64url), `key_sha256` and `jwk`.
-- `signatures`: connect (a host with a port, and one on 443), enroll, pair and push, each with a valid signature (RFC 6979, deterministic), and
+- `report`: the text the report vector's `report_sha256` is of.
+- `signatures`: connect (a host with a port, and one on 443), enroll, pair, push, sign_out and report, each with a valid signature (RFC 6979, deterministic), and
   negative cases: one bit flipped, the same signature DER-encoded, another key, the pair label in place of connect, another host, `r = s = 0`,
   63 bytes, another organization, another code, and for push another token, another device, another time and the enroll label. A verifier given `string` and `sig` with the named key must answer `valid`.
   One valid connect has an `r` or `s` below 2^248, left-padded with a zero byte to 32; its unpadded 63-byte form is a negative case. One

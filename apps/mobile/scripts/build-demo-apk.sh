@@ -4,7 +4,7 @@
 # public, and is still not printed).
 #
 #   usage:  apps/mobile/scripts/build-demo-apk.sh [--api-origin URL] [--gateway-url URL] [--pin-file FILE | --pins PIN[,PIN]] [--target-sdk N] [--out FILE]
-#                                                  [--oidc-issuer URL --oidc-client-id ID --oidc-project ID] [--dry-run]
+#                                                  [--oidc-issuer URL --oidc-client-id ID --oidc-project ID [--oidc-redirect-host HOST]] [--dry-run]
 #   defaults:  --api-origin http://10.10.0.80:8113   --gateway-url wss://10.10.0.60:8443/v1/device   --pin-file ~/.config/photonvox/gateway-10.10.0.60.pin
 #            --target-sdk 36 (the repo's fallback, -PpvTargetSdk): a demo phone on Android 17 would make an app that targets 37 hold the local-network
 #            permission (ACCESS_LOCAL_NETWORK) to reach vox-api and the gateway on the LAN, and nothing in the app asks for it; targeting 36 avoids that.
@@ -26,6 +26,7 @@ dry=0
 oidc_issuer=""
 oidc_client=""
 oidc_project=""
+oidc_redirect=""
 die() { echo "build-demo-apk: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,6 +39,7 @@ while [ $# -gt 0 ]; do
     --oidc-issuer) oidc_issuer=${2:?}; shift 2;;
     --oidc-client-id) oidc_client=${2:?}; shift 2;;
     --oidc-project) oidc_project=${2:?}; shift 2;;
+    --oidc-redirect-host) oidc_redirect=${2:?}; shift 2;;
     --dry-run) dry=1; shift;;
     -h|--help) sed -n 2,15p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) die "unknown option: $1";;
@@ -52,9 +54,11 @@ if [ -n "$oidc_issuer$oidc_client$oidc_project" ]; then
   [[ $oidc_client =~ ^[0-9]{10,24}$ ]] || die "--oidc-client-id must be the digits Zitadel shows (10 to 24)"
   [[ $oidc_project =~ ^[0-9]{10,24}$ ]] || die "--oidc-project must be the project's digits (10 to 24)"
 fi
+[ -z "$oidc_redirect" ] || { [ -n "$oidc_issuer" ] && [[ $oidc_redirect =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; } || die "--oidc-redirect-host must be a host name in lower case, together with the other --oidc options"
 if [ -z "$pins" ]; then
   [ -r "$pin_file" ] || die "no pin: $pin_file is not readable (make one with the openssl command in docs/A3-ANDROID.md section 6, or pass --pins)"
-  pins=$(tr -d ' \r\n\t' < "$pin_file")
+  pins=$(tr -s ' ,\r\n\t' ',' < "$pin_file") # one pin, or several (one per line)
+  pins=${pins#,}; pins=${pins%,}
 fi
 pins=${pins//sha256\//}
 IFS=',' read -r -a list <<< "$pins"
@@ -62,11 +66,14 @@ IFS=',' read -r -a list <<< "$pins"
 for p in "${list[@]}"; do
   [[ $p =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "a pin is not the base64 of a SHA-256 (44 characters ending in =)"
 done
+if [ "$(printf '%s\n' "${list[@]}" | sort -u | wc -l)" = 1 ]; then
+  echo "note: only one pin. When the gateway's certificate gets a new key, a phone with this build can't connect; add the spare key's pin (docs/ANDROID-RELEASE.md)" >&2
+fi
 signin="no PhotonID sign-in"
 [ -n "$oidc_issuer" ] && signin="PhotonID sign-in via ${oidc_issuer#*://}"
 echo "building for API ${api#*://} and gateway ${gateway#*://} with ${#list[@]} pin(s), targetSdk $target, $signin" >&2
 if [ "$dry" = 1 ]; then
-  echo "dry run: -Pphotonvox.apiOrigin=$api -Pphotonvox.gatewayUrl=$gateway -Pphotonvox.gatewayPins=<${#list[@]} pin(s)> -PpvTargetSdk=$target${oidc_issuer:+ -Pphotonvox.oidcIssuer=$oidc_issuer -Pphotonvox.oidcClientId=$oidc_client -Pphotonvox.oidcProject=$oidc_project} -> $out"
+  echo "dry run: -Pphotonvox.apiOrigin=$api -Pphotonvox.gatewayUrl=$gateway -Pphotonvox.gatewayPins=<${#list[@]} pin(s)> -PpvTargetSdk=$target${oidc_issuer:+ -Pphotonvox.oidcIssuer=$oidc_issuer -Pphotonvox.oidcClientId=$oidc_client -Pphotonvox.oidcProject=$oidc_project}${oidc_redirect:+ -Pphotonvox.oidcRedirectHost=$oidc_redirect} -> $out"
   exit 0
 fi
 tc=$("$here/toolchain.sh") || die "no toolchain (JDK 21 and an Android SDK with platform 37; see docs/A3-ANDROID.md section 5)"
@@ -79,6 +86,7 @@ trap 'rm -f "$log"' EXIT
 cd android
 args=(-q assembleDebug "-Pphotonvox.apiOrigin=$api" "-Pphotonvox.gatewayUrl=$gateway" "-Pphotonvox.gatewayPins=$pins" "-PpvTargetSdk=$target")
 [ -z "$oidc_issuer" ] || args+=("-Pphotonvox.oidcIssuer=$oidc_issuer" "-Pphotonvox.oidcClientId=$oidc_client" "-Pphotonvox.oidcProject=$oidc_project")
+[ -z "$oidc_redirect" ] || args+=("-Pphotonvox.oidcRedirectHost=$oidc_redirect")
 if ! { ./gradlew --offline "${args[@]}" > "$log" 2>&1 || ./gradlew "${args[@]}" > "$log" 2>&1; }; then
   tail -40 "$log" >&2
   die "the Gradle build failed"

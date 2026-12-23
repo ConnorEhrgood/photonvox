@@ -1,5 +1,5 @@
 // Developer settings (a stub): the three values the demo needs, saved on the phone. The build's defaults (gradle.properties) show as the
-// starting point; an empty field removes the override. Not shown in the final app's navigation: it is reached from the About screen.
+// starting point; an empty field removes the override. Debug builds only (SettingsScreen shows it, config.ts reads it, there and nowhere else).
 
 import React, { useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'

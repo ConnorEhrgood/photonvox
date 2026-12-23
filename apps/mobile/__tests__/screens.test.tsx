@@ -122,9 +122,29 @@ describe('Pair with PhotonID sign-in', () => {
     })
     await act(async () => h.clock.advance(10))
     expect(h.hub.snapshot().phase).toBe('paired')
+    await press(h, 'I have read this') // the 911 notice, once
     expect(screen.getByLabelText('Number to call')).toBeTruthy()
     expect(h.requests.some((r) => r.url.includes('/devices/v1/pair'))).toBe(false)
     expect(field).toThrow() // the Pair screen is gone
+  })
+
+  test('a build with a verified link signs in through it, and an answer through the old scheme does nothing', async () => {
+    const server = signInServer()
+    const h = await mounted({ paired: false, debug: false, fetchImpl: server.fetch, native: { buildConfig: { ...OIDC_BUILD, oidcRedirectHost: 'app.vox.example' } } })
+    await press(h, 'Sign in')
+    const asked = new URL(h.b.fake.browserUrls[0] as string).searchParams
+    expect(asked.get('redirect_uri')).toBe('https://app.vox.example/android/auth/callback')
+    const deliver = async (url: string) => {
+      await act(async () => {
+        urlListener()({ url })
+        await h.settle()
+      })
+      await act(async () => h.clock.advance(10))
+    }
+    await deliver(callbackFor(h.b.fake.browserUrls))
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', signIn: { step: 'browser' } })
+    await deliver(callbackFor(h.b.fake.browserUrls).replace('com.photonind.vox:/auth/callback', 'https://app.vox.example/android/auth/callback'))
+    expect(h.hub.snapshot().phase).toBe('paired')
   })
 
   test('the redirect does not reach the Pair field', async () => {
@@ -241,6 +261,7 @@ describe('Pair', () => {
     await press(h, 'Pair this phone')
     await act(async () => h.clock.advance(10))
     expect(h.fetched[0]?.body).toMatchObject({ code: 'ABCD2345' })
+    await press(h, 'I have read this') // the 911 notice, once
     expect(screen.getByLabelText('Number to call')).toBeTruthy()
     expect(has('Settings')).toBe(true)
   })
@@ -736,7 +757,8 @@ describe('Recents', () => {
   test('an empty list says so; a missed call shows as missed', async () => {
     const h = await mounted()
     await press(h, 'Recents')
-    expect(screen.getByText('No calls yet in this session.')).toBeTruthy()
+    expect(screen.getByText('No calls yet.')).toBeTruthy()
+    expect(h.b.fake.calls).toContainEqual(['PVTelecom.clearMissedCalls']) // looking at the list takes the notifications away
     await act(async () => {
       await h.ring(IN)
       h.gw.send('cancel', { call_id: IN, reason: 'caller_gone' })
@@ -825,12 +847,20 @@ describe('People', () => {
 
 describe('Settings', () => {
   test('shows the account, the connection, the version and the server', async () => {
-    const h = await mounted({ native: { buildConfig: { versionName: '9.9.9', versionCode: 99 } } })
+    const h = await mounted({ native: { buildConfig: { versionName: '9.9.9', versionCode: 99, commit: '1a2b3c4d5e-dirty' } } })
     await press(h, 'Settings')
     expect(screen.getByText('Ada Park, extension 201')).toBeTruthy()
     expect(screen.getByText('Connected')).toBeTruthy()
     expect(screen.getByText('Version 9.9.9 (99), debug build')).toBeTruthy()
+    expect(screen.getByText('Commit 1a2b3c4d5e-dirty')).toBeTruthy()
     expect(screen.getByText('Server: https://api.vox.example')).toBeTruthy()
+  })
+
+  test('a release build has no developer settings', async () => {
+    const h = await mounted({ debug: false })
+    await press(h, 'Settings')
+    expect(has('Run diagnostics')).toBe(true)
+    expect(has('Developer settings')).toBe(false)
   })
 
   test('Stay connected starts and stops the foreground service', async () => {
@@ -926,12 +956,12 @@ describe('Settings', () => {
     await flush(h)
     expect(h.hub.snapshot().phase).toBe('unpaired')
     expect(field()).toBe('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
-    expect(h.fetched).toHaveLength(1) // only the first pairing: the link waits
+    expect(h.fetched.map((f) => f.url.replace(API, ''))).toEqual(['/devices/v1/pair', '/devices/v1/self/sign-out']) // the first pairing and its end: the link waits
     await press(h, 'Pair this phone')
     await act(async () => h.clock.advance(10))
     expect(h.hub.snapshot().phase).toBe('paired') // the link paired the phone again, with a fresh key
-    expect(h.fetched).toHaveLength(2)
-    expect(h.fetched[1]?.url).toBe('https://api.link.example/devices/v1/pair')
+    expect(h.fetched).toHaveLength(3)
+    expect(h.fetched[2]?.url).toBe('https://api.link.example/devices/v1/pair')
   })
 
   test('a link a release build cannot use erases nothing: no "Use the link" button, the reason is shown', async () => {

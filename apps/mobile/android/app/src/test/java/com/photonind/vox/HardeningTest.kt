@@ -16,6 +16,7 @@ import com.photonind.vox.telecom.CallExtras
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.IncomingCallNotifier
+import com.photonind.vox.telecom.MissedCalls
 import com.photonind.vox.telecom.LockScreenPolicy
 import com.photonind.vox.telecom.PhotonConnection
 import com.photonind.vox.telecom.PhotonConnectionService
@@ -58,6 +59,7 @@ class HardeningTest {
     ForegroundController.resetForTest()
     PushHandler.resetForTest()
     EventHub.reset()
+    TestSupport.pair(app) // an unpaired phone ignores every push
     controller = TelecomController.get(app)
     service = Robolectric.setupService(PhotonConnectionService::class.java)
   }
@@ -105,7 +107,7 @@ class HardeningTest {
     assertEquals(Connection.STATE_DISCONNECTED, c.state)
     assertEquals(DisconnectCause.REMOTE, c.disconnectCause.code)
     assertNull(controller.registry.get("g1"))
-    assertEquals("the notification is gone", 0, shadowOf(nm).allNotifications.size)
+    assertEquals("nothing rings any more, only the trace of the call is left", listOf(MissedCalls.CHANNEL), shadowOf(nm).allNotifications.map { it.channelId })
     PushHandler.onMessage(app, mapOf("t" to "cancel", "c" to "g1")) // again, and for a call nobody knows: nothing
     PushHandler.onMessage(app, mapOf("t" to "cancel", "c" to "nobody"))
   }

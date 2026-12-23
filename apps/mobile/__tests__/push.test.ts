@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { fromBase64url } from '@photonvox/calling'
 import { CallingHub, CLAIM_GRACE_MS } from '../src/calling/hub'
 import { INCOMING_CALL_TASK, incomingCallTask, registerIncomingCallTask } from '../src/calling/incomingCall'
+import { APP_KEYS } from '../src/pairing/pair'
+import { STAY_CONNECTED_TASK, registerStayConnectedTask, stayConnectedTask } from '../src/calling/stayConnected'
 import { harness, uuidN } from './helpers/harness'
 import type { Harness } from './helpers/harness'
 
@@ -52,6 +54,122 @@ describe('the headless task a pushed call boots', () => {
       // the provider yields a task function
       const provider = spy.mock.calls[0]?.[1] as () => unknown
       expect(typeof provider()).toBe('function')
+      expect(spy).toHaveBeenCalledWith(STAY_CONNECTED_TASK, expect.any(Function))
+    })
+    const stay = readFileSync(join(__dirname, '../android/app/src/main/java/com/photonind/vox/push/PhotonHeadlessService.kt'), 'utf8')
+    expect(/const val STAY_TASK = "(\w+)"/u.exec(stay)?.[1]).toBe(STAY_CONNECTED_TASK)
+  })
+
+  describe('missed calls leave a trace (December audit, APP-12)', () => {
+    const recents = (hub: CallingHub) => hub.snapshot().recents.map((r) => [r.number, r.name, r.outcome])
+
+    test('a missed call is still in Recents after the app was killed, and an answered or placed one too; signing out erases them', async () => {
+      const h = await harness()
+      await h.ring(uuidN(910))
+      h.gw.send('cancel', { call_id: uuidN(910), reason: 'caller_gone' })
+      await h.settle()
+      await h.hub.dial('911') // the dialer: listed, never called back
+      await h.settle()
+      const before = h.hub.snapshot().recents
+      expect(before).toHaveLength(2)
+      const hub = await newProcess(h)
+      await hub.init()
+      await h.settle()
+      expect(hub.snapshot().recents).toEqual(before)
+      expect(await hub.callBack(before.find((r) => r.emergency)?.id ?? '')).toEqual({ kind: 'refused', reason: 'emergency' })
+      const missed = before.find((r) => !r.emergency)
+      expect(missed).toMatchObject({ number: '+15551234567', name: 'Bea Ortiz', outcome: 'missed' })
+      await h.clock.advance(10)
+      expect((await hub.callBack(missed?.id ?? '')).kind).toBe('call')
+      await hub.signOut()
+      await h.settle()
+      expect(hub.snapshot().recents).toEqual([])
+      expect(h.b.fake.store.size).toBe(0)
+      expect(names(h)).toContain('PVTelecom.clearMissedCalls')
+    })
+
+    test('a pushed call nobody took is listed, though the engine never had it', async () => {
+      const h = await harness()
+      const hub = await newProcess(h)
+      nativeRings(h)
+      void incomingCallTask(() => hub)({ callId: CALL, number: '+15551234567', name: 'Bea Ortiz' })
+      await h.clock.advance(10)
+      await h.clock.advance(CLAIM_GRACE_MS)
+      expect(telecom(h, CALL)?.endReason).toBe('missed')
+      expect(recents(hub)).toEqual([['+15551234567', 'Bea Ortiz', 'missed']])
+      // the cancel push that says another phone took it comes late: it was not missed after all
+      h.b.fake.pushMessage({ t: 'cancel', c: CALL, r: 'answered' })
+      await h.settle()
+      expect(recents(hub)).toEqual([['+15551234567', 'Bea Ortiz', 'elsewhere']])
+      hub.dispose()
+    })
+
+    test('answered on another phone is not a missed call, whichever message says so', async () => {
+      const h = await harness()
+      await h.ring(CALL)
+      h.b.fake.pushMessage({ t: 'cancel', c: CALL, r: 'answered' })
+      await h.settle()
+      expect(recents(h.hub)).toEqual([['+15551234567', 'Bea Ortiz', 'elsewhere']])
+      expect(telecom(h, CALL)?.endReason).toBe('answered_elsewhere')
+      const cold = await harness()
+      cold.b.fake.pushMessage({ t: 'cancel', c: CALL, r: 'answered' }) // the cancel beats the call
+      cold.b.fake.pushMessage({ t: 'call', c: CALL, n: '201', name: 'Ada' })
+      await cold.settle()
+      expect(telecom(cold, CALL)?.endReason).not.toBe('missed')
+      expect(recents(cold.hub)).toEqual([['201', 'Ada', 'elsewhere']])
+    })
+
+    test('the list keeps the newest 100, and one that cannot be read is an empty one', async () => {
+      const h = await harness()
+      const old = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, direction: 'in', number: String(300 + i), startedAt: 1000 - i, outcome: 'missed', emergency: false }))
+      await h.b.native.secureStore.set(APP_KEYS.recents, JSON.stringify([...old, { id: 5 }]))
+      const hub = await newProcess(h)
+      await hub.init()
+      await h.clock.advance(10)
+      expect(hub.snapshot().recents).toHaveLength(100)
+      await h.ring(CALL)
+      h.gw.send('cancel', { call_id: CALL, reason: 'caller_gone' })
+      await h.settle()
+      expect(hub.snapshot().recents[0]).toMatchObject({ id: CALL })
+      expect((JSON.parse(h.b.fake.store.get(APP_KEYS.recents) as string) as unknown[])).toHaveLength(100)
+      hub.dispose()
+      await h.b.native.secureStore.set(APP_KEYS.recents, '{broken')
+      const again = await newProcess(h)
+      await again.init()
+      expect(again.snapshot().recents).toEqual([])
+      again.dispose()
+    })
+  })
+
+  describe('"Stay connected" after Android ended the process (APP-6)', () => {
+    test('the task connects without a screen and resolves when the line is up', async () => {
+      const h = await harness()
+      await h.hub.setStayConnected(true)
+      const hub = await newProcess(h)
+      let registered: (() => () => Promise<unknown>) | undefined
+      registerStayConnectedTask({ registerHeadlessTask: (_n, p) => void (registered = p) }, () => hub)
+      let up: unknown
+      void registered?.()().then((r) => (up = r))
+      await h.clock.advance(10)
+      expect(up).toBe(true)
+      expect(hub.snapshot()).toMatchObject({ link: 'ready', stayConnected: true })
+      hub.dispose()
+    })
+
+    test('it gives up after 30 seconds without a line, and at once on a phone that is not paired; it never rejects', async () => {
+      const h = await harness()
+      h.gw.script = { onConnect: () => 'silent' }
+      const hub = await newProcess(h)
+      let up: unknown
+      void stayConnectedTask(() => hub)().then((r) => (up = r))
+      await h.clock.advance(29_000)
+      expect(up).toBeUndefined()
+      await h.clock.advance(1_000)
+      expect(up).toBe(false)
+      hub.dispose()
+      const none = await harness({ paired: false })
+      expect(await stayConnectedTask(() => none.hub)()).toBe(false)
+      expect(await stayConnectedTask(() => { throw new Error('no modules') })()).toBe(false)
     })
   })
 

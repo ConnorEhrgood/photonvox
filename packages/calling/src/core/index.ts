@@ -22,6 +22,7 @@ export {
 export type { Proof } from './device/sign'
 export { PUSH_LABEL, PUSH_TOKEN, pushProof, pushString, tokenSha256 } from './device/push'
 export type { PushKind, PushRegistration } from './device/push'
+export { REPORT_LABEL, REPORT_MAX, SIGN_OUT_LABEL, reportProof, reportString, signOutProof, signOutString } from './device/self'
 export { sha256 } from './device/sha256'
 
 // The platform's side (§11.2).

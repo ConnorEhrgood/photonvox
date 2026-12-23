@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-private class SoftKeys : KeyProvider {
+internal class SoftKeys : KeyProvider {
   var key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
   var resets = 0
   override fun key(): SecretKey = key
@@ -150,6 +150,53 @@ class SecureStoreTest {
       override fun reset() {}
     }), Executors.newSingleThreadExecutor())
     assertEquals("store_error", Recorder().also { m.get("tok", it) }.await().code)
+  }
+
+  /** A key of the test's own cipher below, which fails the way the Android Keystore's does when the Keystore is busy in the middle of the work. */
+  class BusyKey : SecretKey {
+    override fun getAlgorithm() = "AES"
+    override fun getFormat(): String? = null
+    override fun getEncoded(): ByteArray? = null
+  }
+
+  class BusyCipher : javax.crypto.CipherSpi() {
+    override fun engineSetMode(mode: String?) {}
+    override fun engineSetPadding(padding: String?) {}
+    override fun engineGetBlockSize() = 16
+    override fun engineGetOutputSize(inputLen: Int) = inputLen + 16
+    override fun engineGetIV() = ByteArray(12)
+    override fun engineGetParameters(): java.security.AlgorithmParameters? = null
+    private fun take(key: java.security.Key?) { if (key !is BusyKey) throw java.security.InvalidKeyException() }
+    override fun engineInit(m: Int, key: java.security.Key?, r: java.security.SecureRandom?) = take(key)
+    override fun engineInit(m: Int, key: java.security.Key?, p: java.security.spec.AlgorithmParameterSpec?, r: java.security.SecureRandom?) = take(key)
+    override fun engineInit(m: Int, key: java.security.Key?, p: java.security.AlgorithmParameters?, r: java.security.SecureRandom?) = take(key)
+    override fun engineUpdateAAD(src: ByteArray?, offset: Int, len: Int) {}
+    override fun engineUpdate(input: ByteArray?, offset: Int, len: Int): ByteArray? = null
+    override fun engineUpdate(input: ByteArray?, offset: Int, len: Int, output: ByteArray?, outputOffset: Int) = 0
+    override fun engineDoFinal(input: ByteArray?, offset: Int, len: Int): ByteArray = throw javax.crypto.IllegalBlockSizeException("keystore operation failed")
+    override fun engineDoFinal(input: ByteArray?, offset: Int, len: Int, output: ByteArray?, outputOffset: Int): Int = throw javax.crypto.IllegalBlockSizeException()
+  }
+
+  class BusyProvider : java.security.Provider("BusyKeystore", 1.0, "a test's") {
+    init { put("Cipher.AES/GCM/NoPadding", BusyCipher::class.java.name) }
+  }
+
+  @Test
+  fun aKeystoreThatFailsHalfwayKeepsThePairing() {
+    store.set("device_id", "6a9e2f14-3b7c")
+    val provider = BusyProvider()
+    java.security.Security.addProvider(provider)
+    try {
+      val busy = SecureStore(prefs, object : KeyProvider {
+        override fun key(): SecretKey = BusyKey()
+        override fun reset() = throw AssertionError("a passing error must not throw the key away")
+      })
+      try { busy.get("device_id"); throw AssertionError("expected an exception") } catch (e: javax.crypto.IllegalBlockSizeException) {}
+    } finally {
+      java.security.Security.removeProvider(provider.name)
+    }
+    assertTrue(com.photonind.vox.secure.Pairing.stored(RuntimeEnvironment.getApplication())) // calls still ring
+    assertEquals("6a9e2f14-3b7c", store.get("device_id"))
   }
 
   @Test

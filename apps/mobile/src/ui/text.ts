@@ -12,7 +12,7 @@ export const REFUSAL_TEXT: Record<Refusal, string> = {
   microphone: 'PhotonVox needs the microphone to place a call. Allow it in Settings.',
   emergency: 'An emergency call is never called back from here. Use the phone dialer.',
   not_paired: "This phone isn't connected to the phone system. If this is an emergency, call 911 from another phone.",
-  dialer_failed: "The phone's dialer couldn't be opened. Call 911 from the phone app now.",
+  dialer_failed: "This phone's dialer couldn't be opened, and PhotonVox can't place the call. Call 911 from another phone now.",
 }
 
 export function outcomeText(o: DialOutcome): string {

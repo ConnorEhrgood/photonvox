@@ -1,6 +1,7 @@
 package com.photonind.vox
 
 import android.app.Application
+import android.content.Context
 import com.facebook.react.bridge.BridgeReactContext
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
@@ -8,6 +9,8 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.WritableMap
 import com.photonind.vox.modules.Payloads
+import com.photonind.vox.secure.Pairing
+import com.photonind.vox.secure.SecureStore
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -57,6 +60,11 @@ object TestSupport {
   fun javaOnlyPayloads() {
     Payloads.newMap = { JavaOnlyMap() }
     Payloads.newArray = { JavaOnlyArray() }
+  }
+
+  /** Marks the phone as paired, the way a real pairing does: the entry PVSecureStore writes for the device id (native code only looks whether it is there). */
+  fun pair(app: Application) {
+    app.getSharedPreferences(Pairing.PREFS, Context.MODE_PRIVATE).edit().putString(SecureStore.slot("device_id"), "sealed").commit()
   }
 
   fun reactContext(): ReactApplicationContext = BridgeReactContext(RuntimeEnvironment.getApplication() as Application)

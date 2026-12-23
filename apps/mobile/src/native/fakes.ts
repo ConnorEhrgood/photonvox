@@ -5,7 +5,7 @@
 import { base64url, fromBase64url } from '@photonvox/calling'
 import { NOT_IMPLEMENTED } from './contract'
 import type {
-  AudioRoute, AudioRoutes, BuildConfigValues, CellularState, Native, PVSocketEvents, SocketId, TelecomCall, TelecomPermissions,
+  AudioRoute, AudioRoutes, BuildConfigValues, CellularState, Native, PVSocketEvents, RingSetting, RingState, SocketId, TelecomCall, TelecomPermissions,
 } from './contract'
 import { MemoryEmitter, typedEvents } from './events'
 import type { NativeBundle } from './registry'
@@ -61,6 +61,10 @@ export interface FakeControl {
   telecom<K extends keyof import('./contract').PVTelecomEvents>(event: K, payload: import('./contract').PVTelecomEvents[K]): void
   readonly telecomCalls: Map<string, { call: TelecomCall; state: 'ringing' | 'dialing' | 'active' | 'held' | 'ended'; endReason?: string }>
   readonly telecomPermissions: TelecomPermissions
+  /** What getRingState answers; `stayConnected` follows the fake foreground service. */
+  readonly ringState: Omit<RingState, 'stayConnected'>
+  /** The settings pages the app opened, in order. */
+  readonly ringSettings: RingSetting[]
   /** The local ringback tone: whether it plays now, and how many times it was started. */
   readonly ringback: { readonly on: boolean; readonly starts: number }
   /** Ends a call on Telecom's side the way the system does (a later setActive or setHeld then rejects 'no_call'). */
@@ -78,6 +82,8 @@ export interface FakeControl {
   readonly browserUrls: string[]
   /** The next openBrowser() rejects with this code (default 'no_browser'). */
   failNextBrowser(code?: string): void
+  /** The next openDialer() rejects with this code (default 'no_dialer': a tablet that has a radio and no phone app). */
+  failNextDialer(code?: string): void
   // Keys
   readonly aliases: ReadonlySet<string>
   // Secure store
@@ -129,6 +135,8 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   // --- telecom
   const telecomCalls: FakeControl['telecomCalls'] = new Map()
   const telecomPermissions: TelecomPermissions = { microphone: 'granted', notifications: 'granted', fullScreenIntent: 'granted', phoneState: 'granted' }
+  const ringState: FakeControl['ringState'] = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok', pauseIfUnused: 'off' }
+  const ringSettings: RingSetting[] = []
   let routes: AudioRoutes = options.routes ?? { current: 'earpiece', available: ['earpiece', 'speaker'] }
   const foreground = { running: false, title: '', text: '' }
   const store = new Map<string, string>()
@@ -139,6 +147,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   let pushToken = options.pushToken ?? null
   const browserUrls: string[] = []
   let failBrowser: string | undefined
+  let failDialer: string | undefined
   let randomState = (options.randomSeed ?? 7) >>> 0
 
   const native: Native = {
@@ -297,6 +306,17 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVTelecom.requestPermissions')
         return { ...telecomPermissions }
       },
+      async getRingState() {
+        log('PVTelecom.getRingState')
+        return { ...ringState, stayConnected: foreground.running }
+      },
+      async openRingSettings(what) {
+        log('PVTelecom.openRingSettings', what)
+        ringSettings.push(what)
+      },
+      async clearMissedCalls() {
+        log('PVTelecom.clearMissedCalls')
+      },
     },
     foreground: {
       async start(o) {
@@ -321,6 +341,11 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       },
       async openDialer(number) {
         log('PVDevice.openDialer', number)
+        if (failDialer !== undefined) {
+          const code = failDialer
+          failDialer = undefined
+          throw new NativeError(code, 'the dialer could not be opened')
+        }
       },
       async getModel() {
         return options.model ?? 'Fake Phone'
@@ -365,6 +390,10 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVPush.getToken')
         return pushToken
       },
+      async deleteToken() {
+        log('PVPush.deleteToken')
+        pushToken = null
+      },
     },
   }
 
@@ -391,6 +420,8 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       control.unlockAnswer = unlocks
     },
     telecomPermissions,
+    ringState,
+    ringSettings,
     foreground,
     pushToken: (token) => {
       pushToken = token
@@ -399,6 +430,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
     pushMessage: (data) => emit('PVPush', 'message', { data }),
     browserUrls,
     failNextBrowser: (code = 'no_browser') => void (failBrowser = code),
+    failNextDialer: (code = 'no_dialer') => void (failDialer = code),
     get cellular() {
       return control.cellular
     },
@@ -426,9 +458,11 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       debug: true,
       versionName: '0.1.0',
       versionCode: 1,
+      commit: '',
       oidcIssuer: '',
       oidcClientId: '',
       oidcProject: '',
+      oidcRedirectHost: '',
       ...options.buildConfig,
     },
     fake,
@@ -451,13 +485,13 @@ export function stubNative(): NativeBundle {
       socket: stub('PVSocket', ['open', 'send', 'close']),
       telecom: stub('PVTelecom', [
         'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-        'getAudioRoutes', 'setRingback', 'requestPermissions',
+        'getAudioRoutes', 'setRingback', 'requestPermissions', 'getRingState', 'openRingSettings', 'clearMissedCalls',
       ]),
       foreground: stub('PVForeground', ['start', 'stop']),
       device: stub('PVDevice', [
         'getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock', 'randomBytes', 'openBrowser',
       ]),
-      push: stub('PVPush', ['getToken']),
+      push: stub('PVPush', ['getToken', 'deleteToken']),
     },
   }
 }

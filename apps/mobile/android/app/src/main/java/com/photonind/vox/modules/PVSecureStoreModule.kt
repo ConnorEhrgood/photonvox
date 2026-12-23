@@ -6,6 +6,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.photonind.vox.secure.KeystoreKeyProvider
+import com.photonind.vox.secure.Pairing
 import com.photonind.vox.secure.SecureStore
 import com.photonind.vox.util.Background
 import java.util.concurrent.ExecutorService
@@ -26,7 +27,7 @@ class PVSecureStoreModule(
     val EVENTS = emptyList<String>()
 
     internal fun defaultStore(context: Context): SecureStore =
-      SecureStore(context.getSharedPreferences("pv_secure", Context.MODE_PRIVATE), KeystoreKeyProvider())
+      SecureStore(context.getSharedPreferences(Pairing.PREFS, Context.MODE_PRIVATE), KeystoreKeyProvider())
   }
 
   override fun getName(): String = NAME

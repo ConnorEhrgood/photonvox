@@ -49,9 +49,11 @@ class PVDeviceModule(
       "debug" to BuildConfig.DEBUG,
       "versionName" to BuildConfig.VERSION_NAME,
       "versionCode" to BuildConfig.VERSION_CODE,
+      "commit" to BuildConfig.PV_COMMIT,
       "oidcIssuer" to BuildConfig.PV_OIDC_ISSUER,
       "oidcClientId" to BuildConfig.PV_OIDC_CLIENT_ID,
       "oidcProject" to BuildConfig.PV_OIDC_PROJECT,
+      "oidcRedirectHost" to BuildConfig.PV_OIDC_REDIRECT_HOST,
     ),
   )
 
@@ -85,6 +87,9 @@ class PVDeviceModule(
       promise.reject("no_dialer", "this phone has no dialer")
     } catch (e: SecurityException) {
       promise.reject("dialer_blocked", "the system refused to open the dialer")
+    } catch (e: RuntimeException) {
+      // Whatever a ROM throws, JS must hear of it: it then places the 911 call over PhotonVox (hub.ts handOff).
+      promise.reject("dialer_failed", "the dialer could not be opened: ${e.javaClass.simpleName}")
     }
   }
 
@@ -100,7 +105,7 @@ class PVDeviceModule(
 
   @ReactMethod
   fun getAppVersion(promise: Promise) {
-    promise.resolve(BuildConfig.VERSION_NAME)
+    promise.resolve(DeviceNames.appVersion(BuildConfig.VERSION_NAME, BuildConfig.PV_COMMIT))
   }
 
   /**

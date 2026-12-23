@@ -12,4 +12,6 @@ module.exports = {
   // Helpers in __tests__/helpers are not tests.
   testMatch: ['**/__tests__/**/*.test.[jt]s?(x)'],
   testPathIgnorePatterns: ['/node_modules/', '/android/'],
+  // The first test of a file also compiles what it imports; on a busy machine or a fresh checkout that alone can take longer than Jest's 5 seconds.
+  testTimeout: 30000,
 };

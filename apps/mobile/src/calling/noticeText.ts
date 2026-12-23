@@ -1,6 +1,7 @@
 // What the engine's notices say to a person (packages/calling README, "What the app must do with the events"). Plain sentences, no codes.
 
 import type { Notice } from '@photonvox/calling'
+import { EMERGENCY_NO_MICROPHONE } from '../emergency/notice'
 
 export interface NoticeLine {
   text: string
@@ -30,7 +31,7 @@ export function noticeLine(n: Notice): NoticeLine {
     case 'parked':
       return { urgent: false, text: n.slot === null || n.slot === undefined ? 'The call is parked.' : `The call is parked in slot ${n.slot}.` }
     case 'no_microphone':
-      return { urgent: true, text: "This phone's microphone isn't available. The emergency operator can't hear you, but has your call-back number and address. Stay on the line." }
+      return { urgent: true, text: EMERGENCY_NO_MICROPHONE }
     case 'emergency_waiting':
       return { urgent: true, text: 'Connecting your emergency call...' }
     case 'emergency_no_line':

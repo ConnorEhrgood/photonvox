@@ -7,4 +7,6 @@ object PushBackend {
   fun getToken(context: Context, done: (String?) -> Unit) {
     done(null)
   }
+
+  fun deleteToken(context: Context, done: () -> Unit) = done()
 }

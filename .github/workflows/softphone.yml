@@ -1,0 +1,75 @@
+# The softphone on every push that touches it: the calling engine (call state, 911 routing) and the app's own tests, then the Android build with its
+# JVM tests and the proof that a release is refused without the release key. The same steps as `make test-calling` and `make test-mobile`.
+# No key, no Firebase file and no secret is used here, and nothing is published (docs/ANDROID-RELEASE.md).
+#
+# Actions are pinned to full commit SHAs, the ones photon-app uses.
+name: Softphone
+
+on:
+  push:
+    paths: ["apps/mobile/**", "packages/calling/**", "contract/**", "gateway/**", "docs/A3-ANDROID.md", ".github/workflows/softphone.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: softphone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Calling engine and app tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The engine's end-to-end test talks to this; Go fetches the version gateway/go.mod names.
+      - name: Build the gateway's test bed
+        working-directory: gateway
+        run: GOTOOLCHAIN=auto go build -o ../packages/calling/.testbed/vox-gateway-testbed ./cmd/vox-gateway-testbed
+      - name: Calling engine
+        working-directory: packages/calling
+        run: npm ci --no-audit --no-fund && npm run typecheck && scripts/check-typed.sh && npm run coverage
+      - name: App
+        working-directory: apps/mobile
+        run: npm ci --no-audit --no-fund && npm run typecheck && npx jest --ci
+
+  android:
+    name: Android build and JVM tests
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            apps/mobile/android/*.gradle
+            apps/mobile/android/app/*.gradle
+            apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
+      - name: Android SDK platform 37
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" > /dev/null
+      - name: Build the debug APK and run the JVM tests
+        working-directory: apps/mobile
+        run: npm ci --no-audit --no-fund && cd android && ./gradlew --no-daemon -q assembleDebug testDebugUnitTest
+      - name: A release is refused without the release key
+        run: apps/mobile/scripts/check-release-refused.sh

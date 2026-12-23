@@ -131,6 +131,24 @@ export interface TelecomPermissions {
   phoneState: PermissionState
 }
 
+/** Whether an incoming call can be heard and seen on this phone now. */
+export interface RingState {
+  /** The app's notifications: a call's ringtone is a notification sound, so without them a call is silent. */
+  notifications: PermissionState
+  /** The "Incoming calls" channel: `off` or `silent` when the person turned it down in the phone's settings. */
+  channel: 'ok' | 'silent' | 'off'
+  fullScreenIntent: PermissionState
+  /** `restricted`: the person (or a battery manager) forbids this app to run in the background. */
+  background: 'ok' | 'restricted'
+  /** "Stay connected" is in force: its foreground service was not refused. */
+  stayConnected: boolean
+  /** `on`: Android stops this app when it was not used for some months (Android 11 and later, until the person switches it off for the app). */
+  pauseIfUnused: 'on' | 'off'
+}
+
+/** What `openRingSettings` has a settings page for. */
+export type RingSetting = 'notifications' | 'channel' | 'full_screen' | 'background' | 'unused'
+
 export interface PVTelecom {
   /** Registers the self-managed PhoneAccount. Idempotent; call at start. */
   registerPhoneAccount(): Promise<void>
@@ -170,6 +188,15 @@ export interface PVTelecom {
    * access opens the system settings page (it has no dialog), so it resolves as 'denied' and is read again on the next call.
    */
   requestPermissions(): Promise<TelecomPermissions>
+  /** Reads whether a call can ring here (December audit, APP-5). Asks the person nothing. */
+  getRingState(): Promise<RingState>
+  /** Opens the phone's settings page for it (or the app's own page). Rejects 'bad_setting' and 'no_settings'. */
+  openRingSettings(what: RingSetting): Promise<void>
+  /**
+   * Takes away the missed-call notifications (Kotlin posts one when an incoming call ends here as `missed`, or stops ringing by a cancel push):
+   * the person looked at Recents, or signs out.
+   */
+  clearMissedCalls(): Promise<void>
 }
 
 export interface PVTelecomEvents {
@@ -202,6 +229,7 @@ export type ServiceState = 'in_service' | 'emergency_only' | 'out_of_service' | 
 export type SimState = 'absent' | 'locked' | 'ready' | 'network_locked' | 'unknown'
 
 export interface CellularState {
+  /** There is a phone in the device. False on a Wi-Fi tablet, and on one whose SIM card is for data only: it has a radio, and no phone to call 911 with. */
   hasTelephony: boolean
   serviceState: ServiceState
   airplaneMode: boolean
@@ -212,16 +240,20 @@ export interface CellularState {
 export interface BuildConfigValues {
   apiOrigin: string
   gatewayUrl: string
-  /** Base64 SHA-256 SPKI pins (PVSocketOpenOptions.spkiPinsBase64); empty = normal TLS. */
+  /** Base64 SHA-256 SPKI pins (PVSocketOpenOptions.spkiPinsBase64); empty = normal TLS; 'none' (config.ts NO_PINS) also drops a pairing's pin. */
   gatewaySpkiPins: string[]
   firebaseConfigured: boolean
   debug: boolean
   versionName: string
   versionCode: number
+  /** The git commit the build was made from (10 hex digits, "-dirty" when there were changes that were not committed); '' when unknown. */
+  commit: string
   /** PhotonID sign-in (docs/A3-SIGNIN.md): the issuer, this app's public client id and the PhotonVox project id. All three empty: no Sign in button. */
   oidcIssuer: string
   oidcClientId: string
   oidcProject: string
+  /** The Photon host of the verified link PhotonID hands the browser back through (docs/A3-SIGNIN.md section 6); '' = the app's own scheme. */
+  oidcRedirectHost: string
 }
 
 export interface PVDevice {
@@ -232,6 +264,7 @@ export interface PVDevice {
   openDialer(number: string): Promise<void>
   getModel(): Promise<string>
   getOsVersion(): Promise<string>
+  /** The version with the commit it was built from, '0.1.0+1a2b3c4d5e': what the phone reports to the servers as `app_version`. */
   getAppVersion(): Promise<string>
   /**
    * The lock screen shows the app only while a call exists, and then only the call screen may be reachable there. Leaving it (to the
@@ -262,6 +295,11 @@ export interface PVDeviceConstants {
 export interface PVPush {
   /** The FCM registration token, or null when Firebase is not configured in this build (or has no token yet). */
   getToken(): Promise<string | null>
+  /**
+   * Signing out: the push address stops working and the next getToken makes a new one. Resolves also without Firebase or a network (the native
+   * side ignores every push while no pairing is stored, so nothing rings either way).
+   */
+  deleteToken(): Promise<void>
 }
 
 export interface PVPushEvents {
@@ -302,7 +340,7 @@ export const CONTRACT = {
   PVTelecom: {
     methods: [
       'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-      'getAudioRoutes', 'setRingback', 'requestPermissions',
+      'getAudioRoutes', 'setRingback', 'requestPermissions', 'getRingState', 'openRingSettings', 'clearMissedCalls',
     ],
     events: ['answer', 'reject', 'disconnect', 'hold', 'unhold', 'mute', 'audioRoute'],
   },
@@ -313,7 +351,7 @@ export const CONTRACT = {
     ],
     events: [],
   },
-  PVPush: { methods: ['getToken'], events: ['token', 'message'] },
+  PVPush: { methods: ['getToken', 'deleteToken'], events: ['token', 'message'] },
 } as const satisfies Record<string, { methods: readonly string[]; events: readonly string[] }>
 
 export type ModuleName = keyof typeof CONTRACT
