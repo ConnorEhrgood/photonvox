@@ -1,7 +1,7 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
-0.7.0 (2026-12-22, December audit VOX-B-2; not installed anywhere yet)
+0.7.0 (2026-12-22, December audit VOX-B-2; on staging since 2026-12-23)
 Whether a carrier answers. Every field 0.6.0 sent is still sent, with the same meaning; nothing is written to the engine, and no operation,
 setting or environment line is added. An older PhotonVox ignores the new fields; an older agent sends none (PhotonVox must then say "not
 checked", never "up", for a gateway whose state is NOREG).

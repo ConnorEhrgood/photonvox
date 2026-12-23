@@ -43,6 +43,12 @@ on working, and the monitor has the line to raise a problem from.
 - **Off by default, and a choice for each site.** Only for a site with a **fixed** address, confirmed by its internet provider, not one that has merely not changed for a while.
 - **What it leaves open:** a thief can still sign in and be called, and reach the organization's own extensions and voicemail. The password must be changed as soon as
   the rule catches one.
+- **Two ways around it, both seen on staging on 2026-12-23, to be closed before anybody is given it:**
+  1. *a transfer:* the phone elsewhere calls a colleague and transfers the colleague to an outside number. The colleague's leg makes that call, and nobody signed in for it;
+  2. *a forward:* the phone elsewhere dials `*72` and an outside number. From then on every call to that extension goes out, whoever calls it.
+  So the generator must also refuse, from elsewhere, the forwarding codes (`*72`, `*90`, `*92` and the like) and a transfer whose transferor is elsewhere.
+- **Seen on staging on 2026-12-23** (`a1.vox.test`, the rule in for a few minutes): from the building everything went; from elsewhere an outside call got 603 and its line in the log, a colleague and the
+  echo went through; the app called outside. FreeSWITCH's own reader says of 911, 933, 988 and 112, alone, with an 8 or 9 and with a +, that the rule does not match. No such number was dialed.
 - **To finish it:** a site setting (its fixed addresses; empty is off), the generator calling `site_limit.rule`, the document's checks, then a proof on staging or a
   scratch engine: SIPp signs in from two addresses and calls an outside number, an extension, a forwarded number and the *stand-in* for 933. Never 911.
 - **At Hickory:** only with Connor's yes, after its phones are converted, and once HTC has said that the church's address is fixed.

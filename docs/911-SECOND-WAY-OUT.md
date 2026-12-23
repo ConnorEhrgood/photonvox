@@ -1,7 +1,7 @@
 # 911 when the carrier's trunk is dead: what we know, and a second way out
 
-Written 2026-12-22 for the December audit, VOX-B-2 (High). **Status: part 1 is built and installed nowhere; part 2 is a design with open questions;
-part 3 is a draft for Connor.** Nothing here has been run on staging or on the live engine. Never dial 911 to test any of it.
+Written 2026-12-22 for the December audit, VOX-B-2 (High). **Status: part 1 is built; vox-agent 0.7.0 is on staging and the probe was tried there on 2026-12-23
+(beside a stand-in trunk, taken away again); part 2 is a design with open questions; part 3 is a draft for Connor.** Nothing here has been run on the live engine. Never dial 911 to test any of it.
 
 **The problem.** Hickory's 911 leaves through one trunk, HTC's, and there is no second. When HTC's switch or the path to it stops answering, every
 outside call fails, 911 too, and nobody is told: the trunk signs in by address, so FreeSWITCH never asks HTC anything and calls the trunk UP for
@@ -32,6 +32,10 @@ older agent would list it as one more trunk, called UP. Staging first: a probe o
 (DOWN within about 3 minutes, while a call through the real gateway still goes out when SIPp takes INVITE and not OPTIONS), and an inbound call from
 the stand-in still answered: read in 1.11.1's and 1.11.5's `sofia.c`, FreeSWITCH matches a call coming in to a gateway only by a `gw` mark that
 a registering gateway's address carries, never by the carrier's address, so two gateways to one address are no trouble; the call proves it.
+
+**Seen on staging on 2026-12-23,** with a stand-in trunk on the engine itself: calls out and in went through with the probe UP, DOWN and taken away in the middle of a call, and all 20 calls out placed while
+it was going DOWN, was DOWN or came back reached the trunk. With the trunk gone altogether each call was still tried (and failed after 8 s), never refused. The probe is DOWN 44 s after the carrier falls silent when it had answered once, 3 min 6 s when it had
+answered three times or more, and was UP again 10 s after the carrier was back. A refusal (403) counts as an answer. After an engine restart it says nothing for about a minute.
 
 **Before the live one:** HTC has said yes to question 1 below. A switch that takes a question every 30 seconds from our address for an attack could block
 the address, and with it the one trunk that carries 911. And run `chat-off-kit/backup.sh` (ENGINE-CHAT-OFF.md, step 2): `other differences: 0`, because

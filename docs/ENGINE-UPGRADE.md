@@ -1,7 +1,7 @@
 # Upgrading what runs on an engine: FreeSWITCH, coturn, FusionPBX
 
 Written 2026-12-22 for the December audit (VOX-B-1, DEP-2, DEP-4, DEP-6). **Part 1 was run on staging on 2026-12-23
-(results in 1b and 1c; the whole report: the trial's `engine-upgrade.md`); parts 2 and 3 were not, and nothing was run on the live engine.** Each command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
+(results in 1b and 1c; the whole report: the trial's `engine-upgrade.md`), and so were 1c, part 2 and `no-fax.sh`, with the scripts as they are here; nothing was run on the live engine.** Each command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
 source here, so system updates never touch it.
 
 | | Now | Goes to | Why | When |
@@ -82,8 +82,11 @@ The upgrade alone leaves three published flaws open, because 1.11.2 fixed them w
 | `ice_verify_message_integrity` | `true` | GHSA-rc25-33hp-6mv2 (Critical): a stranger redirects an app call's sound | both on: app calls out, in, app to app and through the relay had sound both ways, **in Chromium only** |
 | `rtp_dtls_client_cert_verify_mode` | `fingerprint`, never `full` | GHSA-8ghv-ccjr-4cx9 (High): a stranger takes over an app call's encryption | the same |
 
-**TEST FIREFOX, SAFARI AND THE ANDROID APP FIRST.** A browser that signs its checks in another way would get no sound, on a 911 call too. On staging, with both on: one call
-each way from each of the three, with sound. Only then the live engine, never on the evening of the upgrade:
+**Tried on staging on 2026-12-23 with both on:** calls out, in, app to app, hold, transfer, park and pickup, and through the relay, with sound both ways, in Chromium, Firefox 159
+and WebKit 27.2 (Safari's engine on Linux, not Safari). And the settings do their work: a check with a wrong password was answered before and not after, and an app
+whose certificate is not the one its call names got no sound, where without the setting it did.
+**TEST REAL SAFARI AND THE ANDROID APP FIRST.** A browser that signs its checks in another way would get no sound, on a 911 call too. On staging, with both on: one call
+each way from each of the two, with sound. Only then the live engine, never on the evening of the upgrade:
 ```bash
 CT600 'bash /root/photon-changes/app-sound.sh check'                                     # both "off". On 1.11.1 `apply` refuses: it does not know them
 CT600 'bash /root/photon-changes/app-sound.sh apply --target <hostname>'                 # no restart; new calls use them, calls that are up go on
@@ -124,7 +127,9 @@ CT600 'bash /root/photon-changes/switch-aftercheck.sh 1.11.5 /root/photon-change
 `install` refuses on another machine, while a call is up, and when a library or a module this engine loads is missing. Expected: `kept: the present files in
 /root/photon-changes/switch-…` with the way back (write it down), `FreeSWITCH Version 1.11.5…`, every SIP profile running (`htc` among them), gateways as before, `XML DTDs
 are off`. When a profile does not come up within 30 seconds it puts the old files back by itself and says FAILED. A connection lost meanwhile stops nothing: the run ends as it would
-have, and what it said is in `log` in the kept folder.
+have, and what it said is in `log` in the kept folder. **Connection lost: run the same command again.** With the new files in place and FreeSWITCH running it does nothing and names the
+folder that was kept; before 2026-12-23 it stopped the phones a second time and kept the new files under the name of the old ones. A call that begins before the last look for calls
+stops it; that look now stands 5 milliseconds before the stop (it was 0.15 s, and a call that began in it was cut).
 
 **Then, before anyone goes home:** every desk phone registered (the count from before), and **any phone on TCP or TLS called, not only looked up**; one ordinary call in to the main
 number, one out, one between two phones, sound both ways on each; `*97`; the elevator phone (701) registered: look, never call from it; one app call each way;
@@ -148,7 +153,8 @@ configuration: DTLS was answered on **both** ports; with `no-dtls` on neither, a
 
 `engine/coturn/install.sh` now writes `no-dtls` and `/etc/systemd/system/coturn.service.d/photonvox.conf` (`MemoryMax=256M`), and stops when coturn
 still takes DTLS. Staging, then the live engine with the arguments of its first install (the header of `engine/live/coturn-live.conf`). It
-restarts coturn: relayed app calls end, desk phones are untouched. Check: one relayed call over UDP, one over TCP, one over TLS;
+restarts coturn (0.06 s without an answer on staging). **An app call through the relay goes silent and stays up until somebody hangs up,** so do it with no app call up; direct app calls and desk
+phones are untouched. Check: one relayed call over UDP, one over TCP, one over TLS;
 `scripts/staging-check.sh` says `coturn takes no DTLS`; on CT 600 `ss -lnup | grep 5349` shows nothing. Way back: `/etc/turnserver.conf.bak-a1-<time>`,
 which the installer kept, and `rm -r /etc/systemd/system/coturn.service.d`; then `systemctl daemon-reload && systemctl restart coturn`.
 The router should also stop forwarding UDP 5349 if it does (it should not: DEPLOY.md names TCP only).
@@ -170,7 +176,8 @@ X
 systemctl daemon-reload && systemctl restart coturn && sleep 2 && systemctl is-active coturn && journalctl -u coturn -n 20 --no-pager
 ```
 Expected: `active`; four `Bad configuration format` warnings (`no-dtls`, `no-tlsv1`, `no-tlsv1_1`, `no-stun-backward-compatibility`: all four are the new
-version's default) and one about `no-cli`. Then the three relayed calls of 2a. **Way back:** `rm /etc/systemd/system/coturn.service.d/version.conf`,
+version's default) and one about `no-cli`. Seen on staging on 2026-12-23: 0.06 s without an answer, the three relayed calls with sound, and every address but the engine's own refused, as with 4.6.1. Then
+the three relayed calls of 2a. **Way back:** `rm /etc/systemd/system/coturn.service.d/version.conf`,
 `systemctl daemon-reload && systemctl restart coturn`: Debian's 4.6.1 is still installed and held.
 Nobody updates this build but us: when coturn publishes an advisory, change `VERSION` and `COMMIT` in `build.sh` and do 2b again.
 

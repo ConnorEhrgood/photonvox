@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PhotonVox's write role may not put a command into the engine (December audit 2026-12-22, VOX-B-16; engine/live/gate-rw-commands.sql says what is
-# refused and what is not). Runs ON the engine, from /root/photon-changes with the .sql beside it, after gate-rw-scope.sh. NEVER run on a real
-# engine yet: staging first, then CT 600 with Connor's go.
+# refused and what is not). Runs ON the engine, from /root/photon-changes with the .sql beside it, after gate-rw-scope.sh. Run on staging on
+# 2026-12-23 with the live engine's roles (then taken back: staging has no such role); on CT 600 with Connor's go.
 #   gate-rw-commands.sh check   read-only in effect: the rules tried, in a transaction that is rolled back, on every row of every domain PhotonVox
 #                               manages. A row that is refused could not be put back by a publish: none may be there
 #   gate-rw-commands.sh apply   check, then the rules in one transaction, then verify

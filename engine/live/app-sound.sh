@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The two settings that FreeSWITCH 1.11.5 needs for app calls and does not switch on (docs/ENGINE-UPGRADE.md, 1c; December audit, VOX-B-1). Runs ON
 # the engine, as root; on CT 600 only with Connor's go, on an evening of its own. BEFORE `apply` on an engine that carries customers' apps: one
-# call each from Firefox, Safari and the Android app on an engine that has both on. Only Chromium was tried (staging, 2026-12-23).
+# call each from real Safari and the Android app on an engine that has both on. Chromium, Firefox and WebKit were tried (staging, 2026-12-23).
 #   app-sound.sh check                          read only: each setting in FusionPBX's rows, in vars.xml and in the running engine
 #   app-sound.sh apply --target <hostname>      both on, now and after a restart; no restart, calls that are up go on
 #   app-sound.sh undo  --target <hostname>      both off again

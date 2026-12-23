@@ -2,7 +2,7 @@
 # No fax number on an engine until FusionPBX is updated (December audit 2026-12-22, DEP-6): in FusionPBX 5.5.12 an incoming fax call can run
 # commands on the engine through the caller's name (CVE-2026-151154, 9.8; fixed in 5.7.2). It needs a fax server (a v_fax row), and no engine has
 # one. Whoever adds the first one, in FusionPBX's own page, opens the engine to every caller in the world without being told. This makes the
-# database refuse it, with the reason. Runs ON the engine, as root; NEVER run on a real engine yet, on CT 600 only with Connor's go:
+# database refuse it, with the reason. Runs ON the engine, as root; run on staging on 2026-12-23, on CT 600 only with Connor's go:
 #   no-fax.sh check     read only: fax servers there now, whether the refusal is in place, FusionPBX's version
 #   no-fax.sh apply     the refusal: a trigger on v_fax, for everybody, FusionPBX's own login included. Stops when a fax server is there already
 #   no-fax.sh undo      takes it away: only once this engine's FusionPBX is 5.7.2 or later (docs/ENGINE-UPGRADE.md), unless --anyway
