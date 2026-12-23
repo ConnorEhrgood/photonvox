@@ -564,8 +564,9 @@ class Outbox:
             unchecked = [(name, len(not_checked(db, t))) for t, name in db.execute(
                 select(Tenant.id, Tenant.name).join(PhoneSystem, PhoneSystem.tenant_id == Tenant.id)
                 .where(PhoneSystem.published_version.is_not(None), Tenant.demo.is_(False)).order_by(Tenant.name)).all()]
+            # (The demo's too: its numbers are fictional, but its connections are real, and would end in the middle of a demonstration.)
             tokens = db.execute(select(IntegrationToken, Tenant.name).join(Tenant, Tenant.id == IntegrationToken.tenant_id).where(
-                IntegrationToken.revoked_at.is_(None), Tenant.status != "removed", Tenant.demo.is_(False))
+                IntegrationToken.revoked_at.is_(None), Tenant.status != "removed")
                 .order_by(Tenant.name, IntegrationToken.created_at)).all()
             stages = {t.id: token_age.stage(t, now) for t, _ in tokens}
             new = any(stages[t.id] and stages[t.id] != t.staff_told for t, _ in tokens)

@@ -611,13 +611,14 @@ def test_the_daily_summary_tells_of_tokens_that_end_or_are_not_used_once_each(al
     monkeypatch.setattr(settings, "ops_alert_email", "")                     # nobody to tell: not told
     o.run(0, 30)
     status_, body, told = digest()
-    assert status_ == "skipped" and "Connection tokens of other products to look at: 2\n" in body and set(told.values()) == {""}
+    assert status_ == "skipped" and "Connection tokens of other products to look at: 3\n" in body and set(told.values()) == {""}
     monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
     o.run(day, day)
     status_, body, told = digest()
     assert status_ == "queued" and "• Cedar Works: PhotonEntry …soon: ends on" in body and "• Cedar Works: PhotonEntry …idle: not used since" in body
-    assert "Made before tokens had an end date, and still working: 1." in body and not any(h in body for h in ("…fine", "…gone", "…demo"))
-    assert told == {"fine": "", "soon": "ending:30", "idle": "unused:1", "gone": "", "demo": ""}
+    assert "Made before tokens had an end date, and still working: 1." in body and not any(h in body for h in ("…fine", "…gone"))
+    assert "• Demo: PhotonEntry …demo: ends on" in body                      # the demonstration's connections end too, and would do so in front of a customer
+    assert told == {"fine": "", "soon": "ending:30", "idle": "unused:1", "gone": "", "demo": "ending:7"}
     with SystemSession() as s:                                               # the idle one is used again: forgotten, and heard of anew another time
         s.execute(update(IntegrationToken).where(IntegrationToken.hint == "idle").values(last_used_at=at(2 * day)))
         s.commit()
