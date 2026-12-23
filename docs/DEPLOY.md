@@ -5,7 +5,12 @@ Prepared 2026-11-13 and **deployed the same evening with Connor's go-ahead** (se
 colo. GATE 1c and the write role were applied on 2026-11-13/14 and PhotonVox writes to the live engine: see "The live engine" below
 (the sections after this one describe the first deploy as it was planned and done).
 
-## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; NOTHING in it has been run)
+## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; steps 0-16 RUN 2026-12-12 and 13)
+
+**State on 2026-12-22, from our notes:** steps 0 to 16 were run on the evening of 2026-12-12 (deploy 28cf04e, the write role's scope, agent 0.5.0, one
+sealed backup by hand, both changes for Hickory, the listen-in codes off). Step 18 (the nightly engine backup) is not installed. The demo's steps were
+done another way on 2026-12-21, on Photon Industries. Step 32 has not been run: no Hickory phone is converted. What is on the engine now:
+`docs/LIVE-A.md`. The text below is as it was written before the evening.
 
 This is the one sequence to follow. It strings together the sections below (P1-P9, E1-E3, G1-G2, H4-H6, Step 4's steps 1-14), which
 keep the long explanations. Every step names its purpose, its command, what to expect, its undo, whether it is read-only, and when:
@@ -48,7 +53,7 @@ Where a step says "run block X", the exact commands are in that block further do
 | 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
 | 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migrations 0018 and 0019: stage 2's command ships with it, inert until an operator runs it), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
-| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over, one at a time, the Elevator last or never | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
+| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over: one phone the first evening, the others a day later, the main office last, the Elevator never ("The Hickory evenings, in order") | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
 
 Steps 31 and 32 are the sections "Hickory fully managed, stage 1" and "stage 2" below (written 2026-12-13; they need step 13 first).
 
@@ -125,13 +130,13 @@ Expected: `active`, then `'agent'` the repository's version (`agent/vox_agent.py
 
 **10. P9: one sealed engine backup by hand, then to the NAS** [tonight; reads FusionPBX at low priority]: run block P9 (the suite's
 backup certificate onto CT 600, `backup_engine.sh` into `/root/engine-backups`). Expected: the MANIFEST (FusionPBX 5.5.12, 2 domains, the
-counts, two `.enc` parts with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
+counts, two parts sealed in pieces (`.enc.000`, one piece for each 512 MB) with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
 
 ```bash
 d=$(ssh py 'pct exec 600 -- bash -c "ls -1d /root/engine-backups/engine-* | tail -1"'); n=$(basename "$d")
 mkdir -p -m 700 ~/backups/ct600/"$n"
-for f in fusionpbx.dump.enc files.tar.gz.enc MANIFEST; do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
-chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc)
+for f in $(ssh py "pct exec 600 -- ls $d"); do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
+chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc.*)
 ```
 Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
 
@@ -205,7 +210,7 @@ ssh py 'pct exec 600 -- systemctl is-active cron'                       # read: 
 scp engine/live/vox-engine-backup.cron py:/tmp/
 ssh py 'pct push 600 /tmp/vox-engine-backup.cron /etc/cron.d/vox-engine-backup --perms 0644 && rm /tmp/vox-engine-backup.cron && pct exec 600 -- cat /etc/cron.d/vox-engine-backup'
 ```
-Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two `.enc` parts and MANIFEST) and
+Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two parts in `.enc.NNN` pieces and MANIFEST) and
 `/var/log/vox-engine-backup.log`. Undo: `ssh py 'pct exec 600 -- rm /etc/cron.d/vox-engine-backup'`. Open: nothing alerts when a night's
 backup fails (the morning copy finds no new folder); the copy to the NAS is by hand until it has a scheduler (OPERATIONS O1).
 
@@ -261,7 +266,7 @@ holds (Telnyx's with their 911 registration), its carrier override (Telnyx's rou
 them again from the number's registration). Not touched: GDMS (a SIP server made there for the old domain stays; the reset makes no GDMS call). Undo:
 none for the phone system itself (the document is gone with it); `audit_log` keeps the record.
 
-## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; NOTHING in it has been run). Connor's go for each
+## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; A went out with the deploy of 2026-12-12; B and C are not in our notes). Connor's go for each
 
 Step 5 (the monitoring pane, alerts, the PhotonConsole feed) is merged on `lead` and ships with the next deploy of `main`. Its three
 checkpoints (STEP5-PLAN §4 and §9 #1) are therefore one deploy and two later switches. The runbook's shell (`VOX`, `HUEPC`) applies, plus
@@ -343,14 +348,14 @@ on the same page (the next poll gets 401); PhotonConsole's old poller keeps work
 
 ## The live engine (FusionPBX on CT 600, 10.10.0.21), since 2026-11-14
 
-Updated 2026-11-21 (audit VOX-B-19). PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
+**What is installed, with versions and dates: `docs/LIVE-A.md`.** Updated 2026-11-21 (audit VOX-B-19) and 2026-12-22. PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
 version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it away:
 
 | What | Where | Can |
 |---|---|---|
 | `photonvox_ro` (GATE 1c, `engine/live/gate-1c.sql`) | Postgres on CT 600, `pg_hba` from 10.2.1.5 only | read 15 tables, column by column, every domain (no SIP passwords, PINs or gateway logins) |
-| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql`, revised 2026-12-12 for adding domains and proved on a scratch engine, is the fix: not applied, steps below) |
-| vox-agent (eccbea08, 2026-12-10) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing only FusionPBX's cache (`engine/live/vox-agent-live.conf`) | `status`, `cache/delete`, `check`, `live`, HUEPC's domain only (`engine/live/vox-agent-live.env`) |
+| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql`, revised 2026-12-12 for adding domains and proved on a scratch engine, is the fix: applied 2026-12-12) |
+| vox-agent (0.6.0 since 2026-12-20; `docs/LIVE-A.md`) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing FusionPBX's cache, and new domains' recordings folders (`engine/live/vox-agent-live.conf`, `vox-agent-live-add-domains.conf`) | `status`, `cache/delete`, `check`, `live`, `backup`, `domain/add`, `domain/remove`, `sound`; HUEPC's domain and those it added (`engine/live/vox-agent-live.env`) |
 
 - **Credentials:** sealed in PhotonVox's database (`SECRETS_KEY`). Copies of record with Connor. The runner still had plaintext copies in
   `~/.config/photonvox/` on 2026-11-17 (audit VOX-B-13): to delete or rotate.
@@ -359,8 +364,10 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
   the managed domains (`VOX_AGENT_DOMAINS`, to add with HUEPC's domain name). Since 2026-11-27 it also has the `live` reading (the
   dashboard's phones online and calls in progress; add `live` to `VOX_AGENT_OPERATIONS`) and its check calls leave no call record
   (until it is installed, each publish leaves one or two records; the dashboard leaves them out from the next deploy).
-  Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; not installed anywhere) only adds read-only facts to `status` and `live` for the monitor and
+  Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; 0.6.0 is installed since 2026-12-20) only adds read-only facts to `status` and `live` for the monitor and
   needs no new line in `/etc/vox-agent.env`. It goes on CT 600 only with Connor's go-ahead (STEP5-PLAN §9 #4), after staging (§6 S4).
+- **SIP text messages and XML DTDs are off since 2026-12-22** (every SIP profile, no restart; `docs/ENGINE-CHAT-OFF.md` has the procedure, the way
+  back and what it does not close). A SIP profile added on this engine has text messages ON until its row is written.
 - **Undo (take PhotonVox's write access away):** `engine/live/gate-rw.sh undo` (drops `photonvox_rw` and its `pg_hba` line), stop and
   disable vox-agent (`systemctl disable --now vox-agent`) and remove its iptables line (backup `rules.v4.bak-vox-8781`); the read role:
   `engine/live/gate-1c.sh undo`. The domain's rows stay as PhotonVox last wrote them; the protections' own undo is `app.manage republish
@@ -368,7 +375,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
 
-## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, on main since the merge with s4/enroll; NOT enabled on live-a)
+## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, enabled on live-a since 2026-12-21, docs/LIVE-A.md)
 
 A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
 `upgrade.php --defaults` is never run again: on a copy of HUEPC it switched on eavesdrop and intercept there and changed 38 of its rows.
@@ -405,7 +412,7 @@ planned (a dump, the domain's row by hand, `--defaults` for every domain, HUEPC'
 backup, writes the domain's standard rows for that domain only, checks every other domain and tells the agent. Its rollback: `manage
 unpublish <org> <domain>`, then `manage remove-domain <org>`.
 
-## Production steps (prepared 2026-12-12; NONE run). Connor's go per command.
+## Production steps (prepared 2026-12-12; RUN that evening, but the nightly backup). Connor's go per command.
 
 Each command runs from the runner in `~/projects/photonvox` (on `main`). Reads first; then the scoped write
 role; then vox-agent 0.4.0 with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
@@ -555,7 +562,47 @@ neither machine), or Connor's go for an unsealed one-off moved straight to a scr
 backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
 "rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
 
-## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; NONE run). Connor's go per command.
+## The engine's database logins, to only what they need (December audit 2026-12-22, VOX-B-16; NOT run). Connor's go per command.
+Three separate changes, each one transaction, no restart, no call touched; any order; staging first where it has the login. `PG()` is
+`ssh py "pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -c $(printf %q "$1")"`.
+
+**1. `photonvox_rw` may not write a command into a dial plan** (`engine/live/gate-rw-commands.sql` lists what is refused, and what is not).
+Since P5 the role writes only its own domains; inside them it could still write any action. FusionPBX switches FreeSWITCH's own `system` off
+(`disable_system_app_commands`, `disable_system_api_commands`: read on staging), but not a Lua script written into a dial plan, which does the
+same. PhotonVox refuses both itself; this is the engine's own refusal, for the day PhotonVox's server is somebody else's.
+```bash
+scp engine/live/gate-rw-commands.sh engine/live/gate-rw-commands.sql py:/tmp/
+ssh py 'for f in gate-rw-commands.sh gate-rw-commands.sql; do pct push 600 /tmp/$f /root/photon-changes/$f --perms 0700; rm /tmp/$f; done'
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-commands.sh check'      # kept: nothing. Every row PhotonVox manages, tried against the rules
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-commands.sh apply'
+```
+Expected: `ok    none of them is refused`; after `apply` eight `ok` lines and `triggers: 9 (9)`. **A row that `check` names was made by hand:
+stop, and look at it**: with the rules on, a publish that has to put that row back would fail. Then a publish on the demo organization, `manage
+drift <Hickory Church>` empty. If a publish ever fails with `photonvox_rw may not write this into …`, nothing of it is on the engine; undo, and
+report it. Undo: `… gate-rw-commands.sh undo` → `triggers left 0`. FusionPBX's own pages write as before.
+
+**2. `photon_ro` (PhotonConsole) reads no SIP password.** It has `select` on the whole of `v_extensions`, and FusionPBX keeps the passwords there in
+plain text. PhotonConsole only counts the rows (`console/api/app/pollers/fusionpbx.py`).
+```bash
+PG '\dp v_extensions'                                                                          # today: photon_ro=r on the table
+PG 'begin; revoke select on v_extensions from photon_ro; grant select (extension_uuid, domain_uuid, extension, enabled) on v_extensions to photon_ro; commit;'
+PG "begin; set local role photon_ro; select count(*) from v_extensions where enabled = 'true'; rollback"      # the number, as before
+PG 'begin; set local role photon_ro; select count(password) from v_extensions; rollback'                      # permission denied
+```
+Then PhotonConsole's phone system page still shows the number of extensions after its next poll. Undo: `PG 'grant select on v_extensions to photon_ro'`.
+Hickory's passwords were readable by that login until this is run; changing them is the stage 2 work below.
+
+**3. `kamailio_ro`, if it is still there, goes.** It was made for a container (601) that is stopped and unused.
+```bash
+PG "select rolname, rolcanlogin from pg_roles where rolname = 'kamailio_ro'"                     # no row: done
+PG "select count(*) from pg_stat_activity where usename = 'kamailio_ro'"                         # 0, or stop and ask
+ssh py 'pct exec 600 -- grep -rn kamailio_ro /etc/postgresql'                                     # its pg_hba line: delete it, then: PG 'select pg_reload_conf()'
+PG 'begin; drop owned by kamailio_ro; drop role kamailio_ro; commit;'                            # its grants, then the login; it owns no table
+```
+`drop owned` also deletes tables the role owns: look first (`PG "select tablename from pg_tables where tableowner = 'kamailio_ro'"` → none).
+Undo: none that is worth having; a new login with a new password if container 601 is ever used.
+
+## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
 
 Connor approved two changes on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features"). The review that followed
 found what changes the plan: **the hand-built Emergency-911 is skipped on a call's first hunt but takes 911 and 9911 on any transfer within
@@ -817,7 +864,7 @@ restored copy).
 - New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
   and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 
-## Step 4's demo on the live engine: the production steps (prepared 2026-12-12, NOT run; its domain added with `manage add-domain`)
+## Step 4's demo on the live engine: the production steps (prepared 2026-12-12; done another way on 2026-12-21, on Telnyx: docs/TELNYX.md, docs/LIVE-A.md)
 
 The demo (Connor, 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
 vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
@@ -891,7 +938,7 @@ per command). Order matters.
 **Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
 change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
 
-## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; NOTHING in it has been run). Connor's go per command.
+## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; deployed 2026-12-13, Hickory's phones adopted; the add-and-remove demo was made on another organization). Connor's go per command.
 
 Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", and: the demo phone "will not sit anywhere, really. It'll get
 enrolled and then removed." Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
@@ -1017,7 +1064,7 @@ else while it is enrolled, use a demo site with its own validated address instea
 **What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
 Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
 
-## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOTHING in it has been run). Connor's go per extension.
+## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOT run by 2026-12-22, nothing converted). Connor's go per extension.
 
 Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes its SIP password itself (the engine's, then GDMS's), the phone re-registers with it, and the phone is no longer
 "adopted", so remove, reassign and replace work on it through the normal flow. **It is the one step in this whole feature that changes what a live phone holds**, so it is: an operator command
@@ -1025,6 +1072,52 @@ Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes i
 given; with a dry run that shows exactly what would change; verified and, when the phone does not come back, restored by itself; undoable. Design and the reason for the order: docs/ENGINE.md,
 "Hickory fully managed", stage 2; the checks and the states: `api/app/phones/convert.py`. **Nothing was proved against the real GDMS** (see "What is unproven" there): the first extension is the proof, and
 the command is built to find out safely.
+
+### The Hickory evenings, in order (December audit 2026-12-22, VOX-B-4). NOT run. Where anything else in this file says another order, this one holds
+
+**One phone on the first evening. The others at least a day later, one at a time, the main office (100) last. Never the elevator (701).** The change was never
+tried on the real Grandstream service, so the first phone is the test. While a phone changes over it stays registered and rings, but **a call from it is refused, 911 included**:
+about 15 seconds if it works, up to 3 minutes if it doesn't (then the old password is put back by itself).
+
+| | First evening (about 45 minutes) | Second evening |
+|---|---|---|
+| Which | one of 101 to 105: a phone nobody waits on | the rest of 101 to 105, one run each, then 100 |
+| When | a weekday after the office closed; never Saturday night or Sunday morning | the same, at least a day later, and only if the first phone was registered all that time |
+| Who is at the church | someone with a **cell phone** (911 goes through that one meanwhile), who can see the desk phone and unplug it | the same |
+
+Not on either evening: the FreeSWITCH upgrade (`docs/ENGINE-UPGRADE.md`) or any other change. If a phone misbehaves, nobody could say why.
+
+**Days before.** Connor: the date, who is there, and yes to the password function (H4). Hickory's admins are told: **Remove on a changed-over phone resets it and can't be
+undone**; it then has to be set up as a new phone. The card "if the desk phone is dead, dial 911 from a cell phone" is up (`docs/911-SECOND-WAY-OUT.md`, 3).
+
+**The first evening, before the phone** (every command on CT 600 with Connor's go; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`, `HN` the engine's own hostname):
+1. **A fresh sealed backup**, copied off the engine (P9 above). No backup, no evening.
+2. **The protective settings.** Two of the audit's three have been on since 2026-12-22 (text messages, DTDs): look with `python3 /root/photon-changes/chat-off-kit/textprobe.py`, chat OFF on every
+   profile. The third (`rtp_secure_media_inbound=false`) **stays off**: on staging it refused desk
+   phones that offer encrypted sound only (`docs/ENGINE-UPGRADE.md`, 1c).
+3. **The church's public address on the guard's list.** FusionPBX's event guard blocks an address after one failed sign-in, unless a phone there is signed in at that moment or the address is on
+   an access list. The church's phones share one address: one phone left with an old password could cut off all of them, 911 included. The list is one that no SIP profile uses, **never
+   `providers`** (that one skips the password).
+   ```bash
+   CT600 'fs_cli -x "show registrations as json"' | python3 -c 'import collections, json, sys; print(collections.Counter(r["network_ip"] for r in json.load(sys.stdin).get("rows", []) if "huepc" in r["realm"]))'
+   CT600 "bash /root/photon-changes/site-allow.sh check"                                        # read only: the list, that no profile applies it, nothing blocked
+   CT600 "bash /root/photon-changes/site-allow.sh add <that address> 'Hickory Church' --target $HN"
+   ```
+   More than one address in the first line, or a private one: stop and find out how the church is connected.
+4. **H4, the password function** ("Before the first one", below), then `manage drift $HUEPC` all empty.
+5. **S1, the dry run** for the chosen extension: thirteen checks `ok`.
+
+**The phone:** S2, one extension. Then, **after every phone**, before the next one or before anyone leaves:
+- its line is lit; a call **to** it and a call **from** it, to an ordinary number, both with sound;
+- the voicemail key reaches `*97` (the Grandstream edit may drop it: `~/keys/gdms-tools/set_vm.py N`);
+- `CT600 "bash /root/photon-changes/site-allow.sh check"`: the church's address **is not blocked**. If it says `IS BLOCKED`, run the line it prints, then look for the phone with the wrong password;
+- `manage drift $HUEPC` all empty, and all seven phones still registered.
+- A **933** test once HTC has confirmed that 933 works, never before. **Never 911, 9911, 988 or an N11 code.**
+
+**A phone that did not come back:** the command puts the old password back and says `restored`; read its table below. Then the guard first (`site-allow.sh check`), then unplug the phone and plug it in
+again. If it is still dark, `--undo`, and the evening ends there. The other phones are not touched by any of this.
+
+**The day after:** the phone was registered all night (Phones page, or `show registrations`), and it survived one restart (unplug it once). Only then the second evening. `--finalize` after a few days.
 
 **Before the first one:**
 
@@ -1037,7 +1130,7 @@ the command is built to find out safely.
   **Someone on site with another line to call 911 with** (a mobile): for the seconds the rotation takes, **a call placed from the phone being converted is refused, 911 included** (see S2). Never run it
   at a time when 911 from that phone could matter (someone alone in the building with only that phone). **Run it in `tmux`** (or `screen`) on the runner: a dropped SSH connection is caught and
   the old password put back before the command ends, but a session that survives is better than a restore. Choose
-  the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. Take the others on later evenings, **one per run, and look at the phone each time**.
+  the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. The others come on a later evening, **one per run, and look at the phone each time** (the order: "The Hickory evenings", above).
 
 **S1 (read) The dry run** for extension `N`:
 `… manage gdms manage-phones $HUEPC --extension N --dry-run`
@@ -1077,7 +1170,7 @@ re-registers once. It changes no dial plan, number, voicemail box, PIN or other 
 differs, that column). **The Elevator** (701, an HT801): do not convert it as part of the demo. If Connor decides to, run the dry run with `--elevator`, in a quiet hour with someone at the elevator's phone,
 and keep `--undo` ready.
 
-### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOTHING in it has been run). Connor's go per command.
+### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOT run by 2026-12-22). Connor's go per command.
 
 Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon." A phone converted by the steps below is PhotonVox's own: Phones > Remove
 resets it and changes the extension's password, and it shows no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
@@ -1101,7 +1194,7 @@ must still answer no rows except for phones converted by this branch's `manage-p
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
 2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
 3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on for the first one
-   (101 to 105); take 100 and the rest on later evenings, one per run.
+   (101 to 105); the rest at least a day later, one per run, 100 last, 701 never ("The Hickory evenings, in order", above: it also puts the church's address on the guard's list first).
 
 **What the phone does**: the line blips for about 5 seconds (up to the bound, 180 s, if the phone is slow to apply the push): it stays registered and still rings, but a call placed **from** it (911 included) is refused until it applies the new
 password. The phone is **not reset** by the conversion. If it does not come back, the old password is put back by itself and the command exits 1.
@@ -1116,7 +1209,11 @@ phone must be set up again (a new Add phones) if it is wanted back. (A removal t
 **The Elevator** (701): `--elevator` is the operator's choice and the web never removes it. The operator's own `gdms remove-phone` refuses it too unless `--elevator` is given (it then deletes the device in GDMS and nothing else: no reset, no new password).
 Rollback of the deploy: the column is harmless; a fix-forward, as for any deploy past a migration.
 
-## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
+## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; RUN 2026-12-20 and 21). Connor's go per command.
+
+**State on 2026-12-22:** A0 and A2 to A8 are done, with agent 0.6.0 and the public name **`live-a.gw.photonind.com`** (not the one proposed below); A1 was
+skipped, nothing listened. Calls work both ways, in the browser and on Android. The relay-only calls of A9 are not in our notes: make them at the next visit.
+What is installed: `docs/LIVE-A.md`. The text below is as it was written before.
 
 GATE A1a puts the app's calling on the live engine (CT 600, 10.10.0.21): the `apps` profile, coturn, vox-gateway and the agent's gateway
 secret (A1-PLAN §16). It changes nothing for HUEPC: HUEPC was taken over in place, so its lines are never app lines (D11); the first app line
@@ -1479,9 +1576,18 @@ ssh prod '/opt/photon/photonboard/scripts/backup-host.sh && ls -l "$(ls -1d /opt
 once DNS points at the host (step 1 of the go-ahead list before any of this).
 
 **Later deploys:** `scripts/deploy.sh` alone (a clean tree; the host gets exactly the commit; `.env` never overwritten or deleted;
-migrations run in the one-shot `migrate` service before the API and worker start; the proxy is not touched).
+migrations run in the one-shot `migrate` service before the API and worker start; the proxy is not touched). Since 2026-12-22 (December audit,
+OPS-5) it first makes a sealed dump of the database (`/opt/photon/backups/vox-deploy/`, the newest five) and keeps the images that run as
+`photonvox-api:previous` and `photonvox-web:previous`; it stops at the first failure and says `deployed <sha>` only when every container runs
+that commit and the site answers. Its last line is the thing to look at: anything but `deployed <sha>` is not deployed. **The first deploy with
+this script** finds images without a commit label: the dump is then named `…-unknown`, and that is fine.
 
-**Rollback:** the previous commit with `scripts/deploy.sh`. To take PhotonVox off the host entirely: remove `vox.caddy`, validate and reload
+**Rollback:** the images that ran before, which `deploy.sh` prints when a check fails:
+`ssh prod "cd /opt/photon/vox && IMAGE_TAG=previous docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps api worker monitor web"`.
+It leaves out `migrate`, which would fail on migrations the old commit does not know; the old code runs on them as long as they only added
+things. *(Tested against fakes, not on a real host.)* The previous commit with `scripts/deploy.sh` works only when no migration came in between.
+When a migration changed data, the database has to go back too: the dump in `/opt/photon/backups/vox-deploy/`, restored as below (it needs the
+backup key, which is Connor's). To take PhotonVox off the host entirely: remove `vox.caddy`, validate and reload
 Caddy, `docker network disconnect vox-edge photonboard-proxy-1`, `docker compose -f docker-compose.yml -f docker-compose.prod.yml down` (the
 volume stays until it is removed on purpose).
 

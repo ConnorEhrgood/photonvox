@@ -1,7 +1,26 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
-0.6.0 (2026-12-20; not installed anywhere yet)
+0.7.0 (2026-12-22, December audit VOX-B-2; not installed anywhere yet)
+Whether a carrier answers. Every field 0.6.0 sent is still sent, with the same meaning; nothing is written to the engine, and no operation,
+setting or environment line is added. An older PhotonVox ignores the new fields; an older agent sends none (PhotonVox must then say "not
+checked", never "up", for a gateway whose state is NOREG).
+- `status` and `live`: each gateway gains `reach` ("up", "down" or "not_checked"), `checked_by` ("registration", "ping", "probe" or null),
+  `registers` and `pings`. A trunk that signs in by address has state NOREG and status UP whether the carrier answers or not, because
+  FreeSWITCH asks nobody; until now that read as up. A pinged one nobody has answered yet (about the first minute after a start) is
+  "not_checked" too. `status` runs one more command (`sofia xmlstatus gateway`, as `live` does; its login
+  fields are never read).
+- A gateway's probe (engine/live/gateway-probe.sh: a second gateway to the same place, with FreeSWITCH's ping on, that no dial plan uses) is not
+  listed. Its answer is the probed gateway's `reach`, with `checked_by: "probe"`. Its id is uuid5(<the gateway's id>, "photonvox-probe").
+- `live`: each registration gains `place` (December audit VOX-B-8; docs/PHONE-PLACE.md): 16 digits that are the same for the same public address
+  and say nothing else, so PhotonVox can see that a phone has moved without being told anybody's address. Made with a key of this engine's own,
+  in VOX_AGENT_STATE/place.key, which the agent makes the first time; null when it cannot. Another engine, or this one after it lost its state,
+  gives other digits for the same place: when every phone of a site has "moved" at once, nobody has.
+- A request signed before the agent started is refused (November audit VOX-B-11: the list of used requests is in memory, so a restart allowed
+  one captured request again for up to five minutes). A caller whose clock runs behind this host's by some seconds gets a 401 for as many
+  seconds after a restart, never later.
+
+0.6.0 (2026-12-20; on the live engine since that day)
 Who is parked (the gateway's parked_party, contract/calling/v1). Every field 0.5.0 sent is still sent, with the same meaning; nothing is
 written to the engine, and no operation, setting or environment line is added.
 - `live`: each `parked` entry gains `number` and, with it, `name`: the parked leg's other party. An inbound leg gives its caller ID; an
@@ -10,7 +29,7 @@ written to the engine, and no operation, setting or environment line is added.
   characters (else the number alone). Entries still carry no channel id or address. The number is the one the same channel's `cid_num`
   (or `callee_num`) already shows in `channels`; an older gateway ignores the new fields, and an older agent sends none.
 
-0.5.0 (2026-12-12, branch a1/p11; not installed anywhere yet)
+0.5.0 (2026-12-12, branch a1/p11; staging and the live engine from 2026-12-12)
 Presence's carrier legs (docs/A1-PLAN.md P11). Every field 0.4.0 sent is still sent, with the same meaning; nothing is written to the engine,
 and no operation, setting or environment line is added.
 - `live`: each channel gains `presence_in_domain`, whether its presence_id's host is the domain asked for (compared without case). With
@@ -21,7 +40,7 @@ and no operation, setting or environment line is added.
 - Its number: the next after 0.4.0 in merge order (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4). If another change reaches main first with
   0.5.0, this one takes the next number when it merges.
 
-0.4.0 (2026-12-12, branch engine/domain-add; not installed anywhere yet)
+0.4.0 (2026-12-12, branch engine/domain-add; staging, 2026-12-12)
 Adding a domain without FusionPBX's global command (docs/DEPLOY.md, "Adding a domain"; docs/ENGINE.md, "What --defaults does").
 - `seed-domain` is gone. It ran FusionPBX's `upgrade.php --defaults`, which runs every application's defaults for every domain on the
   engine: on a copy of HUEPC it added 31 dial plans to it (eavesdrop and intercept among them) and changed 38 of its rows. PhotonVox now
@@ -42,7 +61,7 @@ Adding a domain without FusionPBX's global command (docs/DEPLOY.md, "Adding a do
 - Its number: the next after 0.3.0 in merge order (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4). If another change reaches main first with
   0.4.0, this one takes the next number when it merges.
 
-0.3.0 (2026-12-11, Step 5 WP3; not installed anywhere yet)
+0.3.0 (2026-12-11, Step 5 WP3; first installed as part of a later version)
 Read-only facts for PhotonVox's monitor (docs/STEP5-PLAN.md §3.10). Every field 0.2.0 sent is still sent, with the same meaning; nothing new
 is written to the engine, and no operation, setting or environment line is added (an engine's /etc/vox-agent.env needs no change).
 - `status` gains `operations` (the operation names this engine allows PhotonVox's API, sorted), `domains_limited` (whether
@@ -61,7 +80,7 @@ is written to the engine, and no operation, setting or environment line is added
   answer. vox-gateway's `live` is held to the same 7 s.
 - The plan called this version 0.2.0; A1 P8 reached main first and took that number (A1-PLAN §12.4), so it is 0.3.0.
 
-0.2.0 (2026-12-11, A1 P8; not installed anywhere yet)
+0.2.0 (2026-12-11, A1 P8; first installed as part of a later version)
 - A second, optional client secret for vox-gateway on the same engine: VOX_AGENT_GATEWAY_SECRET (32+ characters, not the main secret).
   A request signed with it may call only VOX_AGENT_GATEWAY_OPERATIONS, whose default and only allowed value is `live`; any other value
   refuses to start. Everything else signed with it is refused as if it did not exist (404). VOX_AGENT_OPERATIONS and VOX_AGENT_DOMAINS

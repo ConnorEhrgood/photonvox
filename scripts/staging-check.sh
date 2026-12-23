@@ -9,6 +9,9 @@
 #   A1 (each check passes while its piece is not installed):
 #   - a SIP profile other than FusionPBX's four and `apps` runs, or FreeSWITCH listens off loopback on a SIP port other than 5060, 5080 and
 #     spike 2a's 7443;
+#   - FusionPBX has a fax server (CVE-2026-151154);
+#   - FreeSWITCH pings a trunk that carries calls, or a setting is on that harms desk phones (docs/ENGINE-UPGRADE.md, 1c);
+#   - an enabled SIP profile takes text messages (enable-chat is not false), or XML DTDs are on (docs/ENGINE-CHAT-OFF.md);
 #   - the `apps` profile runs and fails engine/apps_profile.py verify-fs (SIP and WS on 127.0.0.1 only, no WSS or TLS, Opus first);
 #   - 127.0.0.1 is in an event-guard chain; any profile or global setting applies photonvox-local; the apps rows exist and photonvox-local
 #     does not allow exactly 127.0.0.1/32;
@@ -17,7 +20,7 @@
 #     address;
 #   - coturn is installed and: does not deny every IPv4 and IPv6 peer, allows a peer other than MEDIA_IP, or allows loopback peers; takes
 #     credentials other than the shared secret's (no use-auth-secret, or no-auth, lt-cred-mech, oauth, a static user= or a user database);
-#     relays TCP; has no live and saved relay drop line ahead of the lo accept (UDP from its relay ports to MEDIA_IP outside FreeSWITCH's RTP
+#     relays TCP; takes DTLS (CVE-2026-73214: no no-dtls line, or a listener on UDP 5349); has no live and saved relay drop line ahead of the lo accept (UDP from its relay ports to MEDIA_IP outside FreeSWITCH's RTP
 #     range); or listens anywhere but MEDIA_IP.
 # MEDIA_IP: FreeSWITCH's media address, coturn's only peer and where it listens (default: the staging host's address).
 set -euo pipefail
@@ -77,17 +80,36 @@ if grep -qE '^[[:space:]]*apps[[:space:]]+profile[[:space:]]' <<<"$fsstatus"; th
   while IFS= read -r l; do
     case $l in "ok    "*) ok "apps: ${l#ok    }" ;; "FAIL  "*) bad "apps: ${l#FAIL  }" ;; esac
   done < <({ echo "== sofia status"; echo "$fsstatus"; echo "== sofia status profile apps"; on "fs_cli -x 'sofia status profile apps'"
+             echo "== global_getvar xml_disable_dtd"; on "fs_cli -x 'global_getvar xml_disable_dtd'"; echo
              echo "== ss"; echo "$socks"; } | python3 "$(dirname "$0")/../engine/apps_profile.py" verify-fs || true)
 else
   ok "apps profile: not running (nothing to check)"
 fi
+
+# Until FreeSWITCH is 1.11.5 (docs/ENGINE-CHAT-OFF.md): SIP text messages off on every profile, XML DTDs off, in the rows and in the engine.
+# FreeSWITCH has both the other way by default, so a new build, a restore or a profile added by hand could bring them back.
+chat="$(q "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_profile_name), '') from v_sip_profiles p where p.sip_profile_enabled is true and coalesce((select string_agg(s.sip_profile_setting_value, ',') from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true), '') <> 'false'")"
+[ -z "$chat" ] && ok "SIP text messages are off on every enabled SIP profile (enable-chat=false)" || bad "SIP text messages are ON (no enable-chat=false) on: $chat; engine/live/chat-off"
+dtd="$(on "fs_cli -x 'global_getvar xml_disable_dtd'" | tr -d '[:space:]')" row="$(q "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
+[ "$dtd" = true ] && [ "$row" = 1 ] && ok "XML DTDs are off, now and after a restart (xml_disable_dtd)" || bad "XML DTDs are not off for good: xml_disable_dtd is '${dtd:-not set}' in the engine, $row row(s) keep it; engine/live/chat-off"
+
+# No trunk is pinged: when the ping goes unanswered FreeSWITCH refuses every call on it (measured here 2026-12-23). A probe that no dial plan
+# names may be (engine/live/gateway-probe.sh). And none of the settings that harm desk phones (docs/ENGINE-UPGRADE.md, 1c).
+pinged="$(q "select coalesce(string_agg(g.gateway, ', ' order by g.gateway), '') from v_gateways g where g.enabled is true and coalesce(g.ping::text, '') ~ '^[1-9]' and (coalesce(g.description, '') not like 'PhotonVox probe: %' or exists (select 1 from v_dialplans d where d.dialplan_xml like '%' || g.gateway_uuid || '%'))")"
+[ -z "$pinged" ] && ok "FreeSWITCH pings no trunk that carries calls" || bad "FreeSWITCH pings $pinged: one unanswered ping, and every call on it is refused, 911 too; take the ping off"
+harm="$(q "select coalesce(string_agg(var_name || '=' || coalesce(var_value, ''), ', ' order by var_name), '') from v_vars where var_enabled is true and var_name in ('rtp_auto_adjustment_wait_for_advertised_ms', 'rtp_packet_not_advertised_reject_threshold', 'rtp_secure_media_inbound')")"
+[ -z "$harm" ] && ok "none of the settings that harm desk phones is on" || bad "$harm: harms desk phones (docs/ENGINE-UPGRADE.md, 1c); take it off"
+
+# No fax server: in FusionPBX 5.5.12 an incoming fax call can run commands on the engine (CVE-2026-151154; docs/ENGINE-UPGRADE.md, 3).
+fax="$(q "select count(*) from v_fax")"
+[ "$fax" = 0 ] && ok "no fax server (CVE-2026-151154)" || bad "$fax fax server(s): an incoming fax call can run commands on the engine until FusionPBX is 5.7.2 (CVE-2026-151154)"
 
 # The event guard (SPIKES §2e): 127.0.0.1 is never blocked, it is allowed by photonvox-local whenever the apps rows exist, and no profile
 # applies that list (an applied list would let localhost skip digest).
 blocked="$(on 'iptables -S sip-auth-fail 2>/dev/null; iptables -S sip-auth-ip 2>/dev/null; true' | grep -E -- '-s 127\.0\.0\.1(/32)? ' || true)"
 [ -z "$blocked" ] && ok "event guard: 127.0.0.1 is in neither sip-auth-fail nor sip-auth-ip" \
   || bad "the event guard blocked 127.0.0.1 ($(paste -sd';' - <<<"$blocked")): vox-gateway reaches nothing until it is removed (iptables -D <chain> -s 127.0.0.1/32 -j DROP) and the wrong password found"
-IFS=: read -r allow refs grefs apps <<<"$(q "select (select count(*) from v_access_control_nodes n join v_access_controls c using (access_control_uuid) where c.access_control_name = 'photonvox-local' and n.node_type = 'allow' and n.node_cidr = '127.0.0.1/32') || ':' || (select count(*) from v_sip_profile_settings where sip_profile_setting_value ~* 'photonvox-local') || ':' || (select count(*) from v_sofia_global_settings where global_setting_value ~* 'photonvox-local') || ':' || (select count(*) from v_sip_profiles where sip_profile_name = 'apps')")"
+IFS=: read -r allow refs grefs apps <<<"$(q "select (select count(*) from v_access_control_nodes n join v_access_controls c using (access_control_uuid) where c.access_control_name = 'photonvox-local' and n.node_type = 'allow' and n.node_cidr = '127.0.0.1/32') || ':' || (select count(*) from v_sip_profile_settings where sip_profile_setting_value ~* 'photonvox-(local|sites)') || ':' || (select count(*) from v_sofia_global_settings where global_setting_value ~* 'photonvox-(local|sites)') || ':' || (select count(*) from v_sip_profiles where sip_profile_name = 'apps')")"
 [ "$refs:$grefs" = 0:0 ] && ok "no SIP profile or global setting applies photonvox-local" || bad "photonvox-local is applied ($refs profile settings, $grefs global): remove that at once"
 if [ "${apps:-0}" != 0 ]; then
   [ "$allow" = 1 ] && ok "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist" \
@@ -129,7 +151,7 @@ wild="$(awk '$5 ~ /^(0\.0\.0\.0|\*|\[::\]|::):8782$/' <<<"$socks")"
 # engine's address only. Lines that hold no secret are read one by one; lines that can (static users, user databases) are only counted on
 # the engine: the file holds the shared secret.
 if on 'test -f /etc/turnserver.conf'; then
-  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^(min|max)-port=[0-9]+\$|^(use-auth-secret|no-auth|lt-cred-mech|oauth|no-tcp-relay|allow-loopback-peers)\$' /etc/turnserver.conf" || true)"
+  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^(min|max)-port=[0-9]+\$|^(use-auth-secret|no-auth|lt-cred-mech|oauth|no-tcp-relay|no-dtls|allow-loopback-peers)\$' /etc/turnserver.conf" || true)"
   users="$(on "grep -cE '^(user|userdb|psql-userdb|mysql-userdb|mongo-userdb|redis-userdb)=' /etc/turnserver.conf" || true)"
   grep -qx 'denied-peer-ip=0.0.0.0-255.255.255.255' <<<"$peers" && grep -qx 'denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' <<<"$peers" \
     && ok "coturn denies every IPv4 and IPv6 peer by default" || bad "coturn does not deny every peer by default"
@@ -140,6 +162,8 @@ if on 'test -f /etc/turnserver.conf'; then
   grep -qx 'use-auth-secret' <<<"$peers" && [ -z "$other" ] && [ "${users:-0}" = 0 ] && ok "coturn takes only the shared secret's credentials" \
     || bad "coturn is not on use-auth-secret alone (${other:-no other mechanism}; ${users:-?} static user or user-database lines)"
   grep -qx 'no-tcp-relay' <<<"$peers" && ok "coturn relays UDP only (no-tcp-relay)" || bad "coturn may relay TCP (no no-tcp-relay)"
+  grep -qx 'no-dtls' <<<"$peers" && ! awk '/"turnserver"/ { print $1 " " $5 }' <<<"$socks" | grep -q '^udp .*:5349$' && ok "coturn takes no DTLS (CVE-2026-73214)" \
+    || bad "coturn takes DTLS (no no-dtls line, or it listens on UDP 5349): CVE-2026-73214; engine/coturn/install.sh writes the line"
   # The relay drop line (engine/staging/a1-firewall.sh): coturn checks a peer's address and never its port, so this line keeps relayed UDP
   # to FreeSWITCH's RTP range. Built from coturn's own min-port/max-port and switch.conf.xml's RTP range, and looked for live (ahead of
   # FusionPBX's lo accept, or it does nothing) and in rules.v4.

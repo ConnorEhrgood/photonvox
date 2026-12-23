@@ -1751,6 +1751,9 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 - `Origin` must be in the allowlist, or absent;
 - per IP (IPv6 by /64): at most 20 sockets and 30 upgrades a minute;
 - at most 10 failed connects per 15 minutes, then 4429 for 15 minutes;
+- *(2026-12-22, December audit VOX-B-12)* an address a device has proven itself from in the last 24 hours gets 200 sockets and 300 upgrades a
+  minute and is never blocked for failed connects: an office shares one address, and a 911 call needs the same connection. A device id that
+  keeps failing counts once in the 15 minutes, so one broken app does not block an address either;
 - `MAX_SESSIONS` overall.
 
 **After the upgrade:**
@@ -1787,7 +1790,7 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 - **Refusals:** a 403 on REGISTER marks the line `unavailable` (`credential_refused`). It is counted and retried after 5 minutes.
 - **Fallback:** if L1 shows FreeSWITCH does not fork correctly to several contacts over one connection, `sipua` switches to one WS connection per device. Callers do not see the difference.
 - **Pinning:** every in-dialog request goes over the gateway's own connection, rewriting FreeSWITCH's UDP Contact as the spike's `pin()` does (SPIKES §2b).
-- **Outgoing INVITEs are built from fixed fields only:** Request-URI `sip:<to>@<device's domain>`, From the line, Contact the device, the device's SDP. No device-supplied header is ever copied. Caller ID, `toll_allow`, call classes, the block route and 911 routing all come from FreeSWITCH's own rules for the authenticated extension.
+- **Outgoing INVITEs are built from fixed fields only:** Request-URI `sip:<to>@<device's domain>`, From the line, Contact the device, the device's SDP as the gateway rebuilt it. No device-supplied header is ever copied. *(2026-12-22, December audit VOX-B-7: `internal/sdp` checks and rebuilds every offer and answer of a device: `call`, `pickup`, `answer`, `reoffer` and the ack of a remote re-offer. Before, the text passed through, so a signed-in app could hand FreeSWITCH what crashes its parser. A refusal is `bad_request` and the log event `sdp_refused` with a reason word.)* Caller ID, `toll_allow`, call classes, the block route and 911 routing all come from FreeSWITCH's own rules for the authenticated extension.
 
 ### 10.6 Calls
 
@@ -2204,6 +2207,7 @@ asks to be told, and `presence {stale: true}` keeps the states as the last known
 | `dtmf-type` / `rfc2833-pt` | `rfc2833` / `101` | PhotonEntry's `#` |
 | `liberal-dtmf` | `true` | The Android app has no `RTCDTMFSender`, so its digits reach FreeSWITCH as the gateway's SIP INFO; without this FreeSWITCH drops them (found on a Pixel 8 Pro, 2026-12-20). The SDP is unchanged: RFC 4733 from browsers still works |
 | `confirm-blind-transfer` | `true` (P6c, 2026-12-12; `verify` refuses rows without it) | FreeSWITCH reports a blind transfer's real outcome (its target answered, or the dial plan refused it), not 200 before the dial plan runs (§12.8 item 19) |
+| `enable-chat` | `false` (2026-12-22; `verify` refuses rows without it) | SIP text messages off, as on every profile of the engine (GHSA-mg63-h38w-8p9p, `docs/ENGINE-CHAT-OFF.md`). FreeSWITCH's default is on |
 
 **`check`** prints the rendered settings as a diff against `internal`, for review. **`apply`:**
 1. Delete `/var/cache/fusionpbx/<hostname>.configuration.sofia.conf`.

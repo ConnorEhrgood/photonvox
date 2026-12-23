@@ -148,6 +148,7 @@ func newFixture(t *testing.T) *fixture {
 		Seen: func() map[string]string {
 			return map[string]string{"6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36": "2026-12-15T14:03:11.402Z"}
 		},
+		NoWake: func() []string { return []string{"6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36"} },
 	}
 	ts := httptest.NewServer(f.srv)
 	t.Cleanup(ts.Close)
@@ -405,6 +406,11 @@ func TestPushesAndReadsAnswerAsTheContractSays(t *testing.T) {
 		t.Fatal(code)
 	}
 	schema(t, "envelope.schema.json", "seen_answer", body)
+	code, body = f.call(t, "GET", "/v1/devices/unwakeable", nil, "")
+	if code != 200 || len(body["devices"].([]any)) != 1 {
+		t.Fatal(code, body)
+	}
+	schema(t, "envelope.schema.json", "unwakeable_answer", body)
 	code, body = f.call(t, "GET", "/v1/status", nil, "")
 	if code != 200 {
 		t.Fatal(code)

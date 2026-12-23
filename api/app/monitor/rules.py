@@ -75,7 +75,8 @@ OFFLINE_REASONS = ("unreachable", "absent")   # an offline endpoint: its OPTIONS
 HOLD_REASONS = ("engine", "held")          # an endpoint held unknown by an event: the engine's own word, or PhotonVox's inference or silence
 UNKNOWN_REASONS = HOLD_REASONS + ("stale", "blind")   # an unknown endpoint: held, no fresh read, or PhotonVox cannot see the engine
 REASONS = OFFLINE_REASONS + UNKNOWN_REASONS  # endpoint_status.reason (migration 0015 checks it)
-GATEWAY_DOWN_STATES = frozenset({"FAIL_WAIT", "FAILED", "UNREGED"})     # the tests dashboard._trunk already uses
+NO_ANSWER = "NO ANSWER"        # `gateway_word`: the carrier does not answer, whatever FreeSWITCH calls the gateway
+GATEWAY_DOWN_STATES = frozenset({"FAIL_WAIT", "FAILED", "UNREGED", NO_ANSWER})     # the tests dashboard._trunk already uses
 GATEWAY_MISSING = "MISSING"    # an expected gateway absent from `live.gateways` (its profile stopped, or it was removed): down too
 CUSTOMER_ENGINE_WORDS = "Photon's phone engine isn't working right. Photon is on it."
 RESTART_WORDS = "The phone engine restarted; phones are reconnecting."
@@ -369,7 +370,7 @@ class StatusRead:
         return cls(at, True, None, profiles, _int(answer.get("uptime_s")), _int(answer.get("registrations")),
                    str(answer.get("agent") or "")[:20] or None, str(answer.get("freeswitch") or "")[:80] or None,
                    tuple(str(o) for o in ops) if isinstance(ops, list) else None, _int(answer.get("calls")),
-                   tuple((str(g.get("gateway") or ""), str(g.get("profile") or ""), str(g.get("state") or ""))
+                   tuple((str(g.get("gateway") or ""), str(g.get("profile") or ""), gateway_word(g))
                          for g in gws if isinstance(g, Mapping)) if isinstance(gws, list) else None)
 
     @classmethod
@@ -554,11 +555,21 @@ class GatewayState:
     since: Optional[datetime] = None           # down since its first bad read, or up since
 
 
+def gateway_word(gw: Mapping[str, Any]) -> str:
+    """A gateway's state as the rules read it: FreeSWITCH's own, or NO_ANSWER when vox-agent says that nobody answers there (`reach` down, 0.7.0;
+    December audit, VOX-B-2). A trunk that signs in by address is NOREG and UP for FreeSWITCH whether its carrier is there or not. An older
+    agent sends no `reach`, and "not_checked" says nothing: neither is a sign that the carrier is there."""
+    state = str(gw.get("state") or "")
+    return NO_ANSWER if gw.get("reach") == "down" and state.upper() not in GATEWAY_DOWN_STATES else state
+
+
 def gateway_step(prev: Optional[GatewayState], gw: Mapping[str, Any], now: datetime) -> Tuple[GatewayState, List[Event]]:
-    """Down when its state is FAIL_WAIT, FAILED, UNREGED or MISSING (`cycle` gives MISSING to an expected gateway the engine no longer
-    lists), or its status DOWN, in 2 reads in a row."""
+    """Down when its state is FAIL_WAIT, FAILED, UNREGED, NO ANSWER (`gateway_word`) or MISSING (`cycle` gives MISSING to an expected gateway
+    the engine no longer lists), or its status DOWN, in 2 reads in a row."""
     p = prev or GatewayState(str(gw.get("gateway") or ""), since=now)
-    state, status = str(gw.get("state") or ""), str(gw.get("status") or "")
+    if p.down and gw.get("reach") == "not_checked" and gw.get("checked_by"):
+        return p, []            # FreeSWITCH has just started and its first question is still open: no word that the carrier is back
+    state, status = gateway_word(gw), str(gw.get("status") or "")
     p = replace(p, profile=str(gw.get("profile") or p.profile), state=state, status=status)
     if status.upper() == "DOWN" or state.upper() in GATEWAY_DOWN_STATES or state == GATEWAY_MISSING:
         first = p.bad_since or now

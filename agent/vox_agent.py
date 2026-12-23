@@ -66,11 +66,12 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.6.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
+VERSION = "0.7.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -267,7 +268,7 @@ def _domain(cfg: Config, body: Dict[str, Any]) -> str:
 
 def status(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
     """The engine as a whole, read only, over one event socket connection: FreeSWITCH's version and uptime, each SIP profile's state,
-    each gateway's state, the engine-wide registration and call counts (`calls`: `show calls count`, the engine's load), and what this
+    each gateway's state and whether its carrier answers (0.7.0, `_reaches`), the engine-wide registration and call counts (`calls`: `show calls count`, the engine's load), and what this
     agent allows: `operations` (the names PhotonVox's API may call here) and `domains_limited` (whether VOX_AGENT_DOMAINS is set; never
     the list). Names only, never an address: a profile's or a gateway's address in FreeSWITCH's listing is not read. The whole read takes
     READ_WITHIN_S at most: a FreeSWITCH that stops answering is a 500 TimeoutError within the monitor's own wait."""
@@ -284,6 +285,9 @@ def status(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
             if len(parts) >= 3 and "::" in parts[0] and parts[0] != "Profile::Gateway-Name":
                 profile, _, gw = parts[0].partition("::")
                 gateways.append({"profile": profile, "gateway": gw, "state": parts[2]})
+        reaches = _reaches(_gateways_xml(api))
+        probes = {probe_id(g["gateway"]) for g in gateways}
+        gateways = [{**g, **reaches.get(g["gateway"], NOT_READ)} for g in gateways if g["gateway"] not in probes]
         regs = _count(api("show registrations count"))
         calls = _count(api("show calls count"))
     return {"agent": VERSION, "freeswitch": version, "fusionpbx": fusionpbx_version(cfg), "uptime_s": int(uptime) if uptime.isdigit() else None,
@@ -497,6 +501,57 @@ GATEWAY_FIELDS = {"state": str, "status": str, "pingtime": float, "calls-in": in
                   "uptime-usec": int}
 
 
+# What `_reaches` would say of a gateway the second listing left out: nothing is known, which is never "up".
+NOT_READ = {"registers": None, "pings": None, "checked_by": None, "reach": "not_checked"}
+# States of a gateway that registers, in which no call goes out through it (PhotonVox's monitor has had the first three since Step 5).
+GATEWAY_DOWN = frozenset({"FAIL_WAIT", "FAILED", "UNREGED", "DOWN", "TIMEOUT"})
+
+
+def probe_id(gateway: str) -> str:
+    """The id of a gateway's probe (engine/live/gateway-probe.sh): a second gateway to the same place that only pings and that no call uses."""
+    try:
+        return str(uuid.uuid5(uuid.UUID(gateway), "photonvox-probe"))
+    except ValueError:
+        return ""
+
+
+def _reaches(root: "ET.Element") -> Dict[str, Dict[str, Any]]:
+    """Whether each gateway's carrier answers, as far as FreeSWITCH can know (0.7.0; December audit, VOX-B-2). Its `state` and `status` alone say
+    UP for a trunk that signs in by address, whether the carrier answers or not: FreeSWITCH has asked nobody. So, by gateway id:
+      registers   it signs in to the carrier (its state is not NOREG); pings  FreeSWITCH asks the carrier regularly (SIP OPTIONS)
+      checked_by  "registration", "ping", "probe" (its probe gateway pings the same place), or None: nothing asks the carrier anything
+      reach       "up", "down", or "not_checked": never "up" when nothing was asked, or nothing has answered yet: for the first minute after
+                  FreeSWITCH started or read the gateway, a pinged one is UP with no answer behind it (`pingcount` 0; sofia.c). A gateway
+                  FreeSWITCH holds DOWN is down whatever checks it: FreeSWITCH then refuses every call through it by itself (mod_sofia.c,
+                  GATEWAY_DOWN)
+    Probes themselves are left out."""
+    seen: Dict[str, Tuple[bool, bool, bool]] = {}
+    unanswered = set()
+    for g in root.iter("gateway"):
+        name, state, up = g.findtext("name") or "", (g.findtext("state") or "").upper(), (g.findtext("status") or "").upper() != "DOWN"
+        seen[name] = (state != "NOREG", (_num(int, g.findtext("pingfreq")) or 0) > 0, up and state not in GATEWAY_DOWN)
+        if _num(int, g.findtext("pingcount")) == 0:
+            unanswered.add(name)
+    probes = {probe_id(name) for name in seen if name} & set(seen) - {""}
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, (registers, pings, up) in seen.items():
+        if name in probes:
+            continue
+        by = "registration" if registers else "ping" if pings else "probe" if probe_id(name) in probes else None
+        if by == "probe":
+            up = up and seen[probe_id(name)][2]
+        open_question = by is None or by != "registration" and (probe_id(name) if by == "probe" else name) in unanswered
+        out[name] = {"registers": registers, "pings": pings, "checked_by": by, "reach": "down" if not up else "not_checked" if open_question else "up"}
+    return out
+
+
+def _gateways_xml(api: Callable[[str], str]) -> "ET.Element":
+    try:
+        return ET.fromstring(api("sofia xmlstatus gateway").strip() or "<gateways/>")
+    except ET.ParseError:
+        return ET.Element("gateways")
+
+
 def _num(kind: Callable[[str], Any], text: Optional[str]) -> Any:
     try:
         return kind(text) if kind is not str else (text or "")
@@ -508,19 +563,49 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     """One domain right now, read only. Registrations from every running SIP profile, the domain's users only: the extension, the phone's
     name for itself (its User-Agent, cut to 80 characters, passed on as the phone sent it), seconds until it must register again, its
     profile, and whether it answers FreeSWITCH's pings: `ping` reachable, unreachable or other (FreeSWITCH's ping-status; 0.3.0), and
-    `reachable`, true for "Reachable" only (kept for older clients). Never its network address. Channels whose call is in the domain (its
+    `reachable`, true for "Reachable" only (kept for older clients). Never its network address; `place` (0.7.0) is a name for it that only says
+    whether two phones, or one phone on two days, are in the same place (docs/PHONE-PLACE.md). Channels whose call is in the domain (its
     context, first or now, its account code or its presence): each leg's direction, whether it is on a gateway, its SIP profile (0.3.0,
     `_channel_profile`), its numbers, state and start, and its presence: the user part of its presence_id (`presence`) and whether that
     id's host is the domain (`presence_in_domain`, 0.5.0; never the host itself, which on a carrier's leg is the carrier's address).
-    Every gateway's state, status and call counts since FreeSWITCH started (no names, logins or addresses besides the gateway's id). The
+    Every gateway's state, status and call counts since FreeSWITCH started (no names, logins or addresses besides the gateway's id), and
+    whether its carrier answers (`reach`, `checked_by`, `registers`, `pings`; 0.7.0, `_reaches`). The
     domain's parked calls: slot, lot key and since (`_parked`). Every command goes over one event socket connection: vox-gateway reads
     this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at most, as `status` does."""
     domain = _domain(cfg, body)
     with esl_session(cfg, within=READ_WITHIN_S) as api:
-        return _live(api, domain)
+        return _live(api, domain, _place_key(cfg))
 
 
-def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
+def _place_key(cfg: Config) -> bytes:
+    """This engine's own key for `place`, made once in its state folder (place.key, mode 600); empty when it can neither be read nor made."""
+    path = os.path.join(cfg.state, "place.key")
+    for _ in range(2):
+        try:
+            with open(path, "rb") as f:
+                key = f.read()
+            return key if len(key) == 32 else b""
+        except FileNotFoundError:
+            try:
+                os.makedirs(cfg.state, mode=0o700, exist_ok=True)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                continue                                   # another request made it meanwhile: read that one
+            except OSError:
+                return b""
+            with os.fdopen(fd, "wb") as f:
+                f.write(os.urandom(32))
+        except OSError:
+            return b""
+    return b""
+
+
+def _place(key: bytes, address: str) -> Optional[str]:
+    """The same 16 digits for the same address, and no way back to the address without this engine's key; None when nothing can be said."""
+    return hmac.new(key, address.encode(), hashlib.sha256).hexdigest()[:16] if key and address else None
+
+
+def _live(api: Callable[[str], str], domain: str, place_key: bytes = b"") -> Dict[str, Any]:
     profiles = [line.split()[0] for line in api("sofia status").splitlines()
                 if len(line.split()) >= 4 and line.split()[1] == "profile" and "RUNNING" in line and PROFILE.match(line.split()[0])]
     registrations = []
@@ -536,7 +621,8 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
             m = EXPSECS.search(r.findtext("status") or "")
             ping = (r.findtext("ping-status") or "").strip()
             registrations.append({"extension": user, "agent": (r.findtext("agent") or "")[:80], "expires_s": int(m.group(1)) if m else None,
-                                  "reachable": ping == "Reachable", "ping": PING.get(ping, "other"), "profile": p})
+                                  "reachable": ping == "Reachable", "ping": PING.get(ping, "other"), "profile": p,
+                                  "place": _place(place_key, (r.findtext("network-ip") or "").strip())})
     try:
         rows = json.loads(api("show channels as json") or "{}").get("rows") or []
     except ValueError:
@@ -555,14 +641,15 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
                          "created": _num(int, c.get("created_epoch"))})
     parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)},
                      {c["uuid"]: _party(c) for c in rows if isinstance(c.get("uuid"), str)})
-    gateways = []
-    try:
-        for g in ET.fromstring(api("sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
-            gw = {"gateway": g.findtext("name") or "", "profile": g.findtext("profile") or ""}
-            gw.update({k.replace("-", "_"): _num(kind, g.findtext(k)) for k, kind in GATEWAY_FIELDS.items()})
-            gateways.append(gw)
-    except ET.ParseError:
-        pass
+    gateways, root = [], _gateways_xml(api)
+    reaches = _reaches(root)
+    for g in root.iter("gateway"):
+        gw = {"gateway": g.findtext("name") or "", "profile": g.findtext("profile") or ""}
+        if gw["gateway"] not in reaches:
+            continue                                  # a probe: no trunk of anybody's
+        gw.update({k.replace("-", "_"): _num(kind, g.findtext(k)) for k, kind in GATEWAY_FIELDS.items()})
+        gw.update(reaches[gw["gateway"]])
+        gateways.append(gw)
     return {"registrations": registrations, "channels": channels, "gateways": gateways, "parked": parked}
 
 
@@ -687,9 +774,11 @@ def sign(secret: str, method: str, path: str, body: bytes, t: Optional[int] = No
 
 
 class Replay:
-    """Signatures seen in the last window: a captured request cannot be sent again."""
+    """Signatures seen in the last window: a captured request cannot be sent again. The list is in memory, so what was signed before this process
+    started (`since`) is refused as well: the process before may have taken it already."""
 
-    def __init__(self) -> None:
+    def __init__(self, since: float = 0) -> None:
+        self.since = int(since)
         self.seen: Dict[str, float] = {}
         self.lock = threading.Lock()
 
@@ -727,7 +816,7 @@ def verify(secret: str, header: str, method: str, path: str, body: bytes, replay
         return False
     t, nonce, given = found
     want = sign(secret, method, path, body, t, nonce).split("v1=", 1)[1]
-    return hmac.compare_digest(want, given) and replay.first(nonce, now)
+    return hmac.compare_digest(want, given) and t >= replay.since and replay.first(nonce, now)
 
 
 def client(cfg: Config, header: str, method: str, path: str, body: bytes, replay: Replay, now: Optional[float] = None) -> Optional[str]:
@@ -826,7 +915,7 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(cfg: Config) -> ThreadingHTTPServer:
-    return Server(cfg.bind, make_handler(cfg, Replay()))
+    return Server(cfg.bind, make_handler(cfg, Replay(time.time())))
 
 
 if __name__ == "__main__":  # pragma: no cover

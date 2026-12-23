@@ -47,6 +47,11 @@
     "seen_answer": {
       "description": "GET /v1/devices/seen: each device's last connect.",
       "type": "object", "propertyNames": {"$ref": "#/$defs/uuid"}, "additionalProperties": {"$ref": "#/$defs/timestamp"}
+    },
+    "unwakeable_answer": {
+      "description": "GET /v1/devices/unwakeable: the active devices with a push token the gateway cannot wake now.",
+      "type": "object", "required": ["devices"], "additionalProperties": false,
+      "properties": {"devices": {"type": "array", "maxItems": 100000, "uniqueItems": true, "items": {"$ref": "#/$defs/uuid"}}}
     }
   }
 }

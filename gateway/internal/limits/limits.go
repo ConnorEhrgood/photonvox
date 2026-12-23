@@ -130,10 +130,15 @@ func NewCounter(max int) *Counter { return &Counter{max: max, m: map[string]int{
 func (c *Counter) Acquire(key string) bool { return c.AcquireWithin(key, -1) }
 
 // AcquireWithin takes one for key unless key already holds max or, when total is not negative, every key together holds total.
-func (c *Counter) AcquireWithin(key string, total int) bool {
+func (c *Counter) AcquireWithin(key string, total int) bool { return c.acquire(key, c.max, total) }
+
+// AcquireUpTo takes one for key unless key already holds max, a cap of this key's own in place of the counter's.
+func (c *Counter) AcquireUpTo(key string, max int) bool { return c.acquire(key, max, -1) }
+
+func (c *Counter) acquire(key string, max, total int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m[key] >= c.max || (total >= 0 && c.sum >= total) {
+	if c.m[key] >= max || (total >= 0 && c.sum >= total) {
 		return false
 	}
 	c.m[key]++
@@ -159,6 +164,55 @@ func (c *Counter) Total() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sum
+}
+
+// Recent remembers a key for a while after it was last marked (an address a device proved itself from, a device that failed to).
+type Recent struct {
+	mu   sync.Mutex
+	keep time.Duration
+	m    map[string]time.Time
+}
+
+// NewRecent remembers each key for keep after its last mark.
+func NewRecent(keep time.Duration) *Recent { return &Recent{keep: keep, m: map[string]time.Time{}} }
+
+// Mark remembers key from now on, and says whether it was forgotten or never known before.
+func (r *Recent) Mark(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fresh := !r.has(key, now)
+	r.m[key] = now
+	return fresh
+}
+
+// Has says whether key was marked within the time kept.
+func (r *Recent) Has(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.has(key, now)
+}
+
+func (r *Recent) has(key string, now time.Time) bool {
+	t, ok := r.m[key]
+	return ok && now.Sub(t) < r.keep
+}
+
+// Prune forgets every key whose time is over.
+func (r *Recent) Prune(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k := range r.m {
+		if !r.has(k, now) {
+			delete(r.m, k)
+		}
+	}
+}
+
+// Len is the number of keys remembered.
+func (r *Recent) Len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.m)
 }
 
 // Blocker blocks a key that fails too often: Failures in any period of Window, then refused for Block (§10.4: 10 failed connects in 15

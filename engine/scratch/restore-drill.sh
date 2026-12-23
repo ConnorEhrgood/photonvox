@@ -16,7 +16,7 @@ ssh lxc800 "rm -rf $D && mkdir -m 700 -p $D/keys && cd $D/keys && openssl req -x
   -keyout drill.key -out drill.pem > /dev/null 2>&1 && chmod 600 drill.key && docker cp drill.pem vox-scratch-$SRC:/root/drill.pem"
 T0=$(t)
 echo "== 1. the backup, on the source (sealed to the drill's certificate)"
-$S x "$SRC" bash /dev/stdin /root/engine-backups /root/drill.pem < engine/live/backup_engine.sh | sed 's/^/   /'
+$S x "$SRC" env CERT_SHA="$(ssh lxc800 "sha256sum < $D/keys/drill.pem" | cut -c1-64)" bash /dev/stdin /root/engine-backups /root/drill.pem < engine/live/backup_engine.sh | sed 's/^/   /'
 backup_s=$(since "$T0"); T=$(t)
 B=$($S x "$SRC" ls -1t /root/engine-backups | head -1)
 ssh lxc800 "docker cp vox-scratch-$SRC:/root/engine-backups/$B $D/$B && chmod -R go-rwx $D/$B && du -sh $D/$B | cut -f1" | sed 's/^/   moved off the engine: /'
@@ -29,7 +29,7 @@ echo "   its routes: $($S x drill cat /proc/net/route | awk 'NR > 1 && $2 == "00
 up_s=$(since "$T"); T=$(t)
 ssh lxc800 "docker cp $D/$B vox-scratch-drill:/root/$B && docker cp $D/keys/drill.key vox-scratch-drill:/root/drill.key && docker cp $D/keys/drill.pem vox-scratch-drill:/root/drill.pem"
 echo "== 3. the restore"
-$S x drill bash /dev/stdin "/root/$B" --key /root/drill.key --cert /root/drill.pem --start < engine/live/restore_engine.sh | sed 's/^/   /'
+$S x drill bash /dev/stdin "/root/$B" --target vox-scratch-drill --key /root/drill.key --cert /root/drill.pem --start < engine/live/restore_engine.sh | sed 's/^/   /'
 restore_s=$(since "$T"); T=$(t)
 echo "== 4. the restored engine against the source"
 for e in "$SRC" drill; do $S x "$e" python3 - save drill-check < engine/scratch/snapshot.py > /dev/null; done

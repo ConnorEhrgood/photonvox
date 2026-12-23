@@ -5,19 +5,19 @@ reports themselves (they name domains) stay out of git.
 
 ## Production: instance A (LXC 600 on Proxmox `py`, HTC's central office)
 
-From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE §17a):
+From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE §17a); what PhotonVox has put on it since is in `docs/LIVE-A.md`:
 
 | | |
 |---|---|
 | Debian | 12 (12.14) |
 | FusionPBX | 5.5.12, installed with the FusionPBX install script |
-| FreeSWITCH | 1.11.1 (release build of 2026-05-26) |
+| FreeSWITCH | 1.11.1 (release build of 2026-05-26) until the upgrade to 1.11.5 ("Upgrading FreeSWITCH" below; put the date here once it is done) |
 | PostgreSQL | 18 (18.4, from the PostgreSQL project's Debian repository) |
 | Container | unprivileged LXC, 4 cores, 4 GB memory, 1 GB swap, 32 GB root disk on local LVM |
 | SIP profiles | internal (5060), external (5080), `htc` (5082, the HTC trunk), and their IPv6 twins |
 | NAT | FreeSWITCH autonat for SIP and RTP |
-| Protection | fail2ban, FusionPBX's event guard, iptables policy DROP |
-| The PhotonVox app (A1) | **Nothing installed** (no `apps` profile, vox-gateway or coturn; vox-agent without the gateway's secret). GATE A1a: the proposal and its read-only checks are in DEPLOY.md, "Proposed for GATE A1a" (`engine/live/a1-check.sh` first) |
+| Protection | fail2ban, FusionPBX's event guard, iptables policy DROP. Since 2026-12-22 SIP text messages are off on every profile and XML DTDs are off (`docs/ENGINE-CHAT-OFF.md`), a stopgap until FreeSWITCH 1.11.5 |
+| The PhotonVox app (A1), Telnyx, vox-agent | installed since 2026-12-20: the `apps` profile, vox-gateway, coturn, the `telnyx` trunk, vox-agent 0.6.0. **What, which version, from which file: `docs/LIVE-A.md`** |
 
 ## Staging: `vox-staging` (Proxmox CT 610, 10.10.0.60)
 
@@ -40,9 +40,11 @@ FreeSWITCH; it refuses a container that already has an install). It is **the Fus
 |---|---|---|
 | fusionpbx-install.sh | `1d4100b` (2026-05-18) | the script from 2026-05-18 to 2026-07-30; production's FusionPBX (5.5.12: 2026-06-25 to 2026-07-30) was installed in that window |
 | FusionPBX | `0d7a986` on branch 5.5 (2026-07-30) | the last commit at version 5.5.12. Production's exact commit is not known (its install has no git metadata the inventory could read) |
-| FreeSWITCH | tag `v1.11.1` (`c2c5964`) | the commit production's build reports |
-| sofia-sip | 1.13.17 | the script's setting at `1d4100b` |
-| libks, spandsp, FusionPBX's optional apps | the last commit before 2026-07-31 | the script clones them at their head; pinned to the same window |
+| FreeSWITCH | tag `v1.11.5` (`4bd5e80`) | the engines' version since the upgrade below. The tags are not signed, so `build.sh` checks each one against its commit |
+| sofia-sip | 1.13.20 (`32d723d`) | 1.11.5 refuses an older one |
+| spandsp | tag `v3.1.2` (`8a1ca58`) | 1.11.2 and later need 3.1.1 or newer (`libspandsp.so.4`) |
+| `libsrtp2-dev`, `libminiupnpc-dev`, `libnatpmp-dev` | Debian's | FreeSWITCH no longer carries its own copies (1.11.4, 1.11.5); the script at `1d4100b` does not install them, `build.sh` does |
+| libks, FusionPBX's optional apps | the last commit before 2026-07-31 | the script clones them at their head; pinned to the same window |
 | PHP | 8.2 (packages.sury.org) | the script's setting at `1d4100b` |
 | PostgreSQL | 18 (apt.postgresql.org) | as production |
 
@@ -51,12 +53,23 @@ Changes to the script, all made by `build.sh` with `sed` so the diff is short an
 - **Unprivileged container:** the realtime scheduling lines of the FreeSWITCH service are commented out, as the install script itself does since
   `6794bc1` (2026-10-14); an unprivileged LXC refuses them.
 - The sound tarballs are deleted once unpacked; the FreeSWITCH build objects are cleaned at the end (the sources stay in `/usr/src`).
+- **SIP text messages and XML DTDs off** at the end (`docs/ENGINE-CHAT-OFF.md`; since 2026-12-22): a row on every SIP profile, a row in Variables, the
+  line in `vars.xml`, and a restart of the new engine's FreeSWITCH. The build stops with FAIL when FreeSWITCH does not have both. *This part was
+  written after the last real build: watch it on the next one.*
 - The admin's password, which the install prints, goes to `/root/vox-staging-admin.txt` (mode 600) and never into `/root/vox-build.log`.
 
 Left as the script does it, like production: the iptables rules (legacy iptables, policy DROP; they sit beside Connor's nftables guard and do not
 touch it, and `build.sh` checks the guard is unchanged at the end), fail2ban, FusionPBX's event guard, the SNMP daemon (community `public` on
 every address; its port is closed by the iptables rules, but not to traffic from the host itself over `lo`, which is why A1's TURN relay has a
 drop line: A1-PLAN §12.6), the single domain named after the container's address.
+
+### Upgrading FreeSWITCH (staging: 1.11.1 to 1.11.5, 2026-12-23)
+
+The procedure is `docs/ENGINE-UPGRADE.md`, part 1. Never `make install` on a running engine, which is what FusionPBX's install script would do.
+Staging runs 1.11.5 since 2026-12-23. **Phones were out for 3 to 4 seconds**, and as long for the way back; 36 seconds when a build that does not come
+up is taken back by itself. Phones on UDP keep their registration and lamps across a restart; phones on TCP or TLS stay in the list but cannot be
+reached until they connect again. The scratch image takes its FreeSWITCH from staging: `scratch.sh fetch-switch` and `build` again, or its
+proofs run on the old version.
 
 ### Built
 
@@ -239,7 +252,7 @@ write role's grants, the restore drill. `engine/scratch/` (the commands are at t
 
 - **The image** `photonvox-scratch-engine:5.5.12` (1.4 GB): Debian 12, PostgreSQL 18 (PGDG, 18.7), PHP 8.2 (sury), FusionPBX `0d7a986`
   and its four optional apps at the same pins as `engine/staging/build.sh`, the install script's own templates at `1d4100b`, and
-  **FreeSWITCH 1.11.1 copied from staging** (`scratch.sh fetch-switch`: production's build, `c2c5964`; binaries, modules, libraries and
+  **FreeSWITCH copied from staging** (`scratch.sh fetch-switch`: staging's build, 1.11.5, `4bd5e80`; binaries, modules, libraries and
   8 kHz sounds only, no configuration and no secret) instead of compiled. `engine/scratch/install.sh` runs the install script's database and
   finishing steps (schema, the install domain `192.0.2.10`, `--defaults` twice, permissions) while the image is built.
 - **FreeSWITCH must run during the install** (found 2026-12-12): FusionPBX's switch app fills its `switch` settings (storage, voicemail,
@@ -305,12 +318,18 @@ The first publish of a phone system adds its domain before it puts anything on t
 - `engine/live/backup_engine.sh <out dir> [<certificate>]`, on an engine as root: `pg_dump -Fc` of the FusionPBX database, a tar of
   FusionPBX's and FreeSWITCH's configuration, voicemail and faxes, recordings and greetings, the Lua scripts, and what runs beside
   FusionPBX (vox-agent, the firewall's saved rules, fail2ban's local settings, WireGuard, nginx's site and certificates, PhotonConsole's
-  shim), and a MANIFEST (versions, counts, sizes, sha256, seconds). With the suite's backup certificate both parts are sealed as they
-  stream (openssl cms, as `backup-host.sh`); the private key is never on the engine.
-- `engine/live/restore_engine.sh <backup> [--key --cert] [--keep-gateways] [--start]`, on the target as root: checks the parts against
+  shim; since 2026-12-22 also vox-gateway, coturn and FreeSWITCH's unit), and a MANIFEST (versions, counts, sizes, sha256, seconds). With the
+  suite's backup certificate (checked by its SHA-256) both parts are sealed as they stream, in pieces of 512 MB, because openssl cannot open a
+  sealed file of 2 GB or more; the private key is never on the engine. The folder gets its name only when it is whole; a run that breaks
+  off leaves a `.partial-…-FAILED` note.
+- `engine/live/restore_engine.sh <backup> --target <hostname> [--key --cert] [--keep-gateways] [--start]`, on the target as root. **It erases the
+  database of the machine it runs on**, so since 2026-12-22 (audit VOX-B-10) it wants that machine's own name, refuses while a call is up, refuses
+  `--keep-gateways` for another engine's backup, and first saves what is there now to `/root/photon-changes/before-restore-<time>/`. At the end it
+  says that all gateways are off and 911 does not work, and what turns them on. Then: checks the parts against
   the MANIFEST, stops FreeSWITCH, restores the whole database (the roles its grants and row-level policies name are made first, without a
   login), **switches every gateway off** unless `--keep-gateways` (a real recovery onto the engine's own address only), puts the files back,
-  gives FusionPBX's login its restored password, empties the cache, starts FreeSWITCH, and prints the counts against the MANIFEST.
+  gives FusionPBX's login its restored password, empties the cache, puts SIP text messages and XML DTDs off where the backup is older than that
+  (`docs/ENGINE-CHAT-OFF.md`), starts FreeSWITCH, and prints the counts against the MANIFEST.
 - **The drill, run 2026-12-12** (`engine/scratch/restore-drill.sh`): from scratch engine `hue` (the HUEPC copy, the live roles and grants,
   two greetings and a voicemail file) to a fresh engine on an internal network. Backup 1.5 s (dump 0.24 s, files 0.06 s; 1.5 MB dump and
   0.4 MB of files, sealed), moved 0.8 s, a fresh engine 2.2 s, restore 8.2 s (database 1.9 s, files 0.4 s, FreeSWITCH 4.8 s); 31.5 s in

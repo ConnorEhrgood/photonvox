@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROPOSAL for GATE A1a (docs/DEPLOY.md, "Proposed for GATE A1a"; written by A1's P12 on 2026-12-12, NEVER run): the read-only checks on
+# GATE A1a (docs/DEPLOY.md; written by A1's P12 on 2026-12-12, first run 2026-12-20): the read-only checks on
 # the live engine (CT 600) before anything of A1 is installed there, and after each step. Runs ON CT 600 from /root/photon-changes. It reads
 # and prints; it changes nothing (no iptables write, no SQL write, no fs_cli command that changes state, no file written).
 #   a1-check.sh
@@ -17,9 +17,11 @@
 #     and, once coturn is set up behind NAT (external-ip in /etc/turnserver.conf), whether its two nat lines are live (STOP when not)
 #   - the event guard and fail2ban never hold 127.0.0.1 (the gateway's first wrong password would otherwise block localhost: SPIKES §2e)
 #   - FreeSWITCH's RTP range (coturn's relay ports 49152-49407 must be outside it)
+#   - no trunk that FreeSWITCH pings, and no setting that harms desk phones: a FAIL line, and this script exits 1 (every other line is for reading)
 #   - snmpd: what it listens on and whether a community line is there (A1-PLAN §16: bind it to 127.0.0.1 in the same window)
 #   - memory, cores and load (A1-PLAN §16 "Capacity": measured before GATE A1a)
 set -uo pipefail
+bad=0
 TURN_CONF=${TURN_CONF:-/etc/turnserver.conf}     # given in the environment by engine/tests only
 section() { printf '\n== %s\n' "$1"; }
 psql_() { ( cd / && runuser -u postgres -- psql -d fusionpbx -qtAX -v ON_ERROR_STOP=1 -c "$1" ) 2>&1; }
@@ -38,6 +40,21 @@ fs_cli -x 'sofia status profile internal' 2>&1 | grep -iE '^(RTP-IP|EXT-RTP-IP|S
 echo "  registrations $(fs_cli -x 'show registrations count' 2>&1 | grep -oE '[0-9]+ total' | head -n 1), calls $(fs_cli -x 'show calls count' 2>&1 | grep -oE '[0-9]+ total' | head -n 1)"
 pub=$(fs_cli -x 'sofia status profile internal' 2>&1 | awk -F'\t' 'tolower($1) ~ /^ext-rtp-ip[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }')
 [ -z "$pub" ] || echo "  registrations from the public address $pub (0 expected): $(fs_cli -x 'show registrations' 2>&1 | awk -F, -v ip="$pub" '$6 == ip' | wc -l)"
+
+section "text messages and DTDs (docs/ENGINE-CHAT-OFF.md)"
+echo "  enabled SIP profiles without enable-chat=false (none expected): $(psql_ "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_profile_name), 'none') from v_sip_profiles p where p.sip_profile_enabled is true and coalesce((select string_agg(s.sip_profile_setting_value, ',') from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true), '') <> 'false'")"
+echo "  xml_disable_dtd in the engine (true expected): $(fs_cli -x 'global_getvar xml_disable_dtd' 2>&1 | head -n 1); rows that keep it (1 expected): $(psql_ "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
+
+section "trunks and sound (docs/911-SECOND-WAY-OUT.md, docs/ENGINE-UPGRADE.md 1c)"
+pinged=$(psql_ "select coalesce(string_agg(g.gateway, ', ' order by g.gateway), 'none') from v_gateways g where g.enabled is true and coalesce(g.ping::text, '') ~ '^[1-9]' and (coalesce(g.description, '') not like 'PhotonVox probe: %' or exists (select 1 from v_dialplans d where d.dialplan_xml like '%' || g.gateway_uuid || '%'))")
+echo "  trunks FreeSWITCH pings (none expected): $pinged"
+[ "$pinged" = none ] || { echo "  FAIL  one unanswered ping, and FreeSWITCH refuses every call on that trunk, 911 included: take the ping off"; bad=1; }
+harm=$(psql_ "select coalesce(string_agg(var_name || '=' || coalesce(var_value, ''), ', ' order by var_name), 'none') from v_vars where var_enabled is true and var_name in ('rtp_auto_adjustment_wait_for_advertised_ms', 'rtp_packet_not_advertised_reject_threshold', 'rtp_secure_media_inbound')")
+echo "  settings that harm desk phones (none expected): $harm"
+[ "$harm" = none ] || { echo "  FAIL  take them off"; bad=1; }
+
+section "fax (docs/ENGINE-UPGRADE.md, 3)"
+echo "  fax servers (0 expected until FusionPBX is 5.7.2: CVE-2026-151154): $(psql_ "select count(*) from v_fax")"
 
 section "dial strings"
 d=$(psql_ "select default_setting_value from v_default_settings where default_setting_category = 'domain' and default_setting_subcategory = 'dial_string' and default_setting_enabled = 'true'")
@@ -87,4 +104,4 @@ echo "  community lines in /etc/snmp/snmpd.conf: $(grep -cE '^[[:space:]]*(rocom
 section "capacity"
 free -m 2> /dev/null | sed 's/^/  /'
 echo "  cores $(nproc 2> /dev/null), load $(cut -d' ' -f1-3 /proc/loadavg 2> /dev/null)"
-exit 0
+exit $bad

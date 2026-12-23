@@ -98,6 +98,18 @@ def fs_cli(args: list[str]) -> int:
         for g in s.get("gateways", []):
             out += f"external::{g}\tsip:photonvox@10.10.0.80:5070\tNOREG\t0/0\t0/0\n"
         out += "=" * 60 + "\n"
+    elif cmd == "sofia xmlstatus gateway":      # the gateways the last rescan loaded (s["loaded"]); s["answers"]: the carrier answers pings
+        out = "<gateways>\n"
+        for g in s.get("loaded", []):
+            ok = s.get("answers", True) or not g["ping"]
+            out += (f"  <gateway>\n    <name>{g['uuid']}</name>\n    <profile>{g['profile']}</profile>\n    <password>canary-trunk</password>\n"
+                    f"    <pingfreq>{g['ping']}</pingfreq>\n    <state>NOREG</state>\n    <status>{'UP' if ok else 'DOWN'}</status>\n"
+                    f"    <pingtime>{'12.50' if ok and g['ping'] else '0.00'}</pingtime>\n  </gateway>\n")
+        out += "</gateways>\n"
+    elif cmd == "show channels count":
+        out = f"\n{s.get('channels', 0)} total.\n"
+    elif cmd == "reloadacl":
+        out = "+OK acl reloaded\n"
     elif cmd == "reloadxml":
         out = "+OK [Success]\n"
     elif cmd.startswith("sofia profile "):
@@ -121,8 +133,14 @@ def fs_cli(args: list[str]) -> int:
                     "select s.sip_profile_setting_value from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) "
                     "where p.sip_profile_name = %s and s.sip_profile_setting_enabled and s.sip_profile_setting_name = 'apply-candidate-acl'",
                     (name,)).fetchall()]
+                s["loaded"] = [g for g in s.get("loaded", []) if g["profile"] != name] + [
+                    {"uuid": str(r[0]), "profile": name, "ping": int(r[1] or 0)} for r in c.execute(
+                        "select gateway_uuid, ping from v_gateways where profile = %s and enabled order by gateway", (name,)).fetchall()]
             s.setdefault("rescans", []).append({"profile": name, "stale_cache": os.path.exists(cache_file(s)), "candidate_acl": acl})
             out = "+OK scan complete\n"
+        elif action == "killgw":
+            s["loaded"] = [g for g in s.get("loaded", []) if g["uuid"] != cmd.split()[4]]
+            out = "+OK gateway marked for deletion.\n"
         else:
             out = f"-ERR fake fs_cli does not do {action}\n"
     elif cmd in ("show registrations count", "show calls count"):
@@ -137,6 +155,8 @@ def fs_cli(args: list[str]) -> int:
         out = "+OK Reloading XML\n+OK\n"
     elif cmd == "show codec":
         out = "type,name,ikey\ncodec,PCMU,CORE_PCM_MODULE\n" + ("codec,OPUS (STANDARD),mod_opus\n" if s["opus"] else "") + "\n"  # OPUS as FreeSWITCH 1.11.1 prints it (read on CT 610, L1)
+    elif cmd == "global_getvar xml_disable_dtd":        # FreeSWITCH prints a variable's value without a newline
+        out = s.get("dtd") or "-ERR no reply\n"
     elif cmd == "global_getvar global_codec_prefs":
         out = "G722,PCMU,PCMA,OPUS"
     elif cmd.startswith("originate "):
@@ -164,14 +184,16 @@ def ss(args: list[str]) -> int:
             if local:
                 rows.append(("tcp", "LISTEN", local, "vox-gateway"))
     if s["services"].get("coturn") == "active":
-        ip = "0.0.0.0"
+        ip, dtls = "0.0.0.0", True
         conf = os.path.join(ROOT, "etc/turnserver.conf")
         if os.path.exists(conf):
             for line in open(conf):
                 if line.startswith("listening-ip="):
                     ip = line.strip().split("=", 1)[1]
+                if line.strip() == "no-dtls":            # 4.6.1 with this line binds no UDP 5349 (built and run on the runner, 2026-12-22)
+                    dtls = False
         rows += [("udp", "UNCONN", f"{ip}:3478", "turnserver"), ("tcp", "LISTEN", f"{ip}:3478", "turnserver"),
-                 ("tcp", "LISTEN", f"{ip}:5349", "turnserver"), ("udp", "UNCONN", f"{ip}:5349", "turnserver")]
+                 ("tcp", "LISTEN", f"{ip}:5349", "turnserver")] + ([("udp", "UNCONN", f"{ip}:5349", "turnserver")] if dtls else [])
     rows += [tuple(r) for r in s.get("extra_listeners", [])]
     for n, state, local, proc in rows:
         print(f"{n:<5} {state:<6} 0      4096      {local:>22}      0.0.0.0:*    users:((\"{proc}\",pid=4242,fd=7))")

@@ -1,0 +1,2 @@
+update v_sip_profile_settings set sip_profile_setting_value = 'true', update_date = now() where sip_profile_setting_name = 'enable-chat' and sip_profile_setting_description like 'Photon: SIP text messages off%';
+select p.sip_profile_name, s.sip_profile_setting_value from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where s.sip_profile_setting_name = 'enable-chat' order by 1;

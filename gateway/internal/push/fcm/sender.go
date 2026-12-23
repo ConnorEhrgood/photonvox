@@ -131,8 +131,8 @@ func (s *Sender) Ring(ctx context.Context, t push.Target, c push.Call) error {
 const cancelTTL = time.Minute
 
 // Cancel sends the cancel push for a call that ended before the device answered it (the app dismisses the call it showed).
-func (s *Sender) Cancel(ctx context.Context, t push.Target, callID string) error {
-	err := s.send(ctx, t, callID, push.CancelData(callID), cancelTTL)
+func (s *Sender) Cancel(ctx context.Context, t push.Target, callID string, why push.Reason) error {
+	err := s.send(ctx, t, callID, push.CancelData(callID, why), cancelTTL)
 	if err == nil {
 		s.canceled.Add(1)
 	}

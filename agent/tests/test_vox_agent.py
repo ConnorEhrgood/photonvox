@@ -158,7 +158,8 @@ def test_status_reports_freeswitch_profiles_gateways_and_registrations(agent):
     code, s = call(agent, "GET", "/v1/status")
     assert code == 200 and s["agent"] == va.VERSION and "1.11.1" in s["freeswitch"] and s["uptime_s"] == 3600
     assert s["profiles"] == [{"name": "external", "state": "RUNNING"}, {"name": "internal", "state": "RUNNING"}]
-    assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG"}] and s["registrations"] == 2
+    assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG", "registers": False, "pings": False, "checked_by": None,
+                              "reach": "not_checked"}] and s["registrations"] == 2
     # 0.3.0 (STEP5-PLAN §3.10): the engine's load, and what this agent allows (every operation here; domains not limited)
     assert s["calls"] == 1 and s["domains_limited"] is False
     # 0.4.0: everything but adding domains, which an engine allows only when its operations list names it (off by default)
@@ -355,6 +356,27 @@ def test_the_replay_window_forgets_old_signatures():
     assert r.first("b", 1000 + 2 * va.SKEW_S + 1) and r.first("a", 1000 + 2 * va.SKEW_S + 1)
 
 
+def test_a_request_from_before_a_restart_is_refused_by_the_new_process():
+    """The list of used requests is in memory: without this a captured request worked again after a restart (November audit VOX-B-11)."""
+    now = 1_800_000_000.9
+    sig = va.sign(SECRET, "POST", "/v1/live", b"{}", int(now))
+    check = lambda replay, s: va.verify(SECRET, s, "POST", "/v1/live", b"{}", replay, now + 3)  # noqa: E731
+    before = va.Replay(now - 100)
+    assert check(before, sig) and not check(before, sig)
+    after = va.Replay(now + 2)
+    assert not check(after, sig)
+    assert check(after, va.sign(SECRET, "POST", "/v1/live", b"{}", int(now + 2)))        # the second it started in: a fresh request passes
+
+
+def test_the_server_starts_with_the_time_it_started(monkeypatch):
+    made = []
+    monkeypatch.setattr(va, "Replay", lambda *a: made.append(a) or "replay")
+    monkeypatch.setattr(va, "Server", lambda bind, handler: "server")
+    t = time.time()
+    assert va.serve(va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"})) == "server"
+    assert len(made) == 1 and t <= made[0][0] <= time.time()
+
+
 def test_configuration(tmp_path):
     with pytest.raises(SystemExit):
         va.Config({"VOX_AGENT_SECRET": "short"})
@@ -403,7 +425,7 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
     assert code == 200
     assert r["registrations"] == [{"extension": "100", "agent": "Grandstream GRP2614 1.0.11.7", "expires_s": 648, "reachable": True,
-                                   "ping": "reachable", "profile": "internal"}]
+                                   "ping": "reachable", "profile": "internal", "place": r["registrations"][0]["place"]}]
     assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["profile"], c["callstate"], c["presence"], c["created"])
             for c in r["channels"]] == [
         ("a1", "a1", "inbound", False, "internal", "ACTIVE", "100", 1794674261),
@@ -411,7 +433,8 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
         ("b1", "b1", "inbound", True, "external", "RINGING", "", 1794674263),
         (PARKED, PARKED, "inbound", True, "external", "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
-                              "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
+                              "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739,
+                              "registers": False, "pings": False, "checked_by": None, "reach": "not_checked"}]
     # x.test's lot only, with who is parked (0.6.0): the parked leg's caller ID, which its channel in `channels` shows too
     assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"}]
     # A parked call's entry carries no channel id or address. Its channel is still in `channels`, as every channel in the domain is.
@@ -422,6 +445,72 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
             "valet_info park@x.test", f"uuid_getvar {PARKED} transfer_source"} <= set(FakeESL.commands)
     for bad in ({}, {"domain_name": "x.test; hupall"}, {"domain_name": "*"}):
         assert call(agent, "POST", "/v1/live", bad)[0] == 400
+
+
+def _gw(name, state="NOREG", status="UP", freq=0, count=None):
+    count = count if count is not None else 1 if freq and status == "UP" else 0
+    return (f"<gateway><name>{name}</name><profile>htc</profile><password>canary</password><proxy>sip:203.0.113.5</proxy>"
+            f"<pingfreq>{freq}</pingfreq><pingcount>{count}</pingcount><state>{state}</state><status>{status}</status></gateway>")
+
+
+def test_a_phones_place_is_the_same_until_it_moves_and_never_its_address(agent, monkeypatch):
+    """0.7.0 (December audit, VOX-B-8): a desk phone taken home still sends the office's address to 911. PhotonVox can only notice a move if
+    the engine says so, and the engine never says where."""
+    import re
+
+    def phones(**at):
+        monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", _registrations(*(
+            f"<registration><user>{u[1:]}@x.test</user><status>Registered(UDP) expsecs(9)</status>{f'<network-ip>{ip}</network-ip>' if ip else ''}</registration>"
+            for u, ip in at.items())))
+        code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+        assert code == 200 and not [ip for ip in at.values() if ip and ip in json.dumps(r)]
+        return {g["extension"]: g["place"] for g in r["registrations"]}
+    first = phones(u100="192.0.2.7", u101="192.0.2.7", u102="198.51.100.4", u103=None)
+    assert first["100"] == first["101"] != first["102"] and first["103"] is None and re.fullmatch("[0-9a-f]{16}", first["100"])
+    key = agent["tmp"] / "state" / "place.key"
+    assert key.stat().st_mode & 0o777 == 0o600 and len(key.read_bytes()) == 32
+    moved = phones(u100="192.0.2.7", u101="198.51.100.4")
+    assert moved["100"] == first["100"] and moved["101"] == first["102"]                 # 101 is where 102 was; 100 has not moved
+    import hashlib
+    import hmac as h
+    assert first["100"] not in (hashlib.sha256(b"192.0.2.7").hexdigest()[:16], h.new(SECRET.encode(), b"192.0.2.7", "sha256").hexdigest()[:16])
+    key.write_bytes(b"cut")                                                              # no key, no answer: never a guessable one
+    assert phones(u100="192.0.2.7") == {"100": None}
+    agent["cfg"].state = "/proc/nowhere"
+    assert phones(u100="192.0.2.7") == {"100": None}
+
+
+def test_a_trunk_nobody_asks_is_not_checked_never_up(agent, monkeypatch):
+    """0.7.0 (December audit, VOX-B-2): Hickory's trunk signs in by address, so FreeSWITCH says NOREG and UP whether HTC answers or not."""
+    probe = va.probe_id(UUID1)
+    for rows, want in [
+        ([_gw(UUID1)], (None, "not_checked")),
+        ([_gw(UUID1, status="DOWN")], (None, "down")),                           # FreeSWITCH refuses calls through a gateway it holds DOWN
+        ([_gw(UUID1, "REGED")], ("registration", "up")),
+        ([_gw(UUID1, "FAIL_WAIT")], ("registration", "down")),
+        ([_gw(UUID1, "REGED", "DOWN", 30)], ("registration", "down")),           # registered, and its ping fails
+        ([_gw(UUID1, freq=30)], ("ping", "up")),
+        ([_gw(UUID1, status="DOWN", freq=30)], ("ping", "down")),
+        ([_gw(UUID1), _gw(probe, freq=30)], ("probe", "up")),
+        ([_gw(UUID1), _gw(probe, status="DOWN", freq=30)], ("probe", "down")),
+        ([_gw(probe, status="DOWN", freq=30), _gw(UUID1)], ("probe", "down")),
+        # FreeSWITCH has just started: a pinged gateway is UP until its first question has gone unanswered, about a minute later
+        ([_gw(UUID1), _gw(probe, freq=30, count=0)], ("probe", "not_checked")),
+        ([_gw(UUID1, freq=30, count=0)], ("ping", "not_checked")),
+        ([_gw(UUID1, "REGED", freq=30, count=0)], ("registration", "up")),
+    ]:
+        monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "<gateways>" + "".join(rows) + "</gateways>")
+        listing = "Profile::Gateway-Name\tData\tState\n" + "".join(f"htc::{g}\tsip:x\tNOREG\n" for g in ([UUID1, probe] if len(rows) == 2 else [UUID1]))
+        monkeypatch.setitem(REPLIES, "sofia status gateway", listing)
+        for answer in (call(agent, "POST", "/v1/live", {"domain_name": "x.test"}), call(agent, "GET", "/v1/status")):
+            assert answer[0] == 200 and "canary" not in json.dumps(answer) and "203.0.113" not in json.dumps(answer)
+            [g] = answer[1]["gateways"]                                          # the probe is nobody's trunk: an older PhotonVox never sees it
+            assert g["gateway"] == UUID1 and (g["checked_by"], g["reach"]) == want, (rows, g)
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "not xml")            # the second listing could not be read: not known, never up
+    monkeypatch.setitem(REPLIES, "sofia status gateway", f"htc::{UUID1}\tsip:x\tNOREG\n")
+    [g] = call(agent, "GET", "/v1/status")[1]["gateways"]
+    assert g == {"profile": "htc", "gateway": UUID1, "state": "NOREG", **va.NOT_READ}
+    assert va.probe_id("not a uuid") == "" and va.probe_id(UUID1) == va.probe_id(UUID1.upper())
 
 
 def test_live_with_nothing_registered_and_no_calls(agent, monkeypatch):
@@ -503,7 +592,7 @@ def test_status_says_which_operations_are_allowed_and_whether_domains_are_limite
 
 
 def test_every_field_an_older_client_reads_is_still_sent(agent):
-    """Backward compatible (STEP5-PLAN §3.10): 0.3.0, 0.4.0 and 0.5.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's
+    """Backward compatible (STEP5-PLAN §3.10): 0.3.0, 0.4.0, 0.5.0 and 0.7.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's
     dashboard, the operator's `set-agent` and vox-gateway read."""
     s = call(agent, "GET", "/v1/status")[1]
     assert {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} <= set(s)
@@ -511,7 +600,7 @@ def test_every_field_an_older_client_reads_is_still_sent(agent):
                                                                                                     "fusionpbx"}
     r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
     assert set(r) == {"registrations", "channels", "gateways", "parked"}
-    assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping"}
+    assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping", "place"}
     assert {frozenset(c) for c in r["channels"]} == {frozenset({"uuid", "call", "direction", "gateway", "cid_num", "dest", "callee_num",
                                                                 "callstate", "presence", "created", "profile", "presence_in_domain"})}
 
@@ -1110,16 +1199,21 @@ def _installer(tmp_path):
     (root / "etc" / "systemd" / "system").mkdir(parents=True)
     bin_.mkdir()
     (bin_ / "ssh").write_text(f'#!/bin/bash\ncmd="${{@: -1}}"\ncmd="${{cmd//\\/etc\\//{root}/etc/}}"\ncmd="${{cmd//\\/opt\\//{root}/opt/}}"\nexec bash -c "$cmd"\n')
-    (bin_ / "scp").write_text(f'#!/bin/bash\nsrc="${{@: -2:1}}"; dst="${{@: -1}}"; cp "$src" "{root}${{dst#*:}}"\n')
-    for name in ("chown", "systemctl"):
-        (bin_ / name).write_text("#!/bin/bash\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
+    (bin_ / "scp").write_text(f'#!/bin/bash\nsrc="${{@: -2:1}}"; dst="${{@: -1}}"; cp "$src" "{root}${{dst#*:}}"\n[ ! -e "{root}/damage" ] || echo "cut sh" >> "{root}${{dst#*:}}"\n')
+    (bin_ / "chown").write_text("#!/bin/bash\nexit 0\n")
+    (bin_ / "sleep").write_text("#!/bin/bash\nexit 0\n")
+    (bin_ / "hostname").write_text('#!/bin/bash\n[ "$1" = -I ] && echo "10.10.0.60 fd00::1" || echo vox-staging\n')
+    # vox-agent runs while the file in place is one that starts (a line "# broken" never does), and then listens where its settings say.
+    running = f'! grep -q "^# broken" "{root}/opt/vox-agent/vox_agent.py"'
+    (bin_ / "systemctl").write_text(f'#!/bin/bash\necho "$1" >> "{tmp_path}/systemctl"\n[ "$1" = is-active ] || exit 0\n{running} && echo active || {{ echo failed; exit 3; }}\n')
+    (bin_ / "ss").write_text(f'#!/bin/bash\n{running} && echo "LISTEN 0 5 $(sed -n "s/^VOX_AGENT_BIND=//p" "{root}/etc/vox-agent.env" | tail -n 1 | grep . || echo 127.0.0.1:8780) 0.0.0.0:*"\nexit 0\n')
     for f in bin_.iterdir():
         f.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(tmp_path / "home")}
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "install.sh")
 
-    def run(*args):
-        return subprocess.run(["bash", script, "root@engine", "key", *args], env=env, capture_output=True, text=True, timeout=30)
+    def run(*args, host="root@engine", script=script):
+        return subprocess.run(["bash", script, host, "key", *args], env=env, capture_output=True, text=True, timeout=60)
     return root / "etc" / "vox-agent.env", run
 
 
@@ -1140,6 +1234,70 @@ def test_an_update_keeps_the_engines_settings_and_changes_only_what_it_is_given(
     assert "door-calls" in envfile.read_text()
     envfile.write_text("VOX_AGENT_BIND=1.2.3.4:1\n")
     assert run().returncode != 0                                                 # a file without a secret is not "repaired"
+
+
+def test_an_update_keeps_the_version_before_and_puts_it_back(tmp_path):
+    """December audit VOX-B-11: a bad file used to replace the running agent, and publishing stopped until someone repaired it by hand."""
+    import shutil
+    envfile, run = _installer(tmp_path)
+    live = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_BIND=10.10.0.60:8780\nVOX_AGENT_ESL_PASSWORD=x\n"
+    envfile.write_text(live)
+    d, unit = tmp_path / "engine/opt/vox-agent", tmp_path / "engine/etc/systemd/system/vox-agent.service"
+    mine = tmp_path / "agent"                                                    # an installer with a vox_agent.py of its own beside it
+    shutil.copytree(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), mine, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    good = (mine / "vox_agent.py").read_text()
+
+    def install(text, *args, **kw):
+        (mine / "vox_agent.py").write_text(text)
+        (tmp_path / "systemctl").unlink(missing_ok=True)
+        r = run(*args, script=str(mine / "install.sh"), **kw)
+        return r, (tmp_path / "systemctl").read_text().split() if (tmp_path / "systemctl").exists() else []
+
+    def version(text, v):
+        return text.replace(f'VERSION = "{va.VERSION}"', f'VERSION = "{v}"')
+    r, _ = install(version(good, "0.0.1"))
+    assert r.returncode == 0 and "active: vox-agent 0.0.1" in r.stdout, r.stdout + r.stderr
+    r, _ = install(version(good, "0.0.2"))
+    assert r.returncode == 0 and "active: vox-agent 0.0.2; before it: 0.0.1 (--rollback)" in r.stdout
+    r, _ = install(version(good, "0.0.2"))                                        # the same again: the way back is not lost
+    assert r.returncode == 0 and "before it: 0.0.1" in r.stdout
+    # A file that Python cannot read, or that refuses this engine's settings, never replaces the running one.
+    now = (d / "vox_agent.py").read_text()
+    r, calls = install(good + "\ndef (:\n")
+    assert r.returncode == 1 and "SyntaxError" in r.stderr and not calls and (d / "vox_agent.py").read_text() == now
+    envfile.write_text(live + "VOX_AGENT_OPERATIONS=status,an-operation-the-new-version-dropped\n")
+    r, calls = install(version(good, "0.0.5"))
+    assert r.returncode == 1 and "refuses this engine's settings" in r.stderr and "restart" not in calls and (d / "vox_agent.py").read_text() == now
+    assert "kkkk" not in r.stdout + r.stderr
+    envfile.write_text(live)
+    (tmp_path / "engine/damage").touch()                                          # the copy arrives damaged
+    r, calls = install(version(good, "0.0.4"))
+    assert r.returncode == 1 and "did not arrive whole" in r.stderr and "restart" not in calls and (d / "vox_agent.py").read_text() == now
+    (tmp_path / "engine/damage").unlink()
+    # One that starts and dies: the version before runs again, and the run fails.
+    r, _ = install(version(good, "0.0.3") + "\n# broken\n")
+    assert r.returncode == 1 and "0.0.3 did not come up" in r.stderr and "ran before, 0.0.2, runs again" in r.stderr
+    assert (d / "vox_agent.py").read_text() == now and '"0.0.1"' in (d / "vox_agent.py.prev").read_text()
+    # The settings a failed run changed go back too: the old version may refuse them (an operation only the new one knows) and stay down.
+    r, _ = install(version(good, "0.0.3") + "\n# broken\n", "10.10.0.60:8799", "status,check")
+    assert r.returncode == 1 and "ran before, 0.0.2, runs again" in r.stderr and envfile.read_text() == live
+    dropped = live + "VOX_AGENT_OPERATIONS=status,an-operation-the-new-version-dropped\n"
+    envfile.write_text(dropped)
+    r, calls = install(version(good, "0.0.5"), "10.10.0.60:8799")                 # refused before the swap
+    assert r.returncode == 1 and "refuses this engine's settings" in r.stderr and "restart" not in calls and envfile.read_text() == dropped
+    assert not envfile.with_name("vox-agent.env.before").exists()                 # it holds the secret: no copy is left
+    envfile.write_text(live)
+    # --rollback goes back, and again forward; it touches no setting and takes no other argument.
+    unit_now = unit.read_text()
+    for want in ("0.0.1; before it: 0.0.2", "0.0.2; before it: 0.0.1"):
+        r, _ = install(good, "--rollback")
+        assert r.returncode == 0 and "active: vox-agent " + want in r.stdout, r.stdout + r.stderr
+    assert unit.read_text() == unit_now and envfile.read_text() == live
+    assert install(good, "10.10.0.60:8780", "--rollback")[0].returncode == 2
+    # The wrong machine: 10.10.0.21 is not an address of the one that answers.
+    r, calls = install(good, host="root@10.10.0.21")
+    assert r.returncode == 1 and "vox-staging and does not have that address" in r.stderr and not calls and (d / "vox_agent.py").read_text() == now
+    assert install(good, host="root@10.10.0.60")[0].returncode == 0
 
 
 def test_a_first_install_writes_the_secret_bind_and_operations(tmp_path):

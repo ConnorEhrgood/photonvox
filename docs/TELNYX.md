@@ -67,7 +67,7 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
 - 911 is never test-dialed. Telnyx's 933 is the test number. A demo organization or a simulated engine never registers a real address.
 - The key is in no log, error, audit row or response. Tests inject `tests/fake_telnyx.py`; a conftest guard fails any test that would reach the network.
 
-## Going live (the lead, with Connor's go; none of it is run by the build)
+## Going live (the lead, with Connor's go; none of it is run by the build; DONE for the Photon office on 2026-12-21, docs/LIVE-A.md)
 Define these once in the shell on the runner (`VOX` is the one docs/DEPLOY.md uses); `manage <command>` below is short for
 `ssh prod "$VOX exec -T api python -m app.manage <command>"`:
 
@@ -88,7 +88,8 @@ Hickory's phone systems never use the override, so nothing below changes them; t
    the file, outside the quotes, so it is on no command line and in no history. It prints the balance and the ids, never the key. `manage carrier-show` then reads
    the status (no call to Telnyx).
 3. **The engine's gateway:** `manage set-own-gateway live-a telnyx` (reads the engine once; the gateway itself is made by `engine/live/telnyx-gateway.sh`, on
-   the engine, by hand).
+   the engine, by hand: `check`, then `apply --target <hostname>`; `undo` keeps a copy first and refuses while a dial plan sends calls through it, 911 among them). Never
+   set a ping on it: an unanswered ping makes FreeSWITCH refuse every call through it (docs/911-SECOND-WAY-OUT.md).
 4. **Adopt the number:** `manage carrier-number-adopt telnyx +17243504845` (no order, nothing spent; refused when the number is on another Telnyx connection).
 5. **Register 911, and wait** (Platform > Number stock, staff): assign the number to the Photon office organization, then "Register 911 address" at 57 East
    Chestnut Street. Go on only when the row reads **Registered**: that is Telnyx saying `active` with that address (Check again every few minutes while it reads
@@ -106,7 +107,9 @@ Hickory's phone systems never use the override, so nothing below changes them; t
 9. (check) the Hickory checks again, and `manage show-routing $OFFICE` shows the override and no problems.
 
 ## Open proof items
-- **Caller-ID privacy on 911 (proved 2026-12-21, fixed in code; the proof after deploy is still to repeat).** A caller dialing `*67933` (also `*67911`, `9933`
+- **Caller-ID privacy on 911 (found 2026-12-21, fixed, deployed and proved the same day, by our notes: a capture of `*67933` showed `Privacy: none` and the number in
+  `P-Asserted-Identity`). The other emergency routes, Hickory's too, get
+  the same with the December audit's VOX-B-6, once that is deployed and published; repeat the capture there when HTC has confirmed 933.** A caller dialing `*67933` (also `*67911`, `9933`
   with the prefix) goes through FusionPBX's `call_privacy` (`^\*67(\d+)$`: `privacy(full)`, `set(sip_h_Privacy=id)`, `set(privacy=yes)`, then a transfer to the
   digits) and re-enters the emergency route. A SIP capture on the live engine on 2026-12-21 showed the Telnyx INVITE with `Privacy: id` and
   `Remote-Party-ID: "101" <sip:+17243504845@...>;party=calling;screen=yes;privacy=full`: the caller ID hidden from the carrier on a 911/933 call.

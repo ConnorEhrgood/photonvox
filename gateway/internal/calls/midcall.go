@@ -19,9 +19,13 @@ func (e *Engine) reoffer(ctx context.Context, s *session.Session, b protocol.Reo
 	if perrr != nil {
 		return nil, perrr
 	}
+	offer, perrr := e.deviceSDP(s, b.CallID, b.SDP)
+	if perrr != nil {
+		return nil, perrr
+	}
 	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
 	defer cancel()
-	res, err := dlg.Do(rctx, sip.INVITE, []byte(b.SDP), "application/sdp")
+	res, err := dlg.Do(rctx, sip.INVITE, offer, "application/sdp")
 	if err != nil || !res.IsSuccess() {
 		return nil, sipError(sipStatus(res), err, "change of the call")
 	}
@@ -30,7 +34,7 @@ func (e *Engine) reoffer(ctx context.Context, s *session.Session, b protocol.Reo
 		return nil, perr(protocol.ErrInternal, "FreeSWITCH's answer is not an SDP the device can take.")
 	}
 	e.mu.Lock()
-	c.local = []byte(b.SDP)
+	c.local = offer
 	e.mu.Unlock()
 	return protocol.SDPResult{SDP: answer}, nil
 }

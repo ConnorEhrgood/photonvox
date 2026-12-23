@@ -94,6 +94,33 @@ func TestCounterCapsEachKey(t *testing.T) {
 	}
 }
 
+func TestAKeyMayHaveACapOfItsOwn(t *testing.T) {
+	c := NewCounter(1)
+	for range 3 {
+		if !c.AcquireUpTo("office", 3) {
+			t.Fatal("want three")
+		}
+	}
+	if c.AcquireUpTo("office", 3) || c.Acquire("office") || !c.Acquire("home") || c.Total() != 4 {
+		t.Fatalf("a fourth, or the counter's own cap for the others; total %d", c.Total())
+	}
+}
+
+func TestRecentRemembersForAWhile(t *testing.T) {
+	r := NewRecent(time.Hour)
+	if r.Has("a", t0) || !r.Mark("a", t0) || r.Mark("a", t0.Add(30*time.Minute)) {
+		t.Fatal("new once, then known")
+	}
+	if !r.Has("a", t0.Add(89*time.Minute)) || r.Has("a", t0.Add(90*time.Minute)) {
+		t.Fatal("an hour from its last mark")
+	}
+	r.Mark("b", t0.Add(time.Hour))
+	r.Prune(t0.Add(100 * time.Minute))
+	if r.Len() != 1 || !r.Has("b", t0.Add(100*time.Minute)) || !r.Mark("a", t0.Add(100*time.Minute)) {
+		t.Fatalf("after prune: Len %d", r.Len())
+	}
+}
+
 func TestCounterUnderConcurrency(t *testing.T) {
 	c := NewCounter(50)
 	var wg sync.WaitGroup

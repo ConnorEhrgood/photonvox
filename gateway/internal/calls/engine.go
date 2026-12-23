@@ -30,6 +30,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/sdp"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/status"
@@ -531,10 +532,23 @@ var reTo = regexp.MustCompile(`^\+?[0-9*#]{1,32}$`)
 
 func perr(code, detail string) *protocol.Error { return &protocol.Error{Code: code, Detail: detail} }
 
-// validSDP is an SDP the contract lets a frame carry (starts with v=0, at most 16,384 characters).
+// validSDP is an SDP of FreeSWITCH's that the contract lets a frame carry (starts with v=0, at most 16,384 characters). A device's SDP
+// goes through deviceSDP instead.
 func validSDP(b []byte) (string, bool) {
 	s := string(b)
 	return s, len(s) >= 3 && s[:3] == "v=0" && len([]rune(s)) <= protocol.MaxSDP
+}
+
+// deviceSDP is a device's offer or answer as FreeSWITCH gets it: checked and rebuilt (package sdp; VOX-B-7), never the device's own text.
+// A refusal is logged with its fixed reason only.
+func (e *Engine) deviceSDP(s *session.Session, callID, text string) ([]byte, *protocol.Error) {
+	clean, err := sdp.Clean(text)
+	if err != nil {
+		e.log.Warn("a device's audio description is refused", "event", "sdp_refused", "call", callID, "device", logx.Device(s.Device()),
+			"org_id", s.Org(), "reason", sdp.Reason(err))
+		return nil, perr(protocol.ErrBadRequest, "The audio description is not one the phone system takes ("+sdp.Reason(err)+").")
+	}
+	return []byte(clean), nil
 }
 
 // logCall logs about a call from any goroutine, without the engine's lock: it reads only what the call kept when it was made (its id, its

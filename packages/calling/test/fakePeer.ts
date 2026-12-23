@@ -6,6 +6,13 @@ import type { IceServer } from '../src/core/protocol/messages'
 /** `microphone` fails an offer or answer that needs the microphone, the way a refused one does (an offer without it never asks). */
 type Step = 'microphone' | 'offer' | 'answer' | 'remote' | 'gather'
 
+/** An SDP of the form a browser makes, for a fake peer that talks to a real gateway: it checks the SDP and hands FreeSWITCH its own copy
+ *  (contract §5 `sdp`; VOX-B-7). */
+export const browserSdp = (): string =>
+  ['v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:abcd',
+    'a=ice-pwd:0123456789abcdefghijkl', `a=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}`, 'a=setup:actpass', 'a=sendrecv',
+    'a=rtpmap:111 opus/48000/2', ''].join('\r\n')
+
 export class FakePeer implements Peer {
   readonly log: string[] = []
   readonly ice: IceServer[]
@@ -15,6 +22,8 @@ export class FakePeer implements Peer {
   closed = false
   /** It offered without the microphone (OfferOptions), so it never asks for it again. */
   receiveOnly = false
+  /** What it calls its SDP: a canned word for the engine's tests; `browserSdp` for a real gateway. */
+  sdp: (kind: 'offer' | 'answer', n: number) => string = (kind, n) => `v=0 ${kind} ${n}`
   private state: ((s: PeerState) => void) | undefined
   private local = ''
   private n = 0
@@ -32,7 +41,7 @@ export class FakePeer implements Peer {
     if (o?.microphone === false) this.receiveOnly = true
     else if (!this.receiveOnly) this.check('microphone')
     this.check('offer')
-    this.local = `v=0 offer ${++this.n}`
+    this.local = this.sdp('offer', ++this.n)
     return this.local
   }
 
@@ -40,7 +49,7 @@ export class FakePeer implements Peer {
     this.log.push('answer')
     if (!this.receiveOnly) this.check('microphone')
     this.check('answer')
-    this.local = `v=0 answer ${++this.n}`
+    this.local = this.sdp('answer', ++this.n)
     return this.local
   }
 

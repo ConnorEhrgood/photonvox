@@ -238,7 +238,7 @@ def test_the_live_scripts_are_listed_parse_and_are_executable():
         p = REPO / s
         assert p.stat().st_mode & 0o111, s
         assert subprocess.run(["bash", "-n", str(p)], capture_output=True).returncode == 0, s
-        assert "PROPOSAL for GATE A1a" in p.read_text(), s
+        assert "GATE A1a" in p.read_text() and "NEVER run" not in p.read_text(), s                # they ran on 2026-12-20 (docs/LIVE-A.md)
 
 
 def test_the_production_render_is_wan_auto_and_otherwise_staging_s():

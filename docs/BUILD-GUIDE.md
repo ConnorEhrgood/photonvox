@@ -183,7 +183,7 @@ looked at.
 project name, cleaned up after.
 
 0.6 **Staging instance** (needs **GATE 0a**: an LXC in the colo, isolated from production phones). The **same FusionPBX and FreeSWITCH versions
-as production** (FusionPBX 5.5.12, FreeSWITCH 1.11.1, PostgreSQL 18, Debian 12: ARCHITECTURE §17a), a SIPp "upstream" on LXC 800, vox-agent's
+as production** (FusionPBX 5.5.12, FreeSWITCH 1.11.1, and 1.11.5 since the upgrade in ENGINE.md, PostgreSQL 18, Debian 12), a SIPp "upstream" on LXC 800, vox-agent's
 first version. `docs/ENGINE.md` records the install so it can be rebuilt. **Connor's rule: staging never uses or reaches the HTC trunk. It has no
 carrier gateways at all (no HTC, no VoIP.ms, nothing copied from production), and its firewall blocks outbound SIP (5060, 5061 and the RTP
 range) to anything but LXC 800's SIPp upstream.** A check in `scripts/` lists staging's gateways and fails if any exists that is not the SIPp

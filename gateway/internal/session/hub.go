@@ -46,6 +46,16 @@ const (
 	RetryAfterSpanMS = 3000
 )
 
+// An address that a device has proven itself from (December audit, VOX-B-12): an office shares one address, so before this the 21st app
+// there, or one broken app that kept failing, cut off everyone behind it, 911 included. Such an address gets room for a large office, and is
+// never blocked for failed connects: a wrong signature opens nothing, and the upgrade rate still bounds the work. It stays known while a
+// device there is connected and for KnownFor after.
+const (
+	KnownSocketsPerIP  = 200
+	KnownUpgradesPerIP = 300
+	KnownFor           = 24 * time.Hour
+)
+
 // Connections to the public port that have not upgraded yet, held at most this many per address (IPv6 by /64) and in all: cmd/vox-gateway
 // wraps its listener in limits.Listener, which closes more at accept, before their TLS handshake (P12 review, 2026-12-12: before, nothing
 // capped them until ReadHeaderTimeout closed each). An upgraded socket counts under SocketsPerIP and Config.MaxSessions instead.
@@ -54,7 +64,8 @@ const (
 	PendingTotal = 1000
 )
 
-// FailedWindow is the failed-connect window and block (§10.4: 10 failed connects in 15 minutes, then 4429 for 15 minutes).
+// FailedWindow is the failed-connect window and block (§10.4: 10 failed connects in 15 minutes, then 4429 for 15 minutes). A device id that
+// keeps failing from one address counts once in the window: one broken app is one failure, not ten.
 const FailedWindow = 15 * time.Minute
 
 // Config is the hub's settings.
@@ -118,7 +129,10 @@ type Hub struct {
 
 	ipSockets *limits.Counter
 	upgrades  *limits.Buckets
+	known     *limits.Recent  // addresses a device has proven itself from
+	knownUps  *limits.Buckets // their upgrades
 	failed    *limits.Blocker
+	failedBy  *limits.Recent // address and device id of each failed connect counted
 	total     atomic.Int64
 	draining  atomic.Bool
 
@@ -137,7 +151,8 @@ func NewHub(cfg Config, d Deps) *Hub {
 		cfg: cfg, t: cfg.Timings.withDefaults(), store: d.Store, engine: d.Engine, ice: d.ICE, log: d.Log, counters: d.Counters, now: d.Now,
 		random: d.Random, ipOf: remoteAddr,
 		ipSockets: limits.NewCounter(SocketsPerIP), upgrades: limits.NewBuckets(limits.Every(UpgradesPerIP, time.Minute)),
-		failed:   limits.NewBlocker(FailedConnects, FailedWindow, FailedWindow),
+		known: limits.NewRecent(KnownFor), knownUps: limits.NewBuckets(limits.Every(KnownUpgradesPerIP, time.Minute)),
+		failed: limits.NewBlocker(FailedConnects, FailedWindow, FailedWindow), failedBy: limits.NewRecent(FailedWindow),
 		sessions: map[string]*Session{}, sockets: map[*Session]struct{}{}, seen: map[string]time.Time{},
 	}
 	for _, o := range cfg.Origins {
@@ -165,7 +180,8 @@ func offers(h http.Header, p string) bool {
 }
 
 // ServeHTTP is /v1/device. Before the upgrade: the drain (503), the subprotocol (400) and the Origin (403). After it, so a device can
-// read the close code: a blocked address, the upgrade rate, the sockets per address and the sockets overall (4429).
+// read the close code: a blocked address, the upgrade rate, the sockets per address (more of both for an address a device has proven itself
+// from, which is never blocked) and the sockets overall (4429).
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.draining.Load() {
 		http.Error(w, "The gateway is restarting.", http.StatusServiceUnavailable)
@@ -186,14 +202,18 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(-1) // the session reads at most MaxFrameBytes + 1 of a frame itself, so it can close with 4413
 	key, now := limits.IPKey(ip), h.now()
+	known, upgrades, sockets := h.known.Has(key, now), h.upgrades, SocketsPerIP
+	if known {
+		upgrades, sockets = h.knownUps, KnownSocketsPerIP
+	}
 	switch {
-	case h.failed.Blocked(key, now):
+	case !known && h.failed.Blocked(key, now):
 		h.tooMany(conn, ip, "blocked after failed connects")
 		return
-	case !h.upgrades.Allow(key, now):
+	case !upgrades.Allow(key, now):
 		h.tooMany(conn, ip, "too many upgrades")
 		return
-	case !h.ipSockets.Acquire(key):
+	case !h.ipSockets.AcquireUpTo(key, sockets):
 		h.tooMany(conn, ip, "too many sockets from one address")
 		return
 	}
@@ -223,7 +243,7 @@ func (h *Hub) tooMany(conn *websocket.Conn, ip netip.Addr, why string) {
 }
 
 // connect proves the device's key (§10.4 step 3). A valid signature by an active device's key binds the session to it; by a tombstone's
-// key, it gets signed_out and 4410; anything else is 4401, the same for every failure, and counts towards the address's block.
+// key, it gets signed_out and 4410; anything else is 4401, the same for every failure, and counts towards the address's block (authFailed).
 func (h *Hub) connect(s *Session, c protocol.Connect, ch *devauth.Challenge) (registry.View, bool) {
 	now := h.now()
 	nonce, fresh := ch.Take(now)
@@ -235,7 +255,7 @@ func (h *Hub) connect(s *Session, c protocol.Connect, ch *devauth.Challenge) (re
 	}
 	switch {
 	case !ok:
-		h.authFailed(s, now)
+		h.authFailed(s, c.DeviceID, now)
 		return v, false
 	case st == registry.SignedOut:
 		s.device = c.DeviceID
@@ -247,16 +267,23 @@ func (h *Hub) connect(s *Session, c protocol.Connect, ch *devauth.Challenge) (re
 		h.goAway(s)
 		return v, false
 	}
+	h.known.Mark(limits.IPKey(s.ip), now)
 	s.bind(v)
 	return v, true
 }
 
-func (h *Hub) authFailed(s *Session, now time.Time) {
+// authFailed closes s with 4401 and counts the failure against its address: each device id once in FailedWindow, and a frame that names none
+// (device "") every time. An address a device has proven itself from is not blocked, only named in the log and counted.
+func (h *Hub) authFailed(s *Session, device string, now time.Time) {
 	h.counters.AuthFailures.Add(now)
 	key := limits.IPKey(s.ip)
-	if h.failed.Fail(key, now) {
-		h.counters.BlockedIPs.Add(now)
-		h.log.Warn("address blocked", "event", "address_blocked", "ip", s.ip.String(), "minutes", int(FailedWindow/time.Minute))
+	if (h.failedBy.Mark(key+" "+device, now) || device == "") && h.failed.Fail(key, now) {
+		if h.known.Has(key, now) {
+			h.log.Warn("many failed connects from an address with working devices; it is not blocked", "event", "address_failing", "ip", s.ip.String())
+		} else {
+			h.counters.BlockedIPs.Add(now)
+			h.log.Warn("address blocked", "event", "address_blocked", "ip", s.ip.String(), "minutes", int(FailedWindow/time.Minute))
+		}
 	}
 	h.log.Info("connect refused", "event", "connect_refused", "ip", s.ip.String())
 	s.close(protocol.CloseUnauthorized, "not authorized")
@@ -289,6 +316,7 @@ func (h *Hub) detach(s *Session) {
 	mu := h.orderOf(s.device)
 	mu.Lock()
 	defer mu.Unlock()
+	h.known.Mark(limits.IPKey(s.ip), h.now())
 	if !h.unregister(s) {
 		return
 	}
@@ -382,11 +410,18 @@ func (h *Hub) Seen() map[string]string {
 	return out
 }
 
-// Prune forgets refilled upgrade counts and ended blocks (the gateway calls it every minute), so memory follows recent addresses only.
+// Prune forgets refilled upgrade counts, ended blocks and addresses no longer known (the gateway calls it every minute), so memory follows
+// recent addresses only. The addresses of the devices connected now stay known.
 func (h *Hub) Prune() {
 	now := h.now()
+	for _, s := range h.connected() {
+		h.known.Mark(limits.IPKey(s.ip), now)
+	}
+	h.known.Prune(now)
 	h.upgrades.Prune(now)
+	h.knownUps.Prune(now)
 	h.failed.Prune(now)
+	h.failedBy.Prune(now)
 }
 
 // Draining says the gateway is restarting: new sockets get 503, idle sessions going_away, and new calls but emergency calls draining.

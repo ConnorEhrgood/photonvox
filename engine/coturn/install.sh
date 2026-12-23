@@ -31,7 +31,10 @@
 #   - the shared secret: made once on this machine in ~/.config/photonvox/turn-<host>.secret (0600), sent on ssh's input only, written into
 #     the configuration and as vox-gateway's credential /etc/vox-gateway/credentials/turn-secret (root 0600; gateway/install.sh keeps it).
 #     It is never printed and never on a command line;
-#   - restart, enable, then checks that coturn is active and listens on <listen ip> only.
+#   - /etc/systemd/system/coturn.service.d/photonvox.conf: at most 256 MB of memory, so a flaw in coturn can never take the memory that calls
+#     need (it shares this host with FreeSWITCH); systemd starts it again when it goes over;
+#   - restart, enable, then checks that coturn is active, listens on <listen ip> only, and has no DTLS listener (CVE-2026-73214).
+# Debian 12's coturn (4.6.1) gets no more fixes: engine/coturn/build.sh builds the pinned newer one, and docs/ENGINE-UPGRADE.md has the change.
 # On the live engine (CT 600) this is GATE A1a: Connor's go first, and a real certificate.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -164,6 +167,10 @@ if [ "$TESTCERT" = 1 ] && [ ! -s $d/turn.crt ]; then
 fi
 [ -s $d/turn.crt ] && [ -s $d/turn.key ] || { echo "STOP: no certificate in $d (give --test-cert on staging; a real one elsewhere); coturn not restarted" >&2; exit 1; }
 chown root:turnserver $d/turn.key; chmod 640 $d/turn.key; chmod 644 $d/turn.crt
+u=/etc/systemd/system/coturn.service.d
+mkdir -p $u
+printf '# PhotonVox engine/coturn/install.sh: coturn never takes the memory that calls need\n[Service]\nMemoryMax=256M\nRestart=on-failure\nRestartSec=5\n' > $u/photonvox.conf
+systemctl daemon-reload
 systemctl enable coturn > /dev/null 2>&1
 systemctl restart coturn
 sleep 1
@@ -174,6 +181,8 @@ socks=$(ss -H -lntup | awk '/"turnserver"/ { print $1 " " $5 }')
 off=$(awk -v ip="$LISTEN" '{ a = $2; sub(/:[0-9]+$/, "", a); if (a != ip) print }' <<<"$socks")
 [ -z "$off" ] || { echo "FAIL  coturn listens off $LISTEN: $off" >&2; exit 1; }
 echo "ok    coturn listens on $LISTEN only ($(awk '{ p = $2; sub(/.*:/, "", p); print $1 "/" p }' <<<"$socks" | sort -u | tr '\n' ' '))"
+! grep -q '^udp .*:5349$' <<<"$socks" && grep -q '^no-dtls$' /etc/turnserver.conf && echo "ok    no DTLS listener" \
+  || { echo "FAIL  coturn takes DTLS (UDP 5349, or no no-dtls line): CVE-2026-73214" >&2; exit 1; }
 grep -q '^use-auth-secret$' /etc/turnserver.conf && echo "ok    use-auth-secret" || { echo "FAIL  no use-auth-secret" >&2; exit 1; }
 REMOTE
 

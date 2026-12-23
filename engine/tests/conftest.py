@@ -124,6 +124,8 @@ create table v_sip_profile_domains (sip_profile_domain_uuid uuid primary key, si
   sip_profile_domain_alias text, sip_profile_domain_parse text, insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
 create table v_sofia_global_settings (sofia_global_setting_uuid uuid primary key, global_setting_name text, global_setting_value text,
   global_setting_enabled boolean, global_setting_description text);
+create table v_vars (var_uuid uuid primary key, var_category text, var_name text, var_value text, var_command text, var_hostname text,
+  var_enabled boolean, var_order numeric, var_description text, insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
 create table v_access_controls (access_control_uuid uuid primary key, access_control_name text, access_control_default text,
   access_control_description text, insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
 create table v_access_control_nodes (access_control_node_uuid uuid primary key, access_control_uuid uuid, node_type text, node_cidr text,
@@ -131,7 +133,14 @@ create table v_access_control_nodes (access_control_node_uuid uuid primary key, 
 create table v_modules (module_uuid uuid primary key, module_label text, module_name text, module_category text, module_order numeric,
   module_enabled boolean, module_default_enabled boolean, module_description text, insert_date timestamptz, insert_user uuid,
   update_date timestamptz, update_user uuid);
-create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, proxy text);
+create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, proxy text, username text, password text, distinct_to boolean,
+  register boolean, expire_seconds numeric, retry_seconds numeric, ping numeric, ping_min numeric, ping_max numeric, contact_in_ping boolean,
+  caller_id_in_from boolean, supress_cng boolean, sip_cid_type text, channels numeric, context text, profile text, enabled boolean, description text,
+  insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
+create table v_fax (fax_uuid uuid primary key, domain_uuid uuid, fax_extension text);
+create table v_dialplans (dialplan_uuid uuid primary key, domain_uuid uuid, dialplan_context text, dialplan_name text, dialplan_xml text);
+create table v_dialplan_details (dialplan_detail_uuid uuid primary key, domain_uuid uuid, dialplan_uuid uuid, dialplan_detail_type text,
+  dialplan_detail_data text);
 create table v_domains (domain_uuid uuid primary key, domain_name text, domain_enabled boolean);
 create table v_extensions (extension_uuid uuid primary key, domain_uuid uuid, extension text, password text, user_context text,
   number_alias text, follow_me_uuid uuid);
@@ -177,6 +186,9 @@ def _seed(c) -> None:
             c.execute("insert into v_sip_profile_settings (sip_profile_setting_uuid, sip_profile_uuid, sip_profile_setting_name, "
                       "sip_profile_setting_value, sip_profile_setting_enabled) values (gen_random_uuid(), %s, %s, %s, true)", (p, n, v))
     c.execute("insert into v_sofia_global_settings values (gen_random_uuid(), 'log-level', '0', true, '')")
+    for n in ("disable_system_api_commands", "disable_system_app_commands"):
+        c.execute("insert into v_vars (var_uuid, var_category, var_name, var_value, var_command, var_enabled) "
+                  "values (gen_random_uuid(), 'Security', %s, 'true', 'set', true)", (n,))
     for name, nodes in (("rfc1918", ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]), ("providers", ["10.10.0.80/32"])):
         a = str(uuid.uuid4())
         c.execute("insert into v_access_controls values (%s, %s, 'deny', '', now())", (a, name))
@@ -227,6 +239,10 @@ def pg_cluster():
         c.execute("create database fpbx_template")
     with psycopg.connect(host=base, port=5432, user="pg", dbname="fpbx_template") as c:
         _seed(c)
+    # Every engine has these two since 2026-12-22 (docs/ENGINE-CHAT-OFF.md): the rows are the kit's own SQL.
+    for f in ("chat_off.sql", "dtd_row.sql"):
+        subprocess.run(["psql", "-d", "fpbx_template", "-qtAX", "-v", "ON_ERROR_STOP=1", "-f", str(REPO / "engine/live/chat-off" / f)],
+                       env=env, check=True, capture_output=True)
     yield {"env": {"PGHOST": base, "PGPORT": "5432", "PGUSER": "pg"}, "host": base}
     subprocess.run([f"{bindir}/pg_ctl", "-D", data, "-m", "immediate", "stop"], capture_output=True)
     shutil.rmtree(base, ignore_errors=True)
@@ -304,7 +320,7 @@ class Engine:
         }
         self.write_state({
             "hostname": "vox-staging", "base_profiles": base, "running": json.loads(json.dumps(base)), "calls": 2, "opus": False,
-            "rtp_ip": "10.10.0.60", "ext_rtp_ip": "10.10.0.60", "gateways": [GATEWAY],
+            "dtd": "true", "rtp_ip": "10.10.0.60", "ext_rtp_ip": "10.10.0.60", "gateways": [GATEWAY],
             "services": {"freeswitch": "active", "coturn": "inactive"},
             "iptables": {"INPUT": live, "sip-auth-fail": [], "sip-auth-ip": []},
             "jails": {"fusionpbx": {"banned": ["198.51.100.7"], "ignoreself": True, "ignoreip": []},

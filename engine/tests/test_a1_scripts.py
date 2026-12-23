@@ -51,7 +51,7 @@ def internal_state(target_like: str = "staging") -> dict:
     rows.sort(key=lambda r: (r[0].encode(), r[1].encode()))
     return {"hostname": "vox-staging" if target_like == "staging" else "fusionpbx-a", "internal_profiles": 1, "internal": rows,
             "fingerprint": "0" * 32, "apps_profiles": [], "apps": [], "apps_domains": [], "port_users": [], "guard": [], "guard_refs": [],
-            "guard_global_refs": 0}
+            "guard_global_refs": 0, "chat": [["external", ["false"]], ["internal", ["false"]]], "dtd": [["set", "true"]], "pinged": [], "stay_off": []}
 
 
 def inserted_settings(sql: str) -> list[tuple[str, str]]:
@@ -177,19 +177,19 @@ def test_verify_fs_reads_freeswitch_and_the_sockets():
     ss = ('tcp LISTEN 0 4096 127.0.0.1:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=2))\n'
           'udp UNCONN 0 0 127.0.0.1:5190 0.0.0.0:* users:(("freeswitch",pid=1,fd=3))\n'
           'tcp LISTEN 0 4096 10.10.0.60:5060 0.0.0.0:* users:(("freeswitch",pid=1,fd=4))\n')
-    assert all(ok for ok, _ in ap.verify_fs(status, detail, ss))
+    assert all(ok for ok, _ in ap.verify_fs(status, detail, ss, "true"))
     # mod_sofia prints no WSS-BIND-URL, TLS-URL or TLS-BIND-URL key when those are unset (the detail above has none), and an empty one
     # would mean the same.
     assert "WSS-BIND-URL" not in detail and "TLS-BIND-URL" not in detail
-    assert all(ok for ok, _ in ap.verify_fs(status, detail + "WSS-BIND-URL     \t\nTLS-BIND-URL     \t\n", ss))
+    assert all(ok for ok, _ in ap.verify_fs(status, detail + "WSS-BIND-URL     \t\nTLS-BIND-URL     \t\n", ss, "true"))
     bad = {
-        "tls": ap.verify_fs(status, detail + "TLS-URL          \tsips:mod_sofia@127.0.0.1:5061\n", ss),
-        "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss),
-        "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss),
-        "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss),
-        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n'),
-        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5190 [::]:* users:(("freeswitch",pid=1,fd=6))\n'),
-        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5191", "10.10.0.60:5191"), ss),
+        "tls": ap.verify_fs(status, detail + "TLS-URL          \tsips:mod_sofia@127.0.0.1:5061\n", ss, "true"),
+        "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss, "true"),
+        "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss, "true"),
+        "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss, "true"),
+        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n', "true"),
+        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5190 [::]:* users:(("freeswitch",pid=1,fd=6))\n', "true"),
+        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5191", "10.10.0.60:5191"), ss, "true"),
     }
     for why, results in bad.items():
         assert not all(ok for ok, _ in results), why
@@ -547,7 +547,7 @@ def test_coturn_config_denies_every_peer_but_the_media_address():
     assert [v for k, v in conf if k == "allowed-peer-ip"] == ["10.10.0.61"]
     keys = dict(conf)
     assert keys["listening-ip"] == keys["relay-ip"] == "10.10.0.60" and "use-auth-secret" in keys and "static-auth-secret" not in keys
-    assert {"no-multicast-peers", "no-cli", "no-tlsv1", "no-tlsv1_1", "fingerprint", "no-tcp-relay"} <= set(keys)
+    assert {"no-multicast-peers", "no-cli", "no-tlsv1", "no-tlsv1_1", "no-dtls", "fingerprint", "no-tcp-relay"} <= set(keys)
     assert not {"no-auth", "lt-cred-mech", "allow-loopback-peers"} & set(keys)
     lo, hi = int(keys["min-port"]), int(keys["max-port"])
     assert lo <= hi and (hi < 16384 or lo > 32768)                               # outside FreeSWITCH's RTP range
@@ -577,8 +577,10 @@ def test_coturn_install_holds_the_package_back_writes_the_secret_unseen_and_chec
     assert cred.read_text().strip() == secret and stat.S_IMODE(cred.stat().st_mode) == 0o600
     assert stat.S_IMODE(cred.parent.stat().st_mode) == 0o700
     assert (engine.root / "etc/coturn/tls/turn.crt").read_text().startswith("-----BEGIN CERTIFICATE-----")
-    assert "ok    coturn listens on 10.10.0.60 only" in r.stdout and "ok    use-auth-secret" in r.stdout
+    assert "ok    coturn listens on 10.10.0.60 only" in r.stdout and "ok    use-auth-secret" in r.stdout and "ok    no DTLS listener" in r.stdout
+    assert "MemoryMax=256M" in (engine.root / "etc/systemd/system/coturn.service.d/photonvox.conf").read_text()      # DEP-4
     sysd = engine.calls("systemctl")
+    assert sysd.index("systemctl daemon-reload") < sysd.index("systemctl restart coturn")
     assert sysd.index("systemctl disable coturn") < sysd.index("systemctl enable coturn") < sysd.index("systemctl restart coturn")
     # Again: the same secret, the package not installed again, the configuration backed up.
     engine.clear_log()
@@ -853,7 +855,7 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
     assert rc == 0 and not fails, fails
     for want in ("apps: every socket on 5190 and 5191 is on 127.0.0.1", "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist",
                  "coturn allows one peer: FreeSWITCH's media address 10.10.0.60", "iptables: TCP 8782 is accepted from 10.10.0.80 only",
-                 "coturn takes only the shared secret's credentials", "coturn relays UDP only (no-tcp-relay)",
+                 "coturn takes only the shared secret's credentials", "coturn relays UDP only (no-tcp-relay)", "coturn takes no DTLS (CVE-2026-73214)",
                  "coturn's relay reaches 10.10.0.60 on FreeSWITCH's RTP range 16384:32768 only (UDP from relay ports 49152-49407 to other "
                  "ports dropped, ahead of the lo accept, saved)",
                  "fail2ban ignores 127.0.0.1 in every jail", "no SIP profile or global setting applies photonvox-local",
@@ -879,6 +881,7 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
     ("coturn static user", "coturn is not on use-auth-secret alone (no other mechanism; 1 static user"),
     ("coturn lt-cred-mech", "coturn is not on use-auth-secret alone (lt-cred-mech"),
     ("coturn tcp relay", "coturn may relay TCP"),
+    ("coturn dtls", "coturn takes DTLS"),
     ("relay line gone", "no relay drop line for coturn"),
     ("relay line after lo", "no relay drop line for coturn"),
     ("relay line not saved", "no relay drop line for coturn"),
@@ -923,6 +926,8 @@ def test_staging_check_fails_on_each_thing_a1_must_never_open(engine, breakage, 
         conf.write_text(conf.read_text() + "lt-cred-mech\n")
     elif breakage == "coturn tcp relay":
         conf.write_text(conf.read_text().replace("no-tcp-relay\n", ""))
+    elif breakage == "coturn dtls":
+        conf.write_text(conf.read_text().replace("no-dtls\n", ""))
     elif breakage == "relay line gone":
         s["iptables"]["INPUT"] = [ln for ln in s["iptables"]["INPUT"] if "photonvox-a1-turn-relay" not in ln]
     elif breakage == "relay line after lo":
