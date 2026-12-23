@@ -8,9 +8,9 @@ import json
 import uuid
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import event, select, text, update
 
-from app import manage
+from app import manage, worker
 from app.config import settings
 from app.db import SystemSession, system_engine
 from app.engine import service
@@ -169,3 +169,34 @@ def test_a_conversion_is_held_and_its_undo_is_not(client, world, connected, fact
     with pytest.raises(SystemExit, match="PUBLISH_HOLD"):
         call("--apply")
     assert call("--undo") == 0 and did == ["undo"]
+
+
+def test_a_hold_is_one_organizations_and_the_others_on_the_same_engine_never_touch_it(client, world, published, connect, eng, monkeypatch):
+    """The engine is shared: another customer publishes, goes back and publishes again while this one is held. Not a row of the held one changes."""
+    mine = str(ps_row(world).domain_uuid)
+
+    def rows():
+        with eng.connect() as c:
+            tables = c.execute(text("select table_name from information_schema.columns where table_schema = current_schema() and column_name = 'domain_uuid' order by 1")).scalars().all()
+            out = {t: sorted(json.dumps(dict(r), sort_keys=True, default=str) for r in c.execute(text(f"select * from {t} where domain_uuid = :d"), {"d": mine}).mappings()) for t in tables}
+            shared = {t: sorted(json.dumps(dict(r), sort_keys=True, default=str) for r in c.execute(text(f"select * from {t} where domain_uuid is null")).mappings()) for t in tables}
+            return out, shared
+    before = rows()
+    assert before[0]["v_dialplans"] and before[0]["v_extensions"]
+    monkeypatch.setattr(settings, "publish_hold", world.a)
+    b = f"/tenants/{world.b}"
+    assert client.put("/platform/numbers/+17245550199", headers=auth("staff"), json={"tenant_id": world.b}).status_code == 200
+    assert client.post(f"{b}/phone-system", headers=auth("b-owner")).status_code == 201
+    loc = client.post(f"{b}/sites/{world.b1}/emergency-locations", headers=auth("b-owner"), json={"key": "main", "street": "1 Birch St", "city": "Pittsburgh", "state": "PA", "zip": "15222"}).json()
+    client.post(f"/platform/emergency-locations/{loc['id']}/validate", headers=auth("staff"), json={"ok": True})
+    r = client.post(f"{b}/phone-system/draft/template", headers=auth("b-owner"), json={"template": "ring-everyone", "site_id": world.b1, "location": "main", "main_number": "(724) 555-0199",
+                    "users": "Name,Ext,Email\nBo Birch,100,\n"})
+    assert r.status_code == 200 and r.json()["problems"] == [], r.text
+    for path in ("publish", "publish", "versions/1/restore"):
+        assert client.post(f"{b}/phone-system/{path}", headers=auth("b-owner")).status_code == 202
+        worker.engine_jobs({}, 0.0, connect)
+    with SystemSession() as s:
+        other = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.b))).scalar_one()
+        assert (other.status, other.published_version) == ("ready", 3) and str(other.domain_uuid) != mine
+    assert client.post(f"{published}/phone-system/publish", headers=auth("tech")).status_code == 409
+    assert rows() == before
