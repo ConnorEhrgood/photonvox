@@ -444,7 +444,7 @@ def _reset_phone_system(s, tenant: str, domain: str, connect: service.Connect, m
         if on_gateway != "deleted":
             raise SystemExit(f"the gateway could not be told ({on_gateway}); nothing was changed: try again when it answers")
     removed = service.remove(s, ps, i, connect) if ps.published_version or service.manifest(s, ps) else 0
-    ps.published_version, ps.status, ps.drift = None, "new", {}
+    ps.published_version, ps.status, ps.drift, ps.put_back = None, "new", {}, None
     hooks.unpublished(s, ps)                    # links end, devices are signed out, waiting codes are canceled
     gone: Dict[str, int] = {}
     # Every table that has a phone system id (versions, engine rows and secrets, app links, devices, codes, gateway pushes, monitor readings,
@@ -1200,7 +1200,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 except GatewayError as e:
                     on_gateway = str(e)
             removed = service.remove(s, ps, i, connect)
-            ps.published_version, ps.status, ps.drift = None, "new", {}
+            ps.published_version, ps.status, ps.drift, ps.put_back = None, "new", {}, None
             # Its lines are gone: links end, devices are signed out, waiting codes are canceled (a republish brings none back).
             hooks.unpublished(s, ps)
             audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.unpublished", tenant_id=ps.tenant_id,

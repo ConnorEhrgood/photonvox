@@ -4,6 +4,7 @@ previous version back, hand edits found, and each number's 911 address sent to t
 proven with calls on the staging engine (engine/staging/prove-publish.sh)."""
 from __future__ import annotations
 
+import io
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select, text
 
-from app import crypto, emergency
+from app import crypto, emergency, manage
 from app.config import settings
 from app.db import SystemSession
 from app.engine import fusionpbx, service
@@ -604,6 +605,25 @@ def test_a_put_back_stops_after_a_day_and_gives_way_to_a_newer_version(client, w
     run(connect)
     ps = ps_row(world)
     assert ps.status == "ready" and ps.put_back is None
+
+
+def test_a_phone_system_taken_off_its_engine_is_not_put_back_there(client, world, built, connect, agent, eng):
+    """Reviewed 2026-12-23: the worker's next try wrote the version before back onto the engine, minutes after `manage unpublish` had removed it."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = agent.calls.count("cache") + 1
+    run(connect)
+    ps = ps_row(world)
+    t0 = datetime.fromisoformat(ps.put_back["since"])
+    agent.fail_cache_after = None
+    assert manage.main(["unpublish", world.a, ps.domain_name], out=io.StringIO(), connect=connect) == 0
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(hours=1)) == 0
+    with eng.connect() as c:
+        assert c.execute(text("select count(*) from v_extensions where domain_uuid = :d"), {"d": str(ps.domain_uuid)}).scalar() == 0
+    assert ps_row(world).put_back is None
 
 
 def test_an_organization_without_a_phone_system_is_told_so(client, world):
