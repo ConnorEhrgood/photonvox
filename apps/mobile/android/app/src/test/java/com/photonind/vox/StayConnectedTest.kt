@@ -120,6 +120,25 @@ class StayConnectedTest {
     assertEquals(listOf("PhotonHeadlessService"), names())
   }
 
+  /** JS asks for the service once more when it is up. In the background Android may refuse that, which must not end the one that runs. */
+  @Test
+  fun aRefusedSecondStartLeavesTheRunningServiceAlone() {
+    wasOnThenKilled()
+    receive(Intent.ACTION_MY_PACKAGE_REPLACED)
+    services()
+    var stopped = false
+    val refuses = object : android.content.ContextWrapper(app) {
+      override fun startForegroundService(service: Intent) = throw IllegalStateException("ForegroundServiceStartNotAllowedException")
+      override fun stopService(name: Intent): Boolean { stopped = true; return true }
+    }
+    assertTrue(runCatching { ForegroundController.stayConnected(refuses, "t", "x") }.isFailure)
+    assertTrue(ForegroundController.isStaying())
+    assertFalse(stopped)
+    ForegroundController.resetForTest() // and one that never ran is not said to run
+    assertTrue(runCatching { ForegroundController.stayConnected(refuses, "t", "x") }.isFailure)
+    assertFalse(ForegroundController.isStaying())
+  }
+
   @Test
   fun aServiceNobodyWantsAnyMoreStopsAtOnce() {
     val service = Robolectric.buildService(PhotonForegroundService::class.java).create().get()

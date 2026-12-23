@@ -32,12 +32,14 @@ object ForegroundController {
   }
 
   private fun stay(ctx: Context, bootJs: Boolean) {
+    val already = policy.staying()
     policy.stayConnected(true)
     try {
       start(ctx, bootJs)
     } catch (e: Exception) {
-      // Not started, so not staying: a later call or stop sees the truth.
-      if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) runCatching { stop(ctx) }
+      // Not started, so not staying: a later call or stop sees the truth. A service that already runs is not stopped because it could not be started twice
+      // (JS asks again once it is up, which after an update or a killed process happens in the background).
+      if (!already && policy.stayConnected(false) == ForegroundPolicy.Step.STOP) runCatching { stop(ctx) }
       throw e
     }
   }
