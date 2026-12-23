@@ -53,7 +53,7 @@ Where a step says "run block X", the exact commands are in that block further do
 | 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
 | 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migrations 0018 and 0019: stage 2's command ships with it, inert until an operator runs it), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
-| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over, one at a time, the Elevator last or never | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
+| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over: one phone the first evening, the others a day later, the main office last, the Elevator never ("The Hickory evenings, in order") | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
 
 Steps 31 and 32 are the sections "Hickory fully managed, stage 1" and "stage 2" below (written 2026-12-13; they need step 13 first).
 
@@ -561,6 +561,46 @@ neither machine), or Connor's go for an unsealed one-off moved straight to a scr
 **Not prepared here (proposals):** the nightly engine backup (P9's command from cron on CT 600, or pulled by the Vultr host's nightly
 backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
 "rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
+
+## The engine's database logins, to only what they need (December audit 2026-12-22, VOX-B-16; NOT run). Connor's go per command.
+Three separate changes, each one transaction, no restart, no call touched; any order; staging first where it has the login. `PG()` is
+`ssh py "pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -c $(printf %q "$1")"`.
+
+**1. `photonvox_rw` may not write a command into a dial plan** (`engine/live/gate-rw-commands.sql` lists what is refused, and what is not).
+Since P5 the role writes only its own domains; inside them it could still write any action. FusionPBX switches FreeSWITCH's own `system` off
+(`disable_system_app_commands`, `disable_system_api_commands`: read on staging), but not a Lua script written into a dial plan, which does the
+same. PhotonVox refuses both itself; this is the engine's own refusal, for the day PhotonVox's server is somebody else's.
+```bash
+scp engine/live/gate-rw-commands.sh engine/live/gate-rw-commands.sql py:/tmp/
+ssh py 'for f in gate-rw-commands.sh gate-rw-commands.sql; do pct push 600 /tmp/$f /root/photon-changes/$f --perms 0700; rm /tmp/$f; done'
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-commands.sh check'      # kept: nothing. Every row PhotonVox manages, tried against the rules
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-commands.sh apply'
+```
+Expected: `ok    none of them is refused`; after `apply` eight `ok` lines and `triggers: 9 (9)`. **A row that `check` names was made by hand:
+stop, and look at it**: with the rules on, a publish that has to put that row back would fail. Then a publish on the demo organization, `manage
+drift <Hickory Church>` empty. If a publish ever fails with `photonvox_rw may not write this into …`, nothing of it is on the engine; undo, and
+report it. Undo: `… gate-rw-commands.sh undo` → `triggers left 0`. FusionPBX's own pages write as before.
+
+**2. `photon_ro` (PhotonConsole) reads no SIP password.** It has `select` on the whole of `v_extensions`, and FusionPBX keeps the passwords there in
+plain text. PhotonConsole only counts the rows (`console/api/app/pollers/fusionpbx.py`).
+```bash
+PG '\dp v_extensions'                                                                          # today: photon_ro=r on the table
+PG 'begin; revoke select on v_extensions from photon_ro; grant select (extension_uuid, domain_uuid, extension, enabled) on v_extensions to photon_ro; commit;'
+PG "begin; set local role photon_ro; select count(*) from v_extensions where enabled = 'true'; rollback"      # the number, as before
+PG 'begin; set local role photon_ro; select count(password) from v_extensions; rollback'                      # permission denied
+```
+Then PhotonConsole's phone system page still shows the number of extensions after its next poll. Undo: `PG 'grant select on v_extensions to photon_ro'`.
+Hickory's passwords were readable by that login until this is run; changing them is the stage 2 work below.
+
+**3. `kamailio_ro`, if it is still there, goes.** It was made for a container (601) that is stopped and unused.
+```bash
+PG "select rolname, rolcanlogin from pg_roles where rolname = 'kamailio_ro'"                     # no row: done
+PG "select count(*) from pg_stat_activity where usename = 'kamailio_ro'"                         # 0, or stop and ask
+ssh py 'pct exec 600 -- grep -rn kamailio_ro /etc/postgresql'                                     # its pg_hba line: delete it, then: PG 'select pg_reload_conf()'
+PG 'begin; drop owned by kamailio_ro; drop role kamailio_ro; commit;'                            # its grants, then the login; it owns no table
+```
+`drop owned` also deletes tables the role owns: look first (`PG "select tablename from pg_tables where tableowner = 'kamailio_ro'"` → none).
+Undo: none that is worth having; a new login with a new password if container 601 is ever used.
 
 ## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
 

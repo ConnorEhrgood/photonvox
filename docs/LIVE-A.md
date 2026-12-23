@@ -43,10 +43,11 @@ its domain changes when it is started over).
 8443/tcp, 3478 tcp and udp, 5349/tcp to 10.10.0.21; SIP and audio only from HTC, voip.ms and Telnyx.
 
 **Built since, and not installed:** vox-agent 0.7.0, a gateway with the December audit's fixes, coturn's `no-dtls` and memory limit, the probe
-beside `htc`, the refusal of fax servers (`no-fax.sh`), the engine's own nightly backup, FreeSWITCH 1.11.5. Hickory's phones have not been converted (DEPLOY.md, "Converting one Hickory phone").
+beside `htc`, the refusal of fax servers (`no-fax.sh`) and of commands from the write login (`gate-rw-commands.sh`), the engine's own nightly backup, FreeSWITCH 1.11.5. Hickory's phones have not been converted (DEPLOY.md, "Converting one Hickory phone").
 
 **Not known, and worth reading at the next visit:** whether the stock `default` user without a password is in `/etc/freeswitch/directory` (if it is, take
-it out: it opens the text-message flaw without an account), what `photon_ro` may read of `v_extensions`, whether `kamailio_ro` still exists, whether
+it out: it opens the text-message flaw without an account), what `photon_ro` may read of `v_extensions` and whether `kamailio_ro` still exists (DEPLOY.md, "The
+engine's database logins"), whether
 `gate-ext-password.sh` was applied, and which steps' relay-only calls were made. The script below answers all but the last.
 
 ## If it has to be rebuilt
