@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
+from app import ways911
 from app.document.model import PhoneSystem as Document, ToGroup, ToMenu, ToUser, ToVoicemail
 
 log = logging.getLogger("photonvox.dashboard")
@@ -45,13 +46,14 @@ class Raw:
     problems: List[str] = field(default_factory=list)
 
 
-def gather(eng: Any, agent: Any, domain_name: str, domain_uuid: str, now: datetime) -> Raw:
+def gather(eng: Any, agent: Any, domain_name: str, domain_uuid: str, now: datetime, ways: bool = False) -> Raw:
+    """`ways`: some of its phones have a second way out for 911, so each call record's last bridge is read too (which way a 911 call went)."""
     raw = Raw()
     since = int((now - timedelta(days=HISTORY_DAYS)).timestamp())
     try:
         with eng.connect() as c:
             raw.calls = [dict(r) for r in c.execute(text(
-                f"select {CDR_COLUMNS} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a' "
+                f"select {CDR_COLUMNS}{', last_app, last_arg' if ways else ''} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a' "
                 "order by start_epoch desc limit :n"), {"d": domain_uuid, "s": since, "n": HISTORY_ROWS_MAX}).mappings()]
             if len(raw.calls) == HISTORY_ROWS_MAX:
                 log.warning("dashboard: %s has more than %d call records in %d days: the oldest are left out", domain_name, HISTORY_ROWS_MAX, HISTORY_DAYS)
@@ -205,8 +207,10 @@ def records(doc: Document, rows: Iterable[Mapping[str, Any]]) -> List[Mapping[st
 # ---- the page ----
 
 def compute(doc: Document, sites: Sequence[Mapping[str, Any]], site: Optional[str], raw: Raw, now: datetime,
-            emergency_address: Mapping[str, str], carrier_gateways: Set[str], told: Optional[datetime] = None) -> Dict[str, Any]:
+            emergency_address: Mapping[str, str], carrier_gateways: Set[str], told: Optional[datetime] = None,
+            ways: Optional[Mapping[str, ways911.Ways]] = None) -> Dict[str, Any]:
     """`sites`: the organization's sites the person may see ({id, slug, name, timezone}); `site`: one of their ids, or None for all of them.
+    `ways`: the phones with a second way out for 911 (ways911.by_extension).
     `told`: when Photon staff's email about the organization's outside calls went out (its open trunk_trouble problem's, WP7), if one did."""
     sh = shape(doc)
     visible = {str(s["id"]) for s in sites}
@@ -240,7 +244,7 @@ def compute(doc: Document, sites: Sequence[Mapping[str, Any]], site: Optional[st
         out["busiest"] = _busiest(calls, day0, tz)
         week0 = int((day0 - timedelta(days=6)).timestamp())
         out["week"] = _mix([r for r in calls if _int(r.get("start_epoch")) >= week0])
-        out["emergency"] = [_emergency(r, sh, raw.extensions, by_id, doc, emergency_address, tz) for r in today if is_emergency(r)]
+        out["emergency"] = [_emergency(r, sh, raw.extensions, by_id, doc, emergency_address, tz, ways or {}) for r in today if is_emergency(r)]
 
     # now
     out["now"] = _now(raw.live, sh, mine, carrier_gateways, now) if raw.live is not None else None
@@ -333,13 +337,15 @@ def _busiest(rows: List[Dict[str, Any]], day0: datetime, tz: ZoneInfo) -> Dict[s
 
 
 def _emergency(r: Mapping[str, Any], sh: Shape, extensions: Mapping[str, str], by_id: Mapping[str, Mapping[str, Any]], doc: Document,
-               address: Mapping[str, str], tz: ZoneInfo) -> Dict[str, Any]:
+               address: Mapping[str, str], tz: ZoneInfo, ways: Mapping[str, ways911.Ways]) -> Dict[str, Any]:
     ext = extensions.get(r.get("extension_uuid") or "") or (r.get("caller_id_number") or "")
     site_id = r.get("_site")
     return {"at": datetime.fromtimestamp(_int(r.get("start_epoch")), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "dialed": re.sub(r"[^0-9]", "", r.get("destination_number") or ""), "extension": ext if ext in sh.ext_name else None,
             "who": sh.ext_name.get(ext), "site": (by_id.get(site_id or "") or {}).get("name"), "address": address.get(site_id or ""),
-            "answered": _int(r.get("billsec")) > 0, "seconds": _int(r.get("billsec"))}
+            "answered": _int(r.get("billsec")) > 0, "seconds": _int(r.get("billsec")),
+            # For a phone with a second way out: "second" when the first carrier did not take this call.
+            **({"way": ways911.went(ways[ext], r), "hung_up": r.get("hangup_cause") == "ORIGINATOR_CANCEL"} if ext in ways else {})}
 
 
 def _now(live: Mapping[str, Any], sh: Shape, mine: Any, carrier: Set[str], now: datetime) -> Dict[str, Any]:

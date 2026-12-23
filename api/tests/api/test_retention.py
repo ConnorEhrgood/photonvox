@@ -73,28 +73,28 @@ def test_months_before_keeps_the_day_and_never_runs_into_the_next_month():
 
 
 def test_nothing_is_deleted_by_default_and_staff_see_what_would_be(client, world):
-    add(problem(world), problem(world, "app_dialer_failed"), told(world, "emergency_dial"), mail(world, subject="911 was called", exempt=True), mail(world, subject="A phone is offline"))
+    add(problem(world), problem(world, "app_dialer_failed"), problem(world, "emergency_second_way"), told(world, "emergency_dial"), mail(world, subject="911 was called", exempt=True), mail(world, subject="A phone is offline"))
     assert settings.retention_delete == "" and run(datetime.now(timezone.utc)) == {} and run() == {}
-    assert len(left(MonitorProblem)) == 2 and len(left(AlertMail)) == 2 and len(left(AppDeviceEvent)) == 1
+    assert len(left(MonitorProblem)) == 3 and len(left(AlertMail)) == 2 and len(left(AppDeviceEvent)) == 1
     with SystemSession() as s:
         kinds = {k["key"]: k for k in retention.overview(s, NOW)}
         assert not s.execute(select(AuditLog).where(AuditLog.action == "retention.deleted")).all()
     assert {k: (v["stored"], v["due"], v["period"], v["deletes"]) for k, v in kinds.items()} == {
-        "911-calls": (3, 3, "5 years", False), "911-confirmations": (0, 0, "5 years", False), "911-mail": (1, 1, "5 years", False), "alert-mail": (1, 1, "90 days", False)}
-    assert sorted(x["what"] for x in kinds["911-calls"]["oldest"]) == ["911 was dialed", "911 was dialed in the app", "The app could not open the phone's dialer for 911"]
+        "911-calls": (4, 4, "5 years", False), "911-confirmations": (0, 0, "5 years", False), "911-mail": (1, 1, "5 years", False), "alert-mail": (1, 1, "90 days", False)}
+    assert sorted(x["what"] for x in kinds["911-calls"]["oldest"]) == ["911 was dialed", "911 was dialed in the app", "A carrier did not take a 911 call", "The app could not open the phone's dialer for 911"]
     assert kinds["911-mail"]["oldest"] == [{"since": OLD.isoformat(), "organization": "Cedar Works", "what": "911 was called"}]
     # Platform's page: the same, now; staff's alone
-    assert seen(client, "911-calls")["stored"] == 3 and seen(client, "alert-mail")["period"] == "90 days"
+    assert seen(client, "911-calls")["stored"] == 4 and seen(client, "alert-mail")["period"] == "90 days"
     for who in ("a-owner", "tech", "stranger"):
         assert client.get("/platform/retention", headers=auth(who)).status_code == 403
     out = io.StringIO()
     assert manage.main(["retention"], io.StringIO(), out) == 0 and [k["key"] for k in json.loads(out.getvalue())] == [*kinds]
 
 
-@pytest.mark.parametrize("kind,gone", [("911-calls", {"call", "dialer", "dial"}), ("911-confirmations", {"notice"}), ("911-mail", {"mail911", "about911"}), ("alert-mail", {"mail"})])
+@pytest.mark.parametrize("kind,gone", [("911-calls", {"call", "dialer", "dial", "second"}), ("911-confirmations", {"notice"}), ("911-mail", {"mail911", "about911"}), ("alert-mail", {"mail"})])
 def test_each_kind_goes_only_when_it_is_named_and_only_what_is_past_its_period(world, deletes, kind, gone):
     p911 = problem(world, closed=RECENT)
-    old = {"call": problem(world), "dialer": problem(world, "app_dialer_failed"), "dial": told(world, "emergency_dial"),
+    old = {"call": problem(world), "dialer": problem(world, "app_dialer_failed"), "second": problem(world, "emergency_second_way"), "dial": told(world, "emergency_dial"),
            "notice": told(world, "emergency_notice", person=uuid.uuid4(), line_ended_at=OLD), "mail911": mail(world, exempt=True), "mail": mail(world),
            "about911": mail(world, problem_ids=[p911.id])}       # not marked `exempt`, but about a 911 call
     stays = [p911, problem(world, closed=None), problem(world, "site_offline", data={}),       # recent; still open; not of 911 (no period is set for it)

@@ -89,6 +89,10 @@ TIED_WORDS = "Phones that went offline with the engine's trouble have not reconn
 HELD_WORDS = "Checking whether the site or the phone system is the cause."
 EMERGENCY_WORDS = ("911 calls will not go through right now: Photon's emergency carrier line is down. Photon is on it. Use a mobile phone "
                    "for 911 until this clears.")
+# The same where some phones have a second way out for 911 that works now (docs/911-SECOND-WAY-OUT.md): the others are named.
+EMERGENCY_SOME_WORDS = ("911 calls from {where} will not go through right now: Photon's emergency carrier line is down. Photon is on it. Use a mobile "
+                        "phone for 911 there until this clears.")
+SECOND_WAY_WORDS = " 911's second way out goes through it at {n} organization{s}."
 FOLDED_SITE = "folded into the site's problem"
 FOLDED_ENGINE = "folded into the engine's problem"
 
@@ -123,6 +127,9 @@ KINDS: Dict[str, Kind] = {
     "change_stuck": Kind("staff", "photon", "error"),
     # 911 dialed in the app on a phone whose own dialer could not be opened (the phone's report): Outbox._dials, staff's own.
     "app_dialer_failed": Kind("staff", "phone", "error"),
+    # A 911 or 933 call the first carrier did not take, so that it went out the second way, or that neither took: opened by the collector with the call
+    # (app/monitor/collector.py), staff's own.
+    "emergency_second_way": Kind("staff", "carrier", "error"),
     # 911 as the engine's own dial plans take it, read around a publish where the read only reports (LIVE_911_CHECK): Outbox._changes, staff's own.
     "emergency_read_differs": Kind("staff", "photon", "error"),
     # Telnyx's prepaid balance is under CARRIER_LOW_BALANCE: Outbox._carrier, staff's own.
@@ -135,6 +142,11 @@ SEVERITIES = ("error", "warning")
 # carries it through untouched and never puts it in `tracked`.
 CYCLE_KINDS = frozenset({"site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_route_down", "upstream_down",
                          "engine_restarted", "monitoring_blind", "registrations_drop"})
+
+
+def _listed(names: Sequence[str], most: int = 5) -> str:
+    shown = list(names[:most]) + ([f"{len(names) - most} more"] if len(names) > most else [])
+    return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
 def _iso(t: Optional[datetime]) -> Optional[str]:
@@ -840,6 +852,13 @@ def actions_for(ep: Endpoint, capabilities: Collection[str], open_problem: bool 
 # ---- one instance, one round of reads ----
 
 @dataclass(frozen=True)
+class EmergencyLine:
+    """The phones whose 911 calls show one number: what they are called, and the engine's gateways their 911 tries, in order."""
+    name: str
+    gateways: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class System:
     """A published phone system on the instance, as the collector knows it this cycle."""
     id: str
@@ -849,6 +868,8 @@ class System:
     site_names: Mapping[str, str] = field(default_factory=dict)
     carrier_gateways: FrozenSet[str] = frozenset()                  # the gateways its outside calls use (FusionPBX gateway ids)
     outbound_failing: Optional[bool] = None                         # its last 3 outbound calls failed with carrier causes
+    emergency_gateway: Optional[str] = None                         # its 911's first gateway, when that is not the instance's
+    emergency_lines: Tuple[EmergencyLine, ...] = ()                 # its 911 lines, when at least one has a second way out
 
 
 @dataclass(frozen=True)
@@ -993,7 +1014,7 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
           emergency: Optional[str] = None) -> Cycle:
     """One instance, one cycle: this round's `status` read (None when not due) and `live` reads (by phone system; missing when not due), over
     the previous snapshot. Every read of the cycle is stamped with `now`. `upstreams`: Photon's carrier gateways on the instance, gateway
-    id -> upstream key. `emergency`: the gateway its 911 calls use (`pbx_instance.emergency_upstream`). Returns the next snapshot, the state
+    id -> upstream key. `emergency`: the gateway its 911 calls use first (`pbx_instance.emergency_upstream`; a system may say otherwise). Returns the next snapshot, the state
     changes, and what `track` decided about the kinds `cycle` owns (CYCLE_KINDS)."""
     lives = lives or {}
     upstreams = upstreams or {}
@@ -1017,6 +1038,7 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
     if listing is not None:
         listed = {str(g["gateway"]): g for g in listing if g.get("gateway")}
         expected = set(upstreams) | {g for s in systems for g in s.carrier_gateways} | ({emergency} if emergency else set())
+        expected |= {g for s in systems for ln in s.emergency_lines for g in ln.gateways} | {s.emergency_gateway for s in systems if s.emergency_gateway}
         listed.update({name: {"gateway": name, "state": GATEWAY_MISSING} for name in expected - set(listed)})
         gateways = {}
         for name in sorted(listed):
@@ -1101,6 +1123,8 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
         elif g.down:
             words = (f"The carrier gateway {key} is missing from the engine (its profile may be stopped)." if g.state == GATEWAY_MISSING
                      else f"The carrier gateway {key} is down ({g.state or g.status}).")
+            behind = len({s.tenant_id for s in systems for ln in s.emergency_lines if name in ln.gateways[1:]})
+            words += SECOND_WAY_WORDS.format(n=behind, s="" if behind == 1 else "s") if behind else ""
             wants.append(Want("upstream_down", subject, words, g.since, instance_id=iid,
                               data={"gateway": name, "state": g.state, "status": g.status}))
     # One phone system the agent will not read (VOX_AGENT_DOMAINS, say) while the engine itself answers: staff are told
@@ -1131,17 +1155,24 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
         elif unseen:
             frozen.add(("engine_down", subject))
 
-    # 911 goes through the instance's emergency gateway alone (no failover): every organization on it is told at once when it is down,
-    # whatever the engine is doing
-    if emergency:
-        for t in tenants:
-            subject = f"emergency:{iid}:{t}"
-            if listing is None:
-                frozen.add(subject)
-            elif gateways[emergency].down:
-                g = gateways[emergency]
-                wants.append(Want("emergency_route_down", subject, EMERGENCY_WORDS, g.since, tenant_id=t, instance_id=iid,
-                                  data={"gateway": emergency, "state": g.state, "status": g.status}))
+    # 911 goes through the emergency gateway alone, but for the phones that have a second way out: every organization with a phone whose 911 has no way
+    # left is told at once, whatever the engine is doing
+    for t in tenants:
+        mine_systems = [s for s in systems if s.tenant_id == t]
+        first = next((s.emergency_gateway for s in mine_systems if s.emergency_gateway), emergency)
+        subject = f"emergency:{iid}:{t}"
+        if not first:
+            continue
+        if listing is None:
+            frozen.add(subject)
+        elif gateways[first].down:
+            g = gateways[first]
+            lines = [ln for s in mine_systems for ln in s.emergency_lines]
+            left = [ln.name for ln in lines if all(gateways[x].down for x in ln.gateways)]
+            if left or not lines:
+                words = EMERGENCY_WORDS if len(left) == len(lines) else EMERGENCY_SOME_WORDS.format(where=_listed(left))
+                wants.append(Want("emergency_route_down", subject, words, g.since, tenant_id=t, instance_id=iid,
+                                  data={"gateway": first, "state": g.state, "status": g.status}))
 
     # A site or phone problem that began just before the engine reported itself broken is the engine's (its phones dropped first)
     if own is not None and own.reported:

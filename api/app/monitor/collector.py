@@ -46,6 +46,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, ContextManager, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -57,10 +58,12 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app import dashboard, retention
+from app import dashboard, retention, ways911
+from app.carrier import carrier as carrier_of
 from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
+from app.document.validate import emergency_lines
 from app.engine import service, upstreams
 from app.engine.agent import AgentError, NoAgentError, ReadAgent, engine_failure
 from app.models import (EndpointSetting, EndpointStatus, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance, PhoneSystem,
@@ -89,6 +92,7 @@ CDR_ROWS_MAX = 200
 # What dashboard.is_emergency reads of a record, as SQL: the number dialed, its digits and stars
 DIALED_SQL = "regexp_replace(coalesce(nullif(destination_number, ''), caller_destination, ''), '[^0-9*]', '', 'g')"
 CALL_ENDED = "call ended"
+SECOND_WAY_FOR = timedelta(hours=1)           # staff's problem of a 911 call that went the second way stays open this long: told, and nothing puts it right
 HEARTBEAT_FILE = os.environ.get("MONITOR_HEARTBEAT_FILE", "/tmp/monitor.ok")   # the container healthcheck reads its age
 AGENT_SLOW_S = 5.0             # an agent read that failed after this long failed slowly (no answer; its 500 after a hung engine's wait)
 AGENT_SLOW_MAX = 2             # this many slow failures in a row end the round's reads of the agent
@@ -281,13 +285,27 @@ class EmergencyCall:
     started: Optional[datetime]
     source: str                        # live | record
     result: Optional[str] = None       # answered | not_connected, from the call's record only; None: not known
+    second: Optional[ways911.Ways] = None    # the first carrier did not take it, so it went out the second way (docs/911-SECOND-WAY-OUT.md)
+    hung_up: bool = False              # the caller hung up before anybody answered (the record's cause)
 
 
 RESULT_WORDS = {"answered": " The call was answered.", "not_connected": " The call did not connect."}
+SECOND_WORDS = {None: " The first carrier did not take the call, so it went out the second way.",
+                "answered": " The first carrier did not take the call; it went out the second way and was answered.",
+                "not_connected": " Neither the first carrier nor the second took the call: nobody answered it."}
+HUNG_UP_WORDS = " The first carrier did not take the call. The caller hung up before anybody answered the second way."
 
 
-def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape) -> List[EmergencyCall]:
+def _on_second(legs: Sequence[Mapping[str, Any]], ways: Optional[ways911.Ways], profiles: Mapping[str, str]) -> bool:
+    """Whether a call in progress is on its second way: one of its legs goes out on that gateway's SIP profile. Where both gateways share a profile the
+    legs do not tell, and the call's record does, once it ended."""
+    first, second = [profiles.get(g) for g in ways.gateways] if ways else (None, None)
+    return bool(second and first != second and any(c.get("direction") == "outbound" and c.get("profile") == second for c in legs))
+
+
+def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape, ways: Mapping[str, ways911.Ways] = MappingProxyType({})) -> List[EmergencyCall]:
     """Calls in progress in which a leg dialed 911 or 933 (with an outside line's 8 or 9 too): one per call."""
+    profiles = {str(g.get("gateway")): str(g.get("profile") or "") for g in answer.get("gateways") or []}
     calls: Dict[str, List[Mapping[str, Any]]] = {}
     for c in answer.get("channels") or []:
         calls.setdefault(str(c.get("call") or c.get("uuid") or ""), []).append(c)
@@ -299,11 +317,11 @@ def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape) -> List
         ext = next((x for c in legs for x in (c.get("presence"), c.get("cid_num")) if x in sh.ext_name), None)
         created = [dashboard._int(c.get("created")) for c in legs if dashboard._int(c.get("created"))]
         out.append(EmergencyCall(f"call:{call}", dialed, ext, datetime.fromtimestamp(min(created), timezone.utc) if created else None,
-                                 "live"))
+                                 "live", second=ways[ext] if _on_second(legs, ways.get(ext or ""), profiles) else None))
     return out
 
 
-def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime) -> List[EmergencyCall]:
+def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime, ways: Mapping[str, ways911.Ways] = MappingProxyType({})) -> List[EmergencyCall]:
     """Call records of 911 and 933 calls (dashboard.is_emergency) whose record arrived (the call ended) within EMERGENCY_LOOKBACK."""
     since = int((now - EMERGENCY_LOOKBACK).timestamp())
     out = []
@@ -318,21 +336,51 @@ def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime) -
         result = ("answered" if dashboard._int(r.get("billsec")) > 0 or dashboard._int(r.get("answer_epoch")) > 0
                   else "not_connected" if r.get("hangup_cause") else None)
         out.append(EmergencyCall(f"call:{r['id']}", dashboard.emergency_code(r.get("destination_number") or r.get("caller_destination")) or "911",
-                                 r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record", result))
+                                 r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record", result,
+                                 ways.get(r.get("extension") or "") if ways911.went(ways.get(r.get("extension") or ""), r) == ways911.SECOND else None,
+                                 result == "not_connected" and r.get("hangup_cause") == "ORIGINATOR_CANCEL"))
     return out
+
+
+def _caller(call: EmergencyCall, system: rules.System, sh: dashboard.Shape) -> Tuple[str, Optional[str]]:
+    """Who called, in words ("Ada Front (100) at Main office"), and their site's id when known."""
+    ext = call.extension
+    who = f"{sh.ext_name[ext]} ({ext})" if ext in sh.ext_name else f"extension {ext}" if ext else "a phone"
+    site = sh.ext_site.get(ext or "")
+    return who + (f" at {system.site_names[site]}" if site in system.site_names else ""), site
+
+
+CHECK_WORDS = " (933 is the 911 address check.)"
 
 
 def emergency_want(call: EmergencyCall, system: rules.System, sh: dashboard.Shape, iid: str) -> rules.Want:
     """The problem a 911 or 933 call opens: the organization's, at the caller's site when the extension is known. Plain words; never
     described as a Kari's Law notification; never a caller's number; and whether it was answered only when the call's record says."""
-    ext = call.extension
-    who = f"{sh.ext_name[ext]} ({ext})" if ext in sh.ext_name else f"extension {ext}" if ext else "a phone"
-    site = sh.ext_site.get(ext or "")
-    where = f" at {system.site_names[site]}" if site in system.site_names else ""
-    words = (f"{call.dialed} was called from {who}{where}." + RESULT_WORDS.get(call.result or "", "")
-             + (" (933 is the 911 address check.)" if call.dialed == "933" else ""))
+    who, site = _caller(call, system, sh)
+    result = RESULT_WORDS.get(call.result or "", "") if call.second is None else HUNG_UP_WORDS if call.hung_up else SECOND_WORDS[call.result]
+    words = f"{call.dialed} was called from {who}.{result}" + (CHECK_WORDS if call.dialed == "933" else "")
     return rules.Want("emergency_call", call.subject, words, call.started, tenant_id=system.tenant_id, site_id=site, instance_id=iid,
-                      data={"dialed": call.dialed, "extension": ext, "phone_system": system.id, "source": call.source,
+                      data={"dialed": call.dialed, "extension": call.extension, "phone_system": system.id, "source": call.source,
+                            **({"result": call.result} if call.result else {}), **({"way": ways911.SECOND} if call.second else {})})
+
+
+def second_way_want(call: EmergencyCall, system: rules.System, sh: dashboard.Shape, iid: str) -> rules.Want:
+    """Staff's own problem for a 911 or 933 call the first carrier did not take: told at once, with the carriers' names, and once more should the
+    second not take it either (a subject of its own). What is said is only what the engine saw."""
+    assert call.second is not None
+    a, b = call.second.carriers
+    who, site = _caller(call, system, sh)
+    neither = call.result == "not_connected" and not call.hung_up
+    if neither:
+        words = (f"{call.dialed} was called from {who}, and neither {a} nor {b} took the call: nobody answered it. Call there now. Until this is put right, 911 from "
+                 "there may not go through: tell them to use a cell phone.")
+    else:
+        then = (f"The caller hung up before {b} answered: check on them." if call.hung_up else f"It went out the second way, through {b}"
+                + (", and was answered." if call.result else "; whether it is answered shows when it ends."))
+        words = f"{call.dialed} was called from {who}, and {a} did not take the call. {then} Find out what is wrong with {a} now: until then 911 there depends on {b} alone."
+    return rules.Want("emergency_second_way", f"{'neither' if neither else 'second'}:{call.subject.partition(':')[2]}", words + (CHECK_WORDS if call.dialed == "933" else ""),
+                      call.started, tenant_id=system.tenant_id, site_id=site, instance_id=iid,
+                      data={"dialed": call.dialed, "extension": call.extension, "phone_system": system.id, "carriers": [a, b],
                             **({"result": call.result} if call.result else {})})
 
 
@@ -358,6 +406,7 @@ class Placed:
     doc: Document
     timezones: Tuple[str, ...]
     held: Mapping[str, str]                   # the organization's numbers: ten digits -> carrier
+    ways: Mapping[str, ways911.Ways] = field(default_factory=dict)    # extension -> its two ways, where 911 has a second one
 
 
 @dataclass
@@ -368,6 +417,7 @@ class Round:
     snapshot: rules.Snapshot
     gateways: Dict[str, str]                  # key -> gateway id
     recent_emergency: List[MonitorProblem]    # emergency_call problems open, or closed within EMERGENCY_REMEMBER
+    recent_second: List[MonitorProblem]       # and emergency_second_way ones
     agent_sends_profiles: bool
 
 
@@ -406,6 +456,15 @@ def site_timezones(doc: Document, sites: Mapping[str, Site]) -> Tuple[str, ...]:
             continue
         out.append(tz)
     return tuple(out[:TIMEZONES_MAX])
+
+
+def second_ways(doc: Document, first: str, gateways: Mapping[str, str], site_names: Mapping[str, str]) -> Tuple[rules.EmergencyLine, ...]:
+    """Every 911 line of a phone system in which some have a second way out, as the rules read them: its name, and the gateways it can go through."""
+    out, seconds = [], ways911.seconds(doc)
+    for ln in emergency_lines(doc):
+        keys = (first, *((carrier_of(seconds[ln.number].carrier).gateway,) if ln.number in seconds else ()))
+        out.append(rules.EmergencyLine(ln.name or site_names.get(ln.site, "a site"), tuple(gateways[k] for k in keys if gateways.get(k))))
+    return tuple(out)
 
 
 class Collector:
@@ -537,9 +596,15 @@ class Collector:
             sites = {str(s.id): s for s in db.execute(select(Site).where(Site.tenant_id == ps.tenant_id)).scalars()}
             held = {usage.digits10(n): c for n, c in db.execute(select(HeldNumber.number, HeldNumber.carrier)
                                                                   .where(HeldNumber.tenant_id == ps.tenant_id))}
+            names = {k: sites[k].name for k in doc.sites if k in sites}
+            # 911's first gateway is the version's own where it was published on a carrier's routes; the two ways only where some line has a second one.
+            own = (db.execute(select(PhoneSystemVersion.carrier).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                                       PhoneSystemVersion.number == ps.published_version)).scalar() or {}).get("emergency_gateway")
+            ways = ways911.by_extension(doc, own or inst.emergency_upstream or "", g)
             system = rules.System(str(ps.id), str(ps.tenant_id), rules.expected_endpoints(str(ps.id), str(ps.tenant_id), doc),
-                                  store.expects_of(str(ps.id), expects), {k: sites[k].name for k in doc.sites if k in sites}, carrier)
-            placed.append(Placed(system, ps.domain_name, str(ps.domain_uuid), dashboard.shape(doc), doc, site_timezones(doc, sites), held))
+                                  store.expects_of(str(ps.id), expects), names, carrier, emergency_gateway=g.get(own or ""),
+                                  emergency_lines=second_ways(doc, own or inst.emergency_upstream or "", g, names) if ways else ())
+            placed.append(Placed(system, ps.domain_name, str(ps.domain_uuid), dashboard.shape(doc), doc, site_timezones(doc, sites), held, ways))
         health = db.get(InstanceHealth, inst.id)
         systems = db.execute(select(SystemStatus).where(SystemStatus.phone_system_id.in_(ids))).scalars().all() if ids else []
         endpoints = db.execute(select(EndpointStatus).where(EndpointStatus.phone_system_id.in_(ids),
@@ -549,10 +614,11 @@ class Collector:
         # Open, or closed recently: a call's record is read until a day after the call ended, and a call seen in `live` closes its
         # problem when it ends, however long ago that problem opened (a 40-minute call to 911 is told once).
         recent = db.execute(select(MonitorProblem).where(
-            MonitorProblem.instance_id == inst.id, MonitorProblem.kind == "emergency_call",
+            MonitorProblem.instance_id == inst.id, MonitorProblem.kind.in_(("emergency_call", "emergency_second_way")),
             or_(MonitorProblem.closed_at.is_(None), MonitorProblem.closed_at >= now - EMERGENCY_REMEMBER))).scalars().all()
         snap = store.load(iid, health.rules_state if health is not None else None, systems, endpoints, problems)
-        return Round(inst, settings_, placed, snap, g, list(recent), health is not None and health.operations is not None)
+        return Round(inst, settings_, placed, snap, g, [p for p in recent if p.kind == "emergency_call"], [p for p in recent if p.kind != "emergency_call"],
+                     health is not None and health.operations is not None)
 
     # ---- reading the engine's database (a few short reads per connection, never the agent inside one) ----
 
@@ -570,7 +636,7 @@ class Collector:
                     rows = c.execute(text(
                         "select xml_cdr_uuid::text as id, direction, caller_id_number, caller_destination, destination_number, start_epoch, "
                         "answer_epoch, end_epoch, billsec, hangup_cause, (select e.extension from v_extensions e where e.extension_uuid = x.extension_uuid "
-                        "limit 1) as extension from v_xml_cdr x where domain_uuid = :d and coalesce(leg, 'a') = 'a' and direction = 'outbound' "
+                        f"limit 1) as extension{', last_app, last_arg' if p.ways else ''} from v_xml_cdr x where domain_uuid = :d and coalesce(leg, 'a') = 'a' and direction = 'outbound' "
                         f"and (start_epoch >= :hour or (end_epoch >= :recent and {DIALED_SQL} ~ :emergency)) "
                         f"order by {DIALED_SQL} ~ :emergency desc, start_epoch desc limit :n"),
                         {"d": p.domain_uuid, "hour": hour, "recent": recent, "n": CDR_ROWS_MAX, "emergency": dashboard.EMERGENCY.pattern}).mappings()
@@ -665,9 +731,12 @@ class Collector:
         by_id = {p.system.id: p for p in r.placed}
         read = {k for k, lr in lives.items() if lr.answer is not None}
         wants: List[rules.Want] = []
+        second: List[rules.Want] = []
         for k in sorted(read):
             p = by_id[k]
-            wants += [emergency_want(call, p.system, p.shape, iid) for call in live_emergency_calls(lives[k].answer or {}, p.shape)]
+            for call in live_emergency_calls(lives[k].answer or {}, p.shape, p.ways):
+                wants.append(emergency_want(call, p.system, p.shape, iid))
+                second += [second_way_want(call, p.system, p.shape, iid)] if call.second else []
         open_now = [p for p in r.snapshot.problems if p.kind == "emergency_call"]
         frozen = {p.subject for p in open_now if (p.data or {}).get("phone_system") not in read}
         forced = {("emergency_call", p.subject): CALL_ENDED for p in open_now if p.subject not in frozen}
@@ -682,13 +751,15 @@ class Collector:
             p = by_id.get(k)
             if p is None:
                 continue
-            for call in recorded_emergency_calls(rows, now):
+            for call in recorded_emergency_calls(rows, now, p.ways):
                 w = emergency_want(call, p.system, p.shape, iid)
+                second += [second_way_want(call, p.system, p.shape, iid)] if call.second else []
                 told = next((x for x in known if same_call(x, call, k)), None)
                 if told is not None:
                     # by its own id only: a second try within the minute is the same problem, and its record is not this call's
                     if call.result and told.subject == call.subject and not (told.data or {}).get("result"):
-                        learned[told.id] = {"id": uuid.UUID(str(told.id)), "words": w.words, "data": {**told.data, "result": call.result}}
+                        learned[told.id] = {"id": uuid.UUID(str(told.id)), "words": w.words,
+                                            "data": {**told.data, "result": call.result, **({"way": ways911.SECOND} if call.second else {})}}
                     continue
                 first = rules.track([], [w], now)
                 [ended] = rules.track(first.opened, [], now, forced={("emergency_call", w.subject): CALL_ENDED}).closed
@@ -699,6 +770,24 @@ class Collector:
             db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in opened]))
         if learned:
             db.execute(update(MonitorProblem), list(learned.values()))
+        self._store_second(db, r, second, now)
+
+    @staticmethod
+    def _store_second(db: Session, r: Round, wants: Sequence[rules.Want], now: datetime) -> None:
+        """Staff's problems of 911 calls that went the second way: one per call when it is seen there, live or in its record (which then says how it ended),
+        and one more for a call neither carrier took. Put away SECOND_WAY_FOR later: a call can't be put right, and staff have been told."""
+        known = {p.subject: p for p in r.recent_second}
+        new: Dict[str, rules.Want] = {w.subject: w for w in wants if w.subject not in known}
+        opened = [replace(p, id=str(uuid.uuid4())) for p in rules.track([], new.values(), now).opened]
+        if opened:
+            db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in opened]))
+        for w in wants:
+            p = known.get(w.subject)
+            if p is not None and w.data.get("result") and not (p.data or {}).get("result"):
+                db.execute(update(MonitorProblem).where(MonitorProblem.id == p.id).values(words=w.words, data=dict(w.data)))
+        over = [p.id for p in r.recent_second if p.closed_at is None and now - p.opened_at >= SECOND_WAY_FOR]
+        if over:
+            db.execute(update(MonitorProblem).where(MonitorProblem.id.in_(over)).values(cleared_at=now, closed_at=now, close_reason=CALL_ENDED))
 
     # ---- the heartbeat and the clean-up ----
 
