@@ -884,6 +884,36 @@ def test_a_phone_in_gdms_is_not_claimed_by_its_mac_address_alone_nor_out_of_anot
     assert card(client, base, r.json()["id"])["error_code"] == "in_gdms"
 
 
+def test_a_phone_that_was_refused_stays_in_gdms_when_its_card_is_removed(client, world, ada, gdms):
+    """Reviewed 2026-12-23: the claim was refused, and Remove on that card then deleted the other customer's phone from Photon's GDMS account."""
+    base = f"/tenants/{world.a}"
+    forget(ada)
+    before = json.dumps(gdms.devices[BARE], default=str)
+    pid = add(client, base, site=world.a1, sn="20EYZK0J00000000", kind="user", user="u-ada-front").json()["id"]
+    assert card(client, base, pid)["error_code"] == "in_gdms"
+    asked = len(ops(gdms))
+    assert remove(client, base, pid).status_code == 202 and phone_row(pid).state == "removed"
+    assert json.dumps(gdms.devices[BARE], default=str) == before and not {"device/delete", "task/add", "device/account/configuration"} & set(ops(gdms)[asked:])
+
+
+def test_a_stop_before_the_claim_was_judged_does_not_let_it_through(client, world, ada, gdms, factory, connect, monkeypatch):
+    base = f"/tenants/{world.a}"
+    forget(ada)
+    real = enroll._claimable
+
+    def stopped(*_a):
+        raise RuntimeError("the worker was stopped here")
+    monkeypatch.setattr(enroll, "_claimable", stopped)
+    pid = add(client, base, site=world.a1, sn="20EYZK0J00000000", kind="user", user="u-ada-front").json()["id"]
+    monkeypatch.setattr(enroll, "_claimable", real)
+    with SystemSession() as s:
+        e = s.execute(select(Enrollment).where(Enrollment.phone_id == uuid.UUID(pid))).scalar_one()
+        e.state, e.next_try_at = "queued", e.created_at
+        s.commit()
+        assert enroll.run_one(s, e.id, factory, connect) == "failed"
+    assert card(client, base, pid)["error_code"] == "in_gdms"
+
+
 def test_a_later_try_for_a_phone_that_was_already_in_gdms_is_still_not_ours(client, world, ada, gdms):
     base = f"/tenants/{world.a}"
     forget(ada)

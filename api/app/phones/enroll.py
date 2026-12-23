@@ -329,6 +329,12 @@ def _claimable(db: Session, phone: Phone, device: Dict[str, Any]) -> None:
                          "serial number against the label. If it is right, contact Photon.", retry=False)
 
 
+def refused(db: Session, phone: Phone) -> bool:
+    """Whether GDMS had this phone before PhotonVox and no add ever got to take it: it is somebody else's, and removing the card here leaves it alone."""
+    adds = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add")).scalars().all()
+    return any((x.result or {}).get("preexisting") for x in adds) and not any("device" in (x.steps or []) for x in adds)
+
+
 def _line(client: GdmsClient, phone: Phone, account_id: int) -> None:
     try:
         client.assign_line(phone.mac, account_id, 1)
@@ -382,10 +388,13 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
     if not (e.result or {}).get("device_asked"):
         device = next((d for d in client.device_list(phone.mac) if _bare(d.get("mac", "")) == phone.mac), None)
         preexisting = _preexisting(db, e, phone, device)
-        e.result = {**(e.result or {}), "device_asked": True, **({"preexisting": True} if preexisting else {})}
+        if preexisting:
+            e.result = {**(e.result or {}), "preexisting": True}
+            db.commit()             # recorded first, whatever is decided now: a Remove never resets it, nor deletes it when it was refused (`refused`)
+            if device is not None:
+                _claimable(db, phone, device)
+        e.result = {**(e.result or {}), "device_asked": True}
         db.commit()                 # recorded before the device is added: from here on, a device found in GDMS is the one this enrollment made
-        if preexisting and device is not None:
-            _claimable(db, phone, device)
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
     mark("device")
     if account_id is not None:
@@ -581,7 +590,7 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     kill_credential()
     if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
         retire.wait(db, e, phone, client, mark, renew, slice_s)
-    if "device_deleted" not in done:
+    if "device_deleted" not in done and not refused(db, phone):
         code = client.device_delete(phone.mac)
         if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
             raise StepFailed(f"gdms_{code}", errors.plain(code))
