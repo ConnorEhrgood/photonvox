@@ -6,7 +6,8 @@
 #        agent/install.sh root@10.10.0.60 ~/.ssh/vox_staging --rollback         the version that ran before, and its unit
 # The new version goes beside the running one first (December audit, VOX-B-11): the engine's own Python must read it, and it must accept this
 # engine's settings, before anything is swapped. The running version is then kept as vox_agent.py.prev (its unit as vox-agent.service.prev; the
-# same version again keeps the older .prev). When the new one does not come up and listen, the old one is put back by itself and the run fails.
+# same version again keeps the older .prev). When the new one does not come up and listen, the old one is put back by itself, with the settings
+# from before this run, and the run fails.
 # When the host is given as an address, the machine that answers must hold that address.
 # A first install makes the shared secret, kept on the engine in /etc/vox-agent.env (root:www-data, 0640) and on this machine in
 # ~/.config/photonvox/agent-<host>.secret (0600) for registering the instance in PhotonVox (where it is sealed). It is never printed.
@@ -77,12 +78,14 @@ mv $d/vox_agent.py.new $d/vox_agent.py; mv $d/vox-agent.service.new $u
 if up; then
   if [ $had = 1 ] && [ $same = 0 ]; then mv $d/vox_agent.py.was $d/vox_agent.py.prev; mv $d/vox-agent.service.was $d/vox-agent.service.prev
   else rm -f $d/vox_agent.py.was $d/vox-agent.service.was; fi
+  rm -f /etc/vox-agent.env.before
   echo "active: vox-agent $(said $d/vox_agent.py)$([ -s $d/vox_agent.py.prev ] && echo "; before it: $(said $d/vox_agent.py.prev) (--rollback)" || true)"
   exit 0
 fi
 echo "FAIL  vox-agent $(said $d/vox_agent.py) did not come up and listen (journalctl -u vox-agent)" >&2
 [ $had = 1 ] || exit 1
 mv $d/vox_agent.py $d/vox_agent.py.failed; mv $d/vox_agent.py.was $d/vox_agent.py; mv $d/vox-agent.service.was $u
+[ ! -s /etc/vox-agent.env.before ] || { cat /etc/vox-agent.env.before > /etc/vox-agent.env; rm -f /etc/vox-agent.env.before; }      # its settings too: it may refuse the new ones
 if up; then echo "the version that ran before, $(said $d/vox_agent.py), runs again; the new one is kept as vox_agent.py.failed" >&2
 else echo "and the version from before does not come up either: look at its settings (/etc/vox-agent.env) now" >&2; fi
 exit 1
@@ -144,6 +147,7 @@ ssh -i "$KEY" "$DEST" "f=/opt/vox-agent/vox_agent.py.new; echo '$SHA  '\$f | sha
   || { echo "$HOST: the new version did not arrive whole, or this engine's Python cannot read it (above); the running agent is untouched" >&2; exit 1; }
 
 if ssh -i "$KEY" "$DEST" 'test -f /etc/vox-agent.env'; then
+  ssh -i "$KEY" "$DEST" 'umask 077; cat /etc/vox-agent.env > /etc/vox-agent.env.before'      # put back when this run fails
   echo "updating: /etc/vox-agent.env on $HOST is kept${BIND:+, bind set to $BIND}${OPS:+, operations set to $OPS}"
   # Only the lines named on the command line change; every other line (the secret among them) stays. BIND and OPS were checked above.
   ssh -i "$KEY" "$DEST" "set -e; umask 077; f=/etc/vox-agent.env
@@ -190,5 +194,6 @@ import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader(\"new_agent\", sys.argv[1])
 agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"new_agent\", loader)); sys.modules[\"new_agent\"] = agent; loader.exec_module(agent)
 agent.Config(dict(l.rstrip(chr(10)).split(\"=\", 1) for l in open(sys.argv[2]) if \"=\" in l and not l.startswith(\"#\")))' /opt/vox-agent/vox_agent.py.new /etc/vox-agent.env" \
-  || { echo "$HOST: the new version refuses this engine's settings (above); the running agent is untouched" >&2; exit 1; }
+  || { ssh -i "$KEY" "$DEST" '[ ! -s /etc/vox-agent.env.before ] || { cat /etc/vox-agent.env.before > /etc/vox-agent.env; rm -f /etc/vox-agent.env.before; }'
+       echo "$HOST: the new version refuses this engine's settings (above); the running agent and its settings are untouched" >&2; exit 1; }
 run swap

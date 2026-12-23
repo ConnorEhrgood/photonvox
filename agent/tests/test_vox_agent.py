@@ -1278,6 +1278,15 @@ def test_an_update_keeps_the_version_before_and_puts_it_back(tmp_path):
     r, _ = install(version(good, "0.0.3") + "\n# broken\n")
     assert r.returncode == 1 and "0.0.3 did not come up" in r.stderr and "ran before, 0.0.2, runs again" in r.stderr
     assert (d / "vox_agent.py").read_text() == now and '"0.0.1"' in (d / "vox_agent.py.prev").read_text()
+    # The settings a failed run changed go back too: the old version may refuse them (an operation only the new one knows) and stay down.
+    r, _ = install(version(good, "0.0.3") + "\n# broken\n", "10.10.0.60:8799", "status,check")
+    assert r.returncode == 1 and "ran before, 0.0.2, runs again" in r.stderr and envfile.read_text() == live
+    dropped = live + "VOX_AGENT_OPERATIONS=status,an-operation-the-new-version-dropped\n"
+    envfile.write_text(dropped)
+    r, calls = install(version(good, "0.0.5"), "10.10.0.60:8799")                 # refused before the swap
+    assert r.returncode == 1 and "refuses this engine's settings" in r.stderr and "restart" not in calls and envfile.read_text() == dropped
+    assert not envfile.with_name("vox-agent.env.before").exists()                 # it holds the secret: no copy is left
+    envfile.write_text(live)
     # --rollback goes back, and again forward; it touches no setting and takes no other argument.
     unit_now = unit.read_text()
     for want in ("0.0.1; before it: 0.0.2", "0.0.2; before it: 0.0.1"):
