@@ -258,17 +258,17 @@ def test_a_call_in_progress_to_911_or_933_is_found_in_live_once_per_call():
     assert collector.live_emergency_calls({}, SHAPE) == []
 
 
-def test_a_911_record_counts_once_its_call_ended_in_the_last_ten_minutes():
+def test_a_911_record_counts_once_its_call_ended_in_the_last_day():
     def rec(i, dest="911", ended=30, **kw):
         return {"id": f"r{i}", "direction": "outbound", "destination_number": dest, "start_epoch": epoch(ended + 5), "end_epoch": epoch(ended),
                 "extension": "102", **kw}
-    found = collector.recorded_emergency_calls([rec(1), rec(2, "933"), rec(3, "4125550100"), rec(4, ended=700),
+    found = collector.recorded_emergency_calls([rec(1), rec(2, "933"), rec(3, "4125550100"), rec(4, ended=86500), rec(7, ended=80000),
                                                 rec(5, end_epoch=None, start_epoch=epoch(40)), rec(6, start_epoch=None, extension=None)], NOW)
     assert [(c.subject, c.dialed, c.extension, c.source) for c in found] == [
-        ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r5", "911", "102", "record"),
-        ("call:r6", "911", None, "record")]
-    assert found[0].started == NOW - timedelta(seconds=35) and found[3].started is None
-    assert [c.result for c in found] == [None] * 4                            # nothing is said that the record does not say
+        ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r7", "911", "102", "record"),
+        ("call:r5", "911", "102", "record"), ("call:r6", "911", None, "record")]
+    assert found[0].started == NOW - timedelta(seconds=35) and found[4].started is None
+    assert [c.result for c in found] == [None] * 5                            # nothing is said that the record does not say
     ends = collector.recorded_emergency_calls([rec(1, billsec=30, hangup_cause="NORMAL_CLEARING"), rec(2, billsec=0, hangup_cause="NORMAL_TEMPORARY_FAILURE"),
                                                rec(3, billsec=None, hangup_cause=None)], NOW)
     assert [c.result for c in ends] == ["answered", "not_connected", None]
