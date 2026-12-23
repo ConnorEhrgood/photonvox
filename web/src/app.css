@@ -70,7 +70,7 @@
 .pv-people-wide .pv-people-direct, .pv-people-wide .pv-people-site { width: 18%; }
 @media (max-width: 1000px) {          /* five columns on a tablet: the number and the site whole, the rest shares what is left */
   .pv-people-wide .pv-people-extension { width: 5.75rem; }
-  .pv-people-wide .pv-people-direct { width: 10rem; }
+  .pv-people-wide .pv-people-direct { width: 10.75rem; }
   .pv-people-wide .pv-people-site { width: 8.75rem; }
   .pv-people-wide .ph-input { padding-left: 0.5rem; padding-right: 0.5rem; }
 }
@@ -89,7 +89,7 @@
   .ph-modal-backdrop:has(.pv-people) { padding-bottom: 0; scroll-padding: 1rem 0 10rem; }
   .ph-modal:has(.pv-people) { margin-bottom: 4rem; }
   .pv-people ~ .ph-modal-footer { position: sticky; z-index: 2; bottom: 0; margin: 0 -1.5rem -1.5rem; padding: 0.75rem 1.5rem 1.25rem; background: var(--surface); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
-  .pv-people-foot { position: sticky; z-index: 1; bottom: 3.75rem; margin: 0 -1.5rem; padding: 0.6rem 1.5rem; background: var(--surface); }
+  .pv-people-foot { position: sticky; z-index: 1; bottom: 4.2rem; margin: 0 -1.5rem; padding: 0.6rem 1.5rem; background: var(--surface); }
 }
 
 /* A user's row actions (Edit, Remove): side by side, never broken or clipped; in a card they sit together on the card's last line. */
