@@ -39,7 +39,8 @@ case "$*" in
   *" up -d"*) [ "$FAIL" = migrate ] && { echo "service migrate didn't complete"; exit 1; }
               for s in api worker monitor web; do cp "$H/dev" "$H/run/photonvox-$s-1"; done; touch "$H/run/photonvox-db-1"; echo started ;;
   *"app.manage busy"*) echo 0 ;;
-  *" run --rm --no-deps -T worker python -m app.manage publish-hold") [ "$FAIL" = hold ] && { echo '{"no_phone_system": ["x"]}'; exit 1; }; echo '{"held": ["the church"]}' ;;
+  *" run --rm --no-deps -T worker python -m app.manage publish-hold") [ "$FAIL" = hold ] && { echo '{"no_phone_system": ["x"]}'; exit 1; }
+      if grep -q '^PUBLISH_HOLD=.' "$H/opt/photon/vox/.env"; then echo '{"held": [{"organization": "x", "name": "the church"}]}'; else echo '{"held": []}'; fi ;;
   *"{{.Health}}' monitor"*|*"{{.Health}} monitor"*) echo healthy ;;
   *) ;;
 esac
@@ -74,6 +75,7 @@ is "  that only the key opens" [ "$(openssl cms -decrypt -binary -inform DER -in
 is "  before anything was sent" [ "$(grep -nm1 'docker exec photonvox-db-1' "$H/calls" | cut -d: -f1)" -lt "$(grep -nm1 '^rsync' "$H/calls" | cut -d: -f1)" ]
 is "  the images that ran are kept" [ "$(cat "$H/tags/photonvox-api:previous" "$H/tags/photonvox-web:previous" | sort -u)" = img-old ]
 is "  the containers run the new one" [ "$(cat "$H/images/$(cat "$H/run/photonvox-api-1")")" = "$SHA" ]
+is "  .env and its copies on the host are left alone" grep -q "^rsync -az --delete --exclude /\.env\* " "$H/calls"
 rm "$H/tags/"*; deploy
 is "the same commit again" [ "$code" = 0 ]; is "  keeps the older images as previous" [ -z "$(ls "$H/tags")" ]
 for i in 1 2 3 4 5 6; do touch -d "-$i hour" "$H/opt/photon/backups/vox-deploy/2026010${i}T000000Z-x.dump.enc"; done; deploy
@@ -84,6 +86,9 @@ is "without a hold it says that nobody is held" says "nobody's: every phone syst
 is "  and asks nothing" not grep -q 'publish-hold' "$H/calls"
 host; echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy
 is "with one it says who is held" says "the church"; is "  and deploys" [ "$code" = 0 ]
+host; echo "PUBLISH_HOLD=" >> "$H/opt/photon/vox/.env"; deploy          # an unset name in the command that was to write it
+is "a line that holds nobody stops the deploy" [ "$code" != 0 ]; is "  and says why" says "the line is there and holds nobody"; is "  before the start" not grep -q ' up -d' "$H/calls"
+host; echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy
 is "  asked of the new build, before it starts" [ "$(grep -n 'publish-hold' "$H/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n ' up -d' "$H/calls" | tail -1 | cut -d: -f1)" ]
 
 host first; deploy
