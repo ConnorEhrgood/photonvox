@@ -412,22 +412,34 @@ def test_the_sweep_marks_phones_the_gateway_cannot_wake_and_signs_out_those_that
     ready.gw.unwakeable = []
     sweep(gateways, now + timedelta(minutes=10))
     assert device(dead).unwakeable_at is None                                                               # a new address, or the gateway knows better
-    # A month without a connection, a report or a new address: gone. One that was seen, or that the push service still knows, stays.
+    # A month without a connection, a report or a new address, a week of it said on the page: gone. One that was seen, or that the push service
+    # still knows, stays; and so does one whose dead address a call has only just shown (opening its app mends it).
     later = utcnow() + timedelta(days=31)
     ready.gw.unwakeable, ready.gw.seen = [dead], {dead: registry.iso_ms(later - timedelta(days=29))}
     assert sweep(gateways, later)[0]["gone_signed_out"] == 0
-    out = sweep(gateways, later + timedelta(days=2))[0]
+    assert sweep(gateways, later + timedelta(days=2))[0]["gone_signed_out"] == 0 and device(dead).unwakeable_at == later      # a month unseen, told two days ago
+    out = sweep(gateways, later + timedelta(days=7))[0]
     assert (out["gone_signed_out"], out["unwakeable"], out["pushed"]) == (1, 0, 1)
     assert device(dead).revoked_reason == "idle" and device(dead).push_token_sha256 == "" and device(live).revoked_at is None
     assert dead in ready.gw.tombstones(ready.domain)
 
 
-def test_a_gateway_that_can_wake_no_phone_at_all_says_nothing_about_which_are_gone(client, world, ready, gateways):
-    """Without its push credential every phone reads as one it cannot wake: none of them is signed out for it."""
+def test_a_gateway_without_its_push_credential_says_nothing_about_which_phones_are_gone(client, world, ready, gateways):
+    """Without its push credential every phone reads as one it cannot wake: none of them is signed out for it. Reviewed 2026-12-23: a phone that had
+    registered in the last five minutes was enough to have the others taken for gone."""
     a, b = phone(client, world, "a"), phone(client, world, "b", "a-admin", "u-ben-office")
-    ready.gw.unwakeable = [a, b]
-    out = sweep(gateways, utcnow() + timedelta(days=40))[0]
-    assert (out["unwakeable"], out["gone_signed_out"]) == (2, 0) and device(a).revoked_at is None
+    ready.gw.push_enabled, ready.gw.unwakeable = False, [a, b]
+    now = utcnow() + timedelta(days=40)
+    assert sweep(gateways, now)[0]["unwakeable"] == 2
+    with SystemSession() as s:
+        s.get(AppDevice, uuid.UUID(b)).push_updated_at = now + timedelta(days=8)
+        s.get(AppDevice, uuid.UUID(b)).unwakeable_at = None                                                  # paired again a moment ago
+        s.commit()
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 0 and device(a).revoked_at is None
+    ready.gw.push_enabled = None                                                                            # a gateway that does not say
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 0
+    ready.gw.push_enabled = True
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 1 and device(b).revoked_at is None
 
 
 def test_an_answer_about_phones_that_is_not_understood_marks_nothing(client, world, ready, gateways, monkeypatch):

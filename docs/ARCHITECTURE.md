@@ -1174,7 +1174,7 @@ and the gateway already stands where Kamailio would. When FreeSWITCH sends an IN
 **Registration model and battery:** the device holds **no standing connection** when the app is in the background: no SIP keep-alives, no
 open socket. The gateway keeps the device's registration to FreeSWITCH alive for it. The phone wakes only for a push, so the battery cost of
 the app at rest is close to nothing. A phone the push service no longer knows is unregistered at FreeSWITCH (so it is not rung) and its page
-says "Can't be woken"; with nothing seen of it for 30 days it is signed out. A browser not seen for 30 days is signed out too. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
+says "Can't be woken"; once it has said so for a week, with nothing seen of the phone for 30 days, it is signed out. A browser not seen for 30 days is signed out too. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
 
 ### 911 from the app (decision 23, as Connor decided it on 2026-11-13)
 

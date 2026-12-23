@@ -113,6 +113,7 @@ class FakeGateway:
         self.fail_next: List[int] = []                       # statuses to answer the next signed requests with
         self.seen: Dict[str, str] = {}
         self.unwakeable: Optional[List[str]] = None          # None: an older gateway, which has no such route
+        self.push_enabled: Optional[bool] = True             # whether it has a push credential (its status's `push.enabled`; None: no such block)
         self.answer_for: Optional[str] = None                # the instance id its status names (another one's, to test the check)
         self.lock = threading.Lock()
 
@@ -175,6 +176,9 @@ class FakeGateway:
             st = copy.deepcopy(STATUS)
             st["instance_id"] = self.answer_for or self.instance_id
             st["registry"]["domains"] = sum(1 for h in self.held.values() if h["snapshot"] is not None)
+            st.pop("push", None)
+            if self.push_enabled is not None:
+                st["push"] = {**STATUS.get("push", {}), "enabled": self.push_enabled}
             return self._json(200, st)
         if method == "GET" and path == "/v1/registry":
             return self._json(200, {"domains": {d: h["revision"] for d, h in self.held.items() if h["snapshot"] is not None}})

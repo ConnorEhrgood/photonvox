@@ -92,8 +92,9 @@ test for any). Counters are in `/v1/status` (section 3).
 
 **What vox-api does with it** (December audit, 2026-12-23).
 - Its sweep reads which phones the gateway cannot wake (`GET /v1/devices/unwakeable`) into `app_device.unwakeable_at`; Users and My phone say "Can't be
-  woken". A phone FCM no longer knows, and of which nothing was seen for 30 days (no connection, no report, no new address), is signed out. Not when
-  the gateway can wake no phone at all: then it lacks its credential.
+  woken". A phone FCM no longer knows, that has read so for a week and of which nothing was seen for 30 days (no connection, no report, no new address), is
+  signed out. The week is for a phone that only sits there: the gateway learns that an address is dead from the first call to it, and opening the app on
+  that phone gives it a new one. Nobody is signed out while the gateway has no push credential (`push.enabled` in its status).
 - A push address belongs to the device that registered it last: vox-api clears it from every other device, in every organization
   (`device.push_moved` in the audit log).
 - A phone tells vox-api that its person confirmed the 911 notice, that 911 was dialed in the app, and what keeps it from ringing

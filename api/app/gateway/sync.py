@@ -47,6 +47,7 @@ log = logging.getLogger("photonvox.gateway")
 Make = Callable[[str, str], Any]          # (admin URL, secret) -> a client with HttpGateway's methods
 SEEN_STEP = timedelta(minutes=5)          # last_seen_at is written when it moved at least this much (§8.4)
 IDLE = timedelta(days=30)                 # a browser device unseen this long is signed out (§8.4; Connor: confirm, §17 #14)
+GONE_AFTER = timedelta(days=7)            # and a phone unseen that long only once it reads "Can't be woken" for this long: opening its app mends it
 
 
 @dataclass
@@ -341,11 +342,13 @@ def _seen(s: Session, instance: PbxInstance, phone_systems: List[PhoneSystem], s
     return {"seen_updated": updated, "unknown_devices": unknown, "idle_signed_out": len(idle)}
 
 
-def _unwakeable(s: Session, phone_systems: List[PhoneSystem], ids: List[str], now: datetime) -> Dict[str, int]:
+def _unwakeable(s: Session, phone_systems: List[PhoneSystem], ids: List[str], pushes: bool, now: datetime) -> Dict[str, int]:
     """Which phones the gateway cannot wake by push, and since when: they ring only while their app is open, and their owner and admins read so. A phone
     that registered a new address a moment ago is left for the next sweep (the list may be from before it). And the phones that are gone: the push
-    service no longer knows them and nothing was seen of them for IDLE, neither a connection nor a report. They are signed out, so they stop counting
-    against their line's devices. Never when the gateway cannot wake a single phone: then it lacks its push credential, and no phone is known to be gone."""
+    service has not known them for GONE_AFTER and nothing was seen of them for IDLE, neither a connection nor a report. They are signed out, so they
+    stop counting against their line's devices. The gateway hears that an address is dead only from a call to that phone, so a phone that merely sits
+    in a drawer is told first and signed out a week later: until then opening its app gives it a new address. Never when the gateway itself has no
+    push credential (`pushes`: its status says so): then it can wake no phone, and none is known to be gone."""
     dead = set(ids)
     woken = [d for d in s.execute(select(AppDevice).where(AppDevice.phone_system_id.in_([p.id for p in phone_systems]), AppDevice.revoked_at.is_(None),
                                                           AppDevice.wake != "none").execution_options(populate_existing=True)).scalars()]
@@ -355,7 +358,8 @@ def _unwakeable(s: Session, phone_systems: List[PhoneSystem], ids: List[str], no
         elif d.unwakeable_at is None and (d.push_updated_at is None or d.push_updated_at < now - SEEN_STEP):
             d.unwakeable_at = now
     cannot = [d for d in woken if d.unwakeable_at is not None]
-    gone = [d for d in cannot if max(d.last_seen_at or d.created_at, d.created_at, d.push_updated_at or d.created_at) < now - IDLE] if len(cannot) < len(woken) else []
+    gone = [d for d in cannot if pushes and d.unwakeable_at <= now - GONE_AFTER
+            and max(d.last_seen_at or d.created_at, d.created_at, d.push_updated_at or d.created_at) < now - IDLE]
     bump_all(s, revoke(s, gone, "idle", "system", "system", now))
     s.commit()
     return {"unwakeable": len(cannot) - len(gone), "gone_signed_out": len(gone)}
@@ -387,7 +391,8 @@ def sweep_instance(s: Session, instance: PbxInstance, make: Make = HttpGateway, 
         try:
             ids = client.unwakeable()
             if ids is not None:         # (an older gateway cannot say)
-                out.update(_unwakeable(s, phone_systems, ids, now))
+                push = status.get("push")
+                out.update(_unwakeable(s, phone_systems, ids, isinstance(push, dict) and push.get("enabled") is True, now))
         except GatewayError as e:
             out["unwakeable_error"] = str(e)
     try:
