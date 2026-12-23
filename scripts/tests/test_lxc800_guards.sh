@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 # test-all.sh passes the caller's VOX_TEST_DIR and VOX_TEST_PROJECT through; each case here sets its own.
-unset VOX_TEST_DIR VOX_TEST_PROJECT VOX_TEST_POLL VOX_TEST_SSH COVERAGE VOX_STAGING_E2E FAKE_MODE FAKE_DONE FAKE_SMOKE_OUT
+unset VOX_TEST_DIR VOX_TEST_PROJECT VOX_TEST_POLL VOX_TEST_WAIT VOX_TEST_SSH COVERAGE VOX_STAGING_E2E FAKE_MODE FAKE_DONE FAKE_NEVER FAKE_SMOKE_OUT
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin" "$TMP/up"
 cat > "$TMP/bin/ssh" <<FAKE
@@ -17,6 +17,7 @@ cat > "$TMP/bin/ssh" <<FAKE
 echo "ssh \$*" >> "$TMP/calls"
 [ "\${FAKE_MODE:-}" = ok ] || exit 255
 case "\$*" in
+  *"test -f "*/run.done*) [ -z "\${FAKE_NEVER:-}" ] || exit 1 ;;
   *"cat "*/run.done*) id=\$(sed -n 's/^# run: //p' "$TMP/up/run.sh"); printf '%s' "\${FAKE_DONE:-}" | sed "s/@ID@/\$id/" ;;
   *"cat "*/run.out*) echo "fake run.out" ;;
   *-smoke.sh*) printf '%s' "\${FAKE_SMOKE_OUT:-}" ;;
@@ -95,6 +96,13 @@ drive remote-test.sh FAKE_DONE="" VOX_TEST_PROJECT=photonvox-test-p2
 expect "remote-test.sh: an empty run.done is a failure" [ "$code" = 1 ]
 drive remote-test.sh FAKE_DONE="0" VOX_TEST_PROJECT=photonvox-test-p2
 expect "remote-test.sh: a run.done without an id (the old form) is a failure" [ "$code" = 1 ]
+
+# A run that is still going is waited for as long as VOX_TEST_WAIT says, then it is a failure, never a pass.
+drive remote-test.sh FAKE_NEVER=1 VOX_TEST_WAIT=1 VOX_TEST_PROJECT=photonvox-test-p2
+expect "remote-test.sh: a run that does not end in time is a failure" [ "$code" = 1 ]
+expect "remote-test.sh: says how long it waited and where the run is" grep -q 'after 1 s: .*/root/vox-test/p2/run.out' <<<"$out"
+drive remote-test.sh VOX_TEST_WAIT=long
+expect "remote-test.sh: a wait that is not a number is refused" grep -q 'refused: VOX_TEST_WAIT' <<<"$out"
 
 drive smoke-stack.sh FAKE_SMOKE_OUT="smoke: every check passed" VOX_TEST_PROJECT=photonvox-test-p2
 expect "smoke-stack.sh: photonvox-test-p2 works in /root/vox-test/p2" grep -q 'rm -rf /root/vox-test/p2 ' "$TMP/up/smoke.sh"

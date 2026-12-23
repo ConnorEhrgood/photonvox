@@ -8,6 +8,7 @@
 #                   makes over there: the containers, the network, the test image (<project>-tests), the uploads in /tmp and the systemd unit.
 # VOX_TEST_DIR      the folder on LXC 800, replaced on each run; it must be under /root/vox-test/ and not /root/vox-test/sipp (scripts/sipp.sh).
 #                   Its default follows the project: /root/vox-test/suite for photonvox-test, /root/vox-test/<name> for photonvox-test-<name>.
+# VOX_TEST_WAIT     how long the run may take, in seconds (default 2700): the whole suite took over 20 minutes beside other runs on 2026-12-23.
 # Two runs at once need a project of their own each (and so a folder each). Each run carries an id: if another run took the folder
 # meanwhile, this one fails instead of reporting the other's result. Each run takes everything down afterwards (containers, the throwaway
 # database, the network). LXC 800 is shared and short of disk: this never prunes Docker globally; the test image is kept so the next run is
@@ -25,6 +26,8 @@ DIR=${VOX_TEST_DIR:-/root/vox-test/${NAME:-suite}}
 case "$DIR" in /root/vox-test/sipp|/root/vox-test/sipp/*) echo "refused: VOX_TEST_DIR $DIR belongs to scripts/sipp.sh" >&2; exit 1;; esac
 POLL=${VOX_TEST_POLL:-5}          # seconds between looks at the run (the guard test shortens it)
 [[ $POLL =~ ^[0-9]+$ ]] || { echo "refused: VOX_TEST_POLL must be a whole number of seconds" >&2; exit 1; }
+WAIT=${VOX_TEST_WAIT:-2700}
+[[ $WAIT =~ ^[0-9]+$ ]] || { echo "refused: VOX_TEST_WAIT must be a whole number of seconds" >&2; exit 1; }
 RUN_ID="$PROJECT-$(date +%s)-$$"
 ssh "$HOST" 'test ! -e /opt/photon' || { echo "refused: $HOST has /opt/photon (a production host), or did not answer" >&2; exit 1; }
 ARGS="$(printf '%q ' "$@")"       # keeps quoting intact (-k "a or b") through the remote shell
@@ -58,7 +61,8 @@ scp -q "$TMP/vox-test.tgz" "$HOST":/tmp/$PROJECT.tgz
 scp -q "$TMP/run.sh" "$HOST":/tmp/$PROJECT-run.sh
 [ -f "$TMP/staging.env" ] && scp -q -p "$TMP/staging.env" "$HOST":/tmp/$PROJECT-staging.env
 ssh "$HOST" "rm -rf $DIR && mkdir -p $DIR && tar -xzf /tmp/$PROJECT.tgz -C $DIR && rm -f /tmp/$PROJECT.tgz && mv /tmp/$PROJECT-run.sh $DIR/run.sh && { [ ! -f /tmp/$PROJECT-staging.env ] || mv /tmp/$PROJECT-staging.env $DIR/staging.env; } && systemd-run --unit=$PROJECT-\$(date +%s) --collect bash $DIR/run.sh" > /dev/null
-for _ in $(seq 1 $(( 1200 / (POLL > 0 ? POLL : 1) ))); do
+END=$((SECONDS + WAIT))
+while [ $SECONDS -lt $END ]; do
   sleep "$POLL"
   if ssh "$HOST" test -f $DIR/run.done 2>/dev/null; then
     ssh "$HOST" cat $DIR/run.out
@@ -70,5 +74,5 @@ for _ in $(seq 1 $(( 1200 / (POLL > 0 ? POLL : 1) ))); do
     exit "$rc"
   fi
 done
-echo "timed out waiting for tests" >&2
+echo "timed out waiting for tests after $WAIT s: the run may still go on over there ($DIR/run.out); VOX_TEST_WAIT makes this wait longer" >&2
 exit 1
