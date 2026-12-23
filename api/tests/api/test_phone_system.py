@@ -730,6 +730,29 @@ def test_a_phone_system_whose_last_publish_failed_is_still_checked_for_hand_edit
     assert got["status"] == "failed" and got["drift"]["changed"] == 1
 
 
+def test_a_publish_cut_off_after_its_write_is_seen_as_the_wrong_version_on_the_engine(client, world, built, connect, agent, eng, monkeypatch):
+    """The worker was killed between the engine's write and the checks: the engine holds the new version whole, the running one is still the version before."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-ben-office"]["name"] = "Ben Renamed"
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+
+    def killed(*_a):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(service, "run_checks", killed)
+    with pytest.raises(KeyboardInterrupt):
+        run(connect)
+    with SystemSession() as s:
+        assert service.recover_interrupted(s, 0) == 1
+        found = service.check_drift(s, s.get(PhoneSystem, ps_row(world).id), connect)
+    assert found["version"] == 1 and "waiting" not in found
+    assert [c for c in found["changed"] if c["table"] == "v_extensions" and "effective_caller_id_name" in c["columns"]]
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["status"] == "failed" and got["drift"]["changed"] > 0
+
+
 def test_a_customers_call_flows_can_be_cloned_by_someone_who_sees_both(client, world, built):
     b = f"/tenants/{world.b}"
     assert client.post(f"{built}/phone-system/draft/clone", headers=auth("tech"), json={"from_tenant_id": world.b}).status_code == 404  # B has none yet

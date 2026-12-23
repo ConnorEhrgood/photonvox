@@ -1022,8 +1022,10 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
     eng, _agent = connect(instance)
     try:
         with eng.connect() as conn:
-            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name,
-                            {f"{m['table']}:{m['uuid']}": m["hash"] for m in manifest(db, ps)})
+            # (what is recorded as written is the running version's only when the last publish went through: one that was cut off after its write left its
+            # own rows there, and those are not waiting, they are what is wrong)
+            written = {f"{m['table']}:{m['uuid']}": m["hash"] for m in manifest(db, ps)} if ps.status in ("ready", "changed") else None
+            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name, written)
             if ps.adoption and ps.adoption.get("extras"):
                 found["hand_built_changed"] = watch_extras(conn, ps.adoption["extras"], str(ps.domain_uuid))
             if ps.adoption and ps.adoption.get("outside"):
