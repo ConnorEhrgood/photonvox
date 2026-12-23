@@ -110,6 +110,10 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
   a failed publish, a failed put-back, a phone's enrollment or removal that failed on Photon's side or is not done after an hour, pushes to a
   gateway failing for ten minutes. Emailed at once unless `MONITOR_ALERTS=off`. Customers read "Photon has been told" only when that email
   really goes (alerts not off and `OPS_ALERT_EMAIL` set), else "contact Photon".
+- **911 dialed in the app where the phone's own dialer did not open:** staff's problem `app_dialer_failed`, from the phone's own report, emailed at
+  once unless `MONITOR_ALERTS=off`, and put away after an hour. The email says whether PhotonVox placed the call instead; when it did not, check on the
+  person first. Then look at that phone (another dialer app, a work profile, no SIM). What phones reported about 911 is in `app_device_event` (the
+  confirmed notice, 911 dialed): the digits, the location and the call itself are never in it.
 - **vox-gateway** (A1-PLAN §10.8): `GET /v1/status` (signed; `manage gateway-status <instance>` prints it with no secret and stores it in
   `pbx_instance.gateway_status`): version, registry (domains, devices, lines, `stale`, last admin contact), FreeSWITCH link (connected, since,
   registrations ok/failed/pending), sessions, calls (active, setup, totals), `security_5m` (auth failures, rate limited, blocked addresses),

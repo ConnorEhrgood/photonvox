@@ -8,14 +8,15 @@ import json
 import logging
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import ProgrammingError
 
 from app import crypto, devices
 from app.db import SystemSession
-from app.models import AppDevice
+from app.models import AppDevice, AppDeviceEvent
 from app.routes import devices as routes
 from app.throttle import Throttle
 from tests.api.conftest import as_person, auth
@@ -392,3 +393,141 @@ def test_a_device_signs_itself_out_while_its_organization_is_suspended_and_is_th
     monkeypatch.setitem(routes.THROTTLES, "push_ip", Throttle(1, 60))
     assert self_sign_out(client, dev, device_id).status_code == 200
     assert self_sign_out(client, dev, device_id).status_code == 429
+
+
+# ---- one phone, one push address ----
+
+def test_a_push_address_is_the_last_devices_that_registered_it_in_every_organization(client, world, ready, caplog):
+    """December audit APP-4: someone else signed in on the same phone, and it went on ringing for the person before."""
+    caplog.set_level(logging.DEBUG)
+    first_dev, first = enrolled(client, world)
+    dev = Dev()
+    second = enroll(client, world, "a-user", dev, **android(dev)).json()["device_id"]                     # the same phone, paired again
+    assert pushed(ready.gw, ready.domain)[first]["wake"] == "none" and "push" not in pushed(ready.gw, ready.domain)[first]
+    assert pushed(ready.gw, ready.domain)[second]["push"] == PUSH
+    d = row(first)
+    assert (d.wake, d.push_token_sealed, d.push_token_sha256, d.revoked_at) == ("none", "", "", None)      # it stays signed in; it only wakes nothing
+    assert row(second).push_token_sha256 == devices.token_sha256(TOKEN)
+    assert [(a.target_id, a.detail) for a in audit_rows("device.push_moved")] == [(first, {"user_key": "u-ada-front"})]
+    # a rotated token that lands on another device moves too, and a token set before there was a hash is found once
+    assert self_push(client, first_dev, first, token=NEXT).status_code == 200 and row(second).wake == "fcm"
+    with SystemSession() as s:
+        s.execute(text("update app_device set push_token_sha256 = ''"))
+        s.commit()
+    assert self_push(client, dev, second, token=NEXT, t=int(time.time()) + 1).status_code == 200
+    assert row(first).wake == "none" and pushed(ready.gw, ready.domain)[second]["push"]["token"] == NEXT
+    # the same token again is nobody else's business: nothing moves, and its hash is there again
+    with SystemSession() as s:
+        s.execute(text("update app_device set push_token_sha256 = ''"))
+        s.commit()
+    assert self_push(client, dev, second, token=NEXT, t=int(time.time()) + 2).status_code == 200
+    assert row(second).push_token_sha256 == devices.token_sha256(NEXT) and len(audit_rows("device.push_moved")) == 2
+    assert TOKEN not in everything(client, caplog) and NEXT not in everything(client, caplog)
+
+
+def test_a_paired_phone_takes_the_address_from_the_device_that_had_it(client, world, ready):
+    _dev, first = enrolled(client, world)
+    code = make_code(client, world)["code"]
+    dev = Dev()
+    r = pair(client, dev, code, **android(dev), emergency_notice="draft-2026-12-22")
+    assert r.status_code == 201, r.text
+    assert row(first).wake == "none" and row(r.json()["device_id"]).wake == "fcm"
+    [e] = events(r.json()["device_id"])
+    assert (e.type, e.data, e.person_id, e.event_id) == ("emergency_notice", {"version": "draft-2026-12-22"}, None, "enrolled")
+
+
+# ---- what a phone tells about itself (December audit APP-2, APP-5, APP-7) ----
+
+def events(device_id=None):
+    with SystemSession() as s:
+        q = select(AppDeviceEvent).order_by(AppDeviceEvent.at, AppDeviceEvent.event_id)
+        return s.execute(q.where(AppDeviceEvent.device_id == uuid.UUID(device_id)) if device_id else q).scalars().all()
+
+
+def self_report(client, dev, device_id, *happened, text_=None, t=None, key=None, signed=None, **top):
+    t = int(time.time()) if t is None else t
+    said = text_ if text_ is not None else json.dumps({"v": 1, "platform": "android", "app_version": "0.2.0+abc1234", "events": list(happened), **top})
+    return client.post("/devices/v1/self/report", json={"device_id": device_id, "report": said, "proof": {
+        "t": t, "sig": dev.sign(devices.report_string(device_id, said if signed is None else signed, t), key)}})
+
+
+def happened(id_, type_, ago=60, **kw):
+    return {"id": id_, "at": (datetime.now(timezone.utc) - timedelta(seconds=ago)).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "type": type_, **kw}
+
+
+DIAL = {"number": "emergency", "route": "handoff", "reason": "cellular", "outcome": "dialer_opened"}
+
+
+def test_a_phone_reports_the_notice_and_911_dials_once_each_and_hears_its_address_and_whether_it_can_be_woken(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    notice, dial = happened("e1", "emergency_notice", version="draft-2026-12-22"), happened("e2", "emergency_dial", 30, **DIAL)
+    r = self_report(client, dev, device_id, notice, dial, happened("e3", "a_newer_kind"))
+    assert (r.status_code, r.json()) == (200, {"emergency_address": "100 Main St, Pittsburgh, PA 15222", "wake": "fcm"})
+    got = events(device_id)
+    assert [(e.event_id, e.type, e.data) for e in got] == [("e1", "emergency_notice", {"version": "draft-2026-12-22"}), ("e2", "emergency_dial", DIAL)]
+    assert {(str(e.tenant_id), str(e.person_id), e.user_key, e.platform, e.app_version) for e in got} == {
+        (world.a, str(world.pid("a-user")), "u-ada-front", "android", "0.2.0+abc1234")}                      # whose it was, once the device is gone
+    d = row(device_id)
+    assert d.app_version == "0.2.0+abc1234" and d.last_seen_at is not None and d.ring_checked_at is None
+    # the answer was lost: sent again with one more; what is there stays as it was
+    again = self_report(client, dev, device_id, {**notice, "version": "other"}, dial, happened("e4", "emergency_dial", 5, **{**DIAL, "outcome": "dialer_failed"}))
+    assert again.status_code == 200 and [(e.event_id, e.data.get("version")) for e in events(device_id)] == [("e1", "draft-2026-12-22"), ("e2", None), ("e4", None)]
+
+
+def test_a_ring_check_is_kept_on_the_device_the_newest_one_and_shown_to_its_person_and_their_admins(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    assert client.get("/me/devices", headers=auth("a-user")).json()["devices"][0]["ring"] is None
+    self_report(client, dev, device_id, happened("r1", "ring_check", 100, problems=["notifications", "push"]))
+    self_report(client, dev, device_id, happened("r0", "ring_check", 5000, problems=[]))                   # kept while offline, sent late: older
+    for seen in (client.get("/me/devices", headers=auth("a-user")), client.get(f"/tenants/{world.a}/devices", headers=auth("a-admin"))):
+        [d] = seen.json()["devices"]
+        assert d["ring"]["problems"] == ["notifications", "push"] and d["ring"]["checked_at"] and d["unwakeable_at"] is None
+    self_report(client, dev, device_id, happened("r2", "ring_check", 1, problems=[]))
+    assert row(device_id).ring_problems == [] and events(device_id) == []                                    # no row a day for each phone
+
+
+def test_the_address_is_the_published_sites_validated_one_or_none(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    with SystemSession() as s:
+        s.execute(text("update app_device set wake = 'none'"))
+        s.execute(text("update emergency_location set status = 'rejected'"))
+        s.commit()
+    assert self_report(client, dev, device_id).json() == {"emergency_address": None, "wake": "none"}
+    with SystemSession() as s:
+        s.execute(text("update app_device set user_key = 'u-gone', wake = 'fcm', unwakeable_at = now()"))
+        s.commit()
+    assert self_report(client, dev, device_id).json() == {"emergency_address": None, "wake": "none"}
+
+
+def test_a_report_is_only_the_devices_own_fresh_and_no_larger_or_more_often_than_a_phone_needs(client, world, ready, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    dev, device_id = enrolled(client, world)
+    e = happened("e1", "emergency_notice", version="1")
+    for r in (self_report(client, Dev(), device_id, e), self_report(client, dev, str(uuid.uuid4()), e), self_report(client, dev, device_id, e, signed="{}")):
+        assert r.status_code == 404 and r.json() == {"detail": "Not found"}
+    stale = self_report(client, dev, device_id, e, t=int(time.time()) - 301)
+    assert stale.status_code == 422 and stale.json()["detail"]["code"] == "stale_proof"
+    for bad in ("[]", "not json", '{"events": 5}'):
+        r = self_report(client, dev, device_id, text_=bad)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "bad_report" and r.json()["detail"]["detail"][0] == "T"
+    assert self_report(client, dev, device_id, text_="x" * (devices.REPORT_MAX + 1)).status_code == 413
+    odd = client.post("/devices/v1/self/report", content=json.dumps({"device_id": device_id, "report": "\ud800", "proof": {"t": 1, "sig": "x"}}),
+                      headers={"content-type": "application/json"})
+    assert odd.status_code in (400, 404, 422) and "ud800" not in odd.text                                    # half a character is nobody's report
+    assert self_report(client, dev, device_id, text_=json.dumps({"events": [{**e, "version": "a\x00b"}]})).status_code == 200
+    assert events() == []
+    monkeypatch.setitem(routes.THROTTLES, "report_device", Throttle(1, 3600))
+    monkeypatch.setitem(routes.THROTTLES, "push_ip", Throttle(100, 60))
+    assert self_report(client, Dev(), device_id, e).status_code == 404                                       # a stranger uses up nothing
+    assert self_report(client, dev, device_id, e).status_code == 200 and self_report(client, dev, device_id, e).status_code == 429
+    assert self_sign_out(client, dev, device_id).status_code == 200 and self_report(client, dev, device_id, e).status_code == 404
+
+
+def test_the_notice_confirmed_with_an_enrollment_is_kept_and_an_older_page_sends_none(client, world, ready):
+    link(client, world, "u-ada-front", "a-user")
+    a, b, c = Dev(), Dev(), Dev()
+    device_id = enroll(client, world, "a-user", a, emergency_notice="draft-2026-12-22").json()["device_id"]
+    assert enroll(client, world, "a-user", b).status_code == 201 and enroll(client, world, "a-user", c, emergency_notice="no such version!").status_code == 422
+    [e] = events()
+    assert (str(e.device_id), e.event_id, e.type, e.data, str(e.person_id)) == (device_id, "enrolled", "emergency_notice", {"version": "draft-2026-12-22"},
+                                                                                str(world.pid("a-user")))

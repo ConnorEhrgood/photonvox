@@ -13,7 +13,8 @@
   no grant on gateway_push).
 - **sweep** (the worker, every 300 s; `manage gateway-sweep`), for each instance with a gateway: reads `/v1/status` into
   `pbx_instance.gateway_status` (a signed request, which also resets the gateway's max-silence clock); writes `app_device.last_seen_at` from
-  `/v1/devices/seen` when it moved 5 minutes or more, and signs out browser devices unseen for 30 days (`idle`); rebuilds every phone system
+  `/v1/devices/seen` when it moved 5 minutes or more, and signs out browser devices unseen for 30 days (`idle`); marks the phones it cannot
+  wake by push (`/v1/devices/unwakeable`) and signs out those gone for 30 days (`_unwakeable`); rebuilds every phone system
   and bumps those whose content hash differs from what was pushed (a missed bump, an expired tombstone) or whose revision on the gateway is
   not the one pushed (a gateway that lost its disk); then pushes them. A gateway that answers for another instance is trusted for nothing.
 - **delete_phone_system** drops a domain from its gateway (`set-gateway … off`, `demo remove`).
@@ -294,7 +295,7 @@ def revoke(s: Session, rows: Iterable[AppDevice], reason: str, label: str, sourc
     touched: Set[uuid.UUID] = set()
     for d in rows:
         d.revoked_at, d.revoked_reason, d.revoked_by_label = now, reason, label[:120]
-        d.wake, d.push_token_sealed = "none", ""      # a signed-out device keeps no push token
+        d.wake, d.push_token_sealed, d.push_token_sha256, d.unwakeable_at = "none", "", "", None      # a signed-out device keeps no push token
         audit.record(s, actor_id=None, actor_label=label, actor_source=source, action="device.revoked", tenant_id=d.tenant_id,
                      target_type="app_device", target_id=d.id, user_key=d.user_key, reason=reason)
         touched.add(d.phone_system_id)
@@ -340,6 +341,26 @@ def _seen(s: Session, instance: PbxInstance, phone_systems: List[PhoneSystem], s
     return {"seen_updated": updated, "unknown_devices": unknown, "idle_signed_out": len(idle)}
 
 
+def _unwakeable(s: Session, phone_systems: List[PhoneSystem], ids: List[str], now: datetime) -> Dict[str, int]:
+    """Which phones the gateway cannot wake by push, and since when: they ring only while their app is open, and their owner and admins read so. A phone
+    that registered a new address a moment ago is left for the next sweep (the list may be from before it). And the phones that are gone: the push
+    service no longer knows them and nothing was seen of them for IDLE, neither a connection nor a report. They are signed out, so they stop counting
+    against their line's devices. Never when the gateway cannot wake a single phone: then it lacks its push credential, and no phone is known to be gone."""
+    dead = set(ids)
+    woken = [d for d in s.execute(select(AppDevice).where(AppDevice.phone_system_id.in_([p.id for p in phone_systems]), AppDevice.revoked_at.is_(None),
+                                                          AppDevice.wake != "none").execution_options(populate_existing=True)).scalars()]
+    for d in woken:
+        if str(d.id) not in dead:
+            d.unwakeable_at = None
+        elif d.unwakeable_at is None and (d.push_updated_at is None or d.push_updated_at < now - SEEN_STEP):
+            d.unwakeable_at = now
+    cannot = [d for d in woken if d.unwakeable_at is not None]
+    gone = [d for d in cannot if max(d.last_seen_at or d.created_at, d.created_at, d.push_updated_at or d.created_at) < now - IDLE] if len(cannot) < len(woken) else []
+    bump_all(s, revoke(s, gone, "idle", "system", "system", now))
+    s.commit()
+    return {"unwakeable": len(cannot) - len(gone), "gone_signed_out": len(gone)}
+
+
 def sweep_instance(s: Session, instance: PbxInstance, make: Make = HttpGateway, now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or utcnow()
     out: Dict[str, Any] = {"instance": instance.name}
@@ -362,6 +383,13 @@ def sweep_instance(s: Session, instance: PbxInstance, make: Make = HttpGateway, 
         out.update(_seen(s, instance, phone_systems, client.seen(), now))
     except GatewayError as e:
         out["seen_error"] = str(e)
+    else:                               # only on what was just seen: a phone is not taken for gone on an old answer
+        try:
+            ids = client.unwakeable()
+            if ids is not None:         # (an older gateway cannot say)
+                out.update(_unwakeable(s, phone_systems, ids, now))
+        except GatewayError as e:
+            out["unwakeable_error"] = str(e)
     try:
         held: Optional[Dict[str, int]] = client.revisions()
     except GatewayError as e:

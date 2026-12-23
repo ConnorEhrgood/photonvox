@@ -8,6 +8,7 @@ import dataclasses
 import json
 import pathlib
 import time
+from datetime import datetime, timezone
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -15,6 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from app import devices
+
+NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 
 ROOT = pathlib.Path(__file__).resolve().parents[3] / "contract" / "calling" / "v1"
 VECTORS = json.loads((ROOT / "vectors.json").read_text())
@@ -54,6 +57,63 @@ def test_the_enroll_and_pair_strings_are_the_vectors_byte_for_byte(v):
 def test_the_sign_out_string_is_the_contracts():
     """contract/calling/v1 `sign_out` (December audit APP-4): what the Android app signs when its person signs out."""
     assert devices.sign_out_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", 1765900000) == "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000"
+
+
+def test_the_report_string_signs_the_sha256_of_the_texts_every_byte():
+    """contract/calling/v1 `report`: this text and this hash are the contract's vector (branch audit/vox-app)."""
+    text = ('{"v":1,"platform":"android","app_version":"0.1.0","events":[{"id":"e1","at":"2026-12-15T14:03:11.402Z","type":"emergency_dial",'
+            '"number":"emergency","route":"handoff","reason":"cellular","outcome":"dialer_opened"}]}')
+    assert devices.report_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", text, 1765900000) == (
+        "photonvox-report.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137\n1765900000")
+    r = devices.read_report(text, NOW)
+    [e] = r.events
+    assert (e.id, e.type, e.at.isoformat(), r.app_version, r.ring) == ("e1", "emergency_dial", "2026-12-15T14:03:11.402000+00:00", "0.1.0", None)
+    assert e.data == {"number": "emergency", "route": "handoff", "reason": "cellular", "outcome": "dialer_opened"}
+
+
+def report(*events, **top):
+    return devices.read_report(json.dumps({"v": 1, "platform": "android", "app_version": "0.1.0+abc", "events": list(events), **top}), NOW)
+
+
+def test_a_report_keeps_what_is_known_and_leaves_out_the_rest_without_refusing_it():
+    at = "2026-12-20T10:00:00.000Z"
+    r = report({"id": "n1", "at": at, "type": "emergency_notice", "version": "draft-2026-12-22", "note": "x"},
+               {"id": "d1", "at": at, "type": "emergency_dial", "number": "911", "route": "voip911", "reason": "no_service", "outcome": "call_placed",
+                "fallback": True, "location": {"lat": 1}},
+               {"id": "d2", "at": at, "type": "emergency_dial", "number": 911, "route": "+1 724 555 0100", "outcome": "Dialer failed!", "fallback": "yes"},
+               {"id": "x1", "at": at, "type": "something_newer", "anything": 1}, {"id": "n2", "at": at, "type": "emergency_notice", "version": "a b"},
+               {"id": "n3", "at": at, "type": "emergency_notice"}, {"id": "bad id!", "at": at, "type": "emergency_notice", "version": "1"},
+               {"at": at, "type": "emergency_notice", "version": "1"}, "not an event", {"id": "y", "type": ["emergency_dial"]})
+    assert [(e.id, e.type, e.data) for e in r.events] == [
+        ("n1", "emergency_notice", {"version": "draft-2026-12-22"}),
+        ("d1", "emergency_dial", {"route": "voip911", "reason": "no_service", "outcome": "call_placed", "fallback": True}),       # digits are never kept
+        ("d2", "emergency_dial", {})]
+    assert r.app_version == "0.1.0+abc" and r.ring is None
+    assert [report(app_version=v).app_version for v in (None, 7, "", "a b", "x" * 41)] == [None] * 5
+    many = report(*({"id": f"e{n}", "at": at, "type": "emergency_notice", "version": "1"} for n in range(30)))
+    assert [e.id for e in many.events] == [f"e{n}" for n in range(devices.REPORT_EVENTS)]
+
+
+def test_the_newest_ring_check_of_a_report_counts_and_its_codes_are_words():
+    def ring(at, *problems):
+        return {"id": f"r{at[:2]}", "at": f"2026-12-20T{at}:00Z", "type": "ring_check", "problems": list(problems)}
+    r = report(ring("10:00", "push"), ring("12:00", "notifications", "channel", "notifications", "No Sound", 5, None), ring("11:00"))
+    assert r.ring == (datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc), ("notifications", "channel")) and r.events == ()
+    assert report(ring("10:00")).ring == (datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc), ())           # nothing keeps it from ringing
+    assert report({"id": "r", "type": "ring_check", "problems": "none"}).ring is None
+
+
+@pytest.mark.parametrize("at", [None, 5, "yesterday", "2026-12-20T10:00:00", "2027-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "0001-01-01T00:00:00+23:59",
+                                "9999-12-31T23:59:59-23:59", "2026-13-40T00:00:00Z"])
+def test_a_time_that_cannot_be_right_is_the_time_it_arrived(at):
+    [e] = report({"id": "n", "at": at, "type": "emergency_notice", "version": "1"}).events
+    assert e.at == NOW
+
+
+@pytest.mark.parametrize("text", ["", "nope", "[]", "7", '{"v": 1}', '{"events": {}}', "[" * 100_000])
+def test_what_is_no_report_at_all_is_refused(text):
+    with pytest.raises(devices.BadReport):
+        devices.read_report(text, NOW)
 
 
 @pytest.mark.parametrize("v", [v for v in VECTORS["signatures"] if v["label"] == "push"], ids=lambda v: v["name"])

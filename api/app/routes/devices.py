@@ -10,8 +10,9 @@
   organization is suspended (deps.WHILE_SUSPENDED).
 - **Pairing** (`POST /devices/v1/pair`): no token; throttled per address and host-wide; every failure is the same 404.
 - **Waking by push** (A3, D14): an Android device may enroll or pair with a `push` registration (an FCM token) and later set a new one itself,
-  with `POST /devices/v1/self/push` and a proof signed by its own key; it signs itself out the same way (`/self/sign-out`). The token is kept
-  sealed, goes only to the gateway (inside the sealed snapshot), and is never in an answer, a log line or an audit row.
+  with `POST /devices/v1/self/push` and a proof signed by its own key; it signs itself out the same way (`/self/sign-out`), and tells what it
+  knows of itself (`/self/report`). The token is kept sealed, goes only to the gateway (inside the sealed snapshot), and is never in an answer, a
+  log line or an audit row. One phone, one address: registering it takes it from every other device.
 - **The gateway hears at once** (docs/A1-PLAN.md §8.4): every enrollment, pairing, sign-out, revocation and ended link marks the phone system
   due for its gateway and pushes it in a background task after the answer, so a signed-out device is refused within seconds. A push that
   fails stays due for the worker.
@@ -27,13 +28,14 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Any, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -43,11 +45,12 @@ from app.config import settings, ws_origin
 from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, current_person, require
 from app.document.model import PhoneSystem as Document, User
+from app.emergency import address_line
 from app.engine import service
 from app.gateway import hooks, sync as gateway
 from app.gateway.client import HttpGateway
-from app.models import (Access, AppDevice, EngineSecret, PairingCode, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, PhoneUserLink,
-                        Tenant, utcnow)
+from app.models import (Access, AppDevice, AppDeviceEvent, EmergencyLocation, EngineSecret, PairingCode, PbxInstance, Person, PhoneSystem,
+                        PhoneSystemVersion, PhoneUserLink, Tenant, utcnow)
 from app.routes.phone_system import _ps, _who
 from app.routes.tenants import visible_sites
 from app.throttle import Throttle
@@ -70,9 +73,10 @@ THROTTLES: Dict[str, Throttle] = {
     "pair_all": Throttle(600, 60),          # POST /devices/v1/pair, host-wide
     "pairing_make": Throttle(30, 3600),     # new codes, per organization
     "enroll": Throttle(20, 3600),           # enrollments, per person (their PhotonID subject)
-    "push_ip": Throttle(30, 60),            # POST /devices/v1/self/push and /self/sign-out, per address (an IPv6 /64)
-    "push_all": Throttle(600, 60),          # the same two, host-wide
+    "push_ip": Throttle(30, 60),            # POST /devices/v1/self/push, /self/sign-out and /self/report, per address (an IPv6 /64)
+    "push_all": Throttle(600, 60),          # the same three, host-wide
     "push_device": Throttle(20, 3600),      # a device's own token changes (FCM rotates a token rarely)
+    "report_device": Throttle(30, 3600),    # a device's own reports (one a day, and one or two for each 911 call); each of REPORT_MAX characters at most
 }
 
 
@@ -199,8 +203,14 @@ def _device(d: AppDevice) -> Dict[str, Any]:
     """A device as the people who may see it see it: never its key, only the key's first 8 hex digits to tell keys apart."""
     return {"id": str(d.id), "user": d.user_key, "site_id": str(d.site_id) if d.site_id else None, "person_id": str(d.person_id) if d.person_id else None,
             "enrolled_via": d.enrolled_via, "platform": d.platform, "model": d.model, "app_version": d.app_version, "label": d.label,
-            "key_hint": d.key_sha256[:8], "wake": d.wake, "push_updated_at": _iso(d.push_updated_at), "created_at": _iso(d.created_at), "last_seen_at": _iso(d.last_seen_at),
+            "key_hint": d.key_sha256[:8], "wake": d.wake, "unwakeable_at": _iso(d.unwakeable_at),
+            "ring": _ring(d), "push_updated_at": _iso(d.push_updated_at), "created_at": _iso(d.created_at), "last_seen_at": _iso(d.last_seen_at),
             "state": "active" if d.revoked_at is None else "signed_out", "revoked_at": _iso(d.revoked_at), "revoked_reason": d.revoked_reason}
+
+
+def _ring(d: AppDevice) -> Optional[Dict[str, Any]]:
+    """What the phone last said keeps it from ringing, and when; None: it never said."""
+    return {"problems": list(d.ring_problems or []), "checked_at": _iso(d.ring_checked_at)} if d.ring_checked_at else None
 
 
 def _revoke(d: AppDevice, reason: str, by_label: str) -> None:
@@ -211,8 +221,43 @@ def _drop_push(device_id: uuid.UUID) -> None:
     """A signed-out device keeps no push token (data minimization; the snapshot never sends one). The app role's column grant (0011) does not
     reach wake or the token, so this runs as the system, after the sign-out is committed."""
     with SystemSession() as s:
-        s.execute(update(AppDevice).where(AppDevice.id == device_id, AppDevice.revoked_at.is_not(None)).values(wake="none", push_token_sealed=""))
+        s.execute(update(AppDevice).where(AppDevice.id == device_id, AppDevice.revoked_at.is_not(None))
+                  .values(wake="none", push_token_sealed="", push_token_sha256="", unwakeable_at=None))
         s.commit()
+
+
+def _sole_push(s: Session, d: AppDevice, token: str) -> List[uuid.UUID]:
+    """A push address belongs to one phone, and to the device that registered it last: every other device that still holds it wakes nothing any more
+    (December audit APP-4: someone else signed in on the phone, and it went on ringing for the person before). In every organization, as the system.
+    Returns the phone systems to push to their gateways. A token set before migration 0028 has no hash yet: it is worked out here, once."""
+    sha = devices.token_sha256(token)
+    touched = []
+    for o in s.execute(select(AppDevice).where(AppDevice.id != d.id, AppDevice.revoked_at.is_(None), AppDevice.wake != "none",
+                                               AppDevice.push_token_sha256.in_((sha, ""))).order_by(AppDevice.id).with_for_update()).scalars():
+        if not o.push_token_sha256:
+            o.push_token_sha256 = devices.token_sha256(_sealed_token(o) or "")
+        if o.push_token_sha256 == sha:
+            _no_push(o)
+            audit.record(s, actor_id=None, actor_label="PhotonVox", actor_source="system", action="device.push_moved", tenant_id=o.tenant_id,
+                         target_type="app_device", target_id=o.id, user_key=o.user_key)
+            gateway.bump(s, o.phone_system_id)
+            touched.append(o.phone_system_id)
+    return sorted(set(touched), key=str)
+
+
+def _no_push(d: AppDevice) -> None:
+    d.wake, d.push_token_sealed, d.push_token_sha256, d.unwakeable_at = "none", "", "", None
+
+
+def _take_push(background: BackgroundTasks, make: gateway.Make, device_id: uuid.UUID, push: Optional["PushIn"]) -> None:
+    """After an enrollment that brought a push address (written by the person's own session, which reaches no other device)."""
+    if push is None:
+        return
+    with SystemSession() as s:
+        touched = _sole_push(s, s.get(AppDevice, device_id), push.token)
+        s.commit()
+    for ps_id in touched:
+        _push_soon(background, make, ps_id, marked=True)
 
 
 # ---- request bodies ------------------------------------------------------------------------------------------------------------------------
@@ -237,6 +282,8 @@ class DeviceIn(BaseModel):
     label: str = Field("", max_length=80, pattern=TEXT)
     proof: Proof
     push: Optional[PushIn] = None
+    # The version of the 911 notice the person confirmed before turning calls on (the web page; the phone app reports its own later). Kept.
+    emergency_notice: Optional[str] = Field(None, pattern=f"^{devices.NOTICE_VERSION_RE}$")
 
     @model_validator(mode="after")
     def _wakes(self) -> "DeviceIn":
@@ -270,6 +317,7 @@ def _wake(d: AppDevice, push: Optional[PushIn]) -> None:
     """A new device woken by push: its token sealed (never kept plain), its kind as `wake`. Nothing when it has none."""
     if push is not None:
         d.wake, d.push_token_sealed, d.push_updated_at = push.kind, crypto.seal(push.token), utcnow()
+        d.push_token_sha256, d.unwakeable_at = devices.token_sha256(push.token), None
 
 
 # ---- your lines, your company's people, your devices -------------------------------------------------------------------------------------------
@@ -354,6 +402,8 @@ def enroll_device(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depend
     audit.record(db, **_who(ctx), action="device.enrolled", target_type="app_device", target_id=d.id, user_key=body.user_key,
                  platform=body.platform, label=body.label, key_hint=sha[:8], **_woken(d))
     db.commit()
+    _take_push(background, make, d.id, body.push)
+    _keep_notice(d, body.emergency_notice)
     _push_soon(background, make, pub.ps.id)
     return {"device_id": str(d.id), "gateway_url": _device_url(pub), "line": {"user": body.user_key, "extension": user.extension, "name": user.name}}
 
@@ -377,7 +427,7 @@ def sign_out(device_id: uuid.UUID, background: BackgroundTasks, who: Who = Depen
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
         if d.revoked_at is None:
             _revoke(d, "signed_out", who.label)
-            d.wake, d.push_token_sealed = "none", ""
+            _no_push(d)
             audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="direct", action="device.signed_out", tenant_id=d.tenant_id,
                          target_type="app_device", target_id=d.id)
             gateway.bump(s, d.phone_system_id)
@@ -726,6 +776,8 @@ def pair_device(body: PairIn, background: BackgroundTasks, _throttled: None = De
                      target_type="app_device", target_id=d.id, user_key=row.user_key, platform=body.platform, pairing_code_id=row.id, **_woken(d))
         gateway.bump(s, row.phone_system_id)
         s.commit()
+        _take_push(background, make, d.id, body.push)
+        _keep_notice(d, body.emergency_notice)
         _push_soon(background, make, row.phone_system_id, marked=True)
         return {"device_id": str(d.id), "tenant_id": str(row.tenant_id), "gateway_url": _device_url(pub),
                 "line": {"user": row.user_key, "extension": user.extension, "name": user.name}}
@@ -784,13 +836,15 @@ def set_own_push(body: SelfPushIn, background: BackgroundTasks, _throttled: None
         changed = d.wake != body.push.kind or _sealed_token(d) != body.push.token
         d.push_proof_t = body.proof.t
         if changed:
-            d.wake, d.push_token_sealed, d.push_updated_at = body.push.kind, crypto.seal(body.push.token), utcnow()
+            _wake(d, body.push)
             audit.record(s, actor_id=None, actor_label="device", actor_source="device", action="device.push_updated", tenant_id=d.tenant_id,
                          target_type="app_device", target_id=d.id, user_key=d.user_key, kind=body.push.kind)
             gateway.bump(s, d.phone_system_id)
+        d.push_token_sha256 = devices.token_sha256(body.push.token)          # (also for the same token, set before there was a hash)
+        touched = _sole_push(s, d, body.push.token)
         s.commit()
-        if changed:
-            _push_soon(background, make, d.phone_system_id, marked=True)
+        for ps_id in {*touched, *([d.phone_system_id] if changed else [])}:
+            _push_soon(background, make, ps_id, marked=True)
         return {}
 
 
@@ -815,13 +869,80 @@ def sign_out_self(body: SelfSignOutIn, background: BackgroundTasks, _throttled: 
         if not devices.fresh(body.proof.t, time.time()):
             raise _refuse(*PUSH_REFUSALS["stale_proof"])
         _revoke(d, "signed_out", "the device")
-        d.wake, d.push_token_sealed = "none", ""
+        _no_push(d)
         audit.record(s, actor_id=None, actor_label="device", actor_source="device", action="device.signed_out", tenant_id=d.tenant_id,
                      target_type="app_device", target_id=d.id, user_key=d.user_key)
         gateway.bump(s, d.phone_system_id)
         s.commit()
         _push_soon(background, make, d.phone_system_id, marked=True)
         return {}
+
+
+class SelfReportIn(BaseModel):
+    device_id: uuid.UUID
+    report: str = Field(repr=False)
+    proof: Proof
+
+
+@pair.post("/self/report")
+def report_self(body: SelfReportIn, _throttled: None = Depends(_push_throttles)) -> Dict[str, Any]:
+    """What a phone tells about itself (December audit APP-2, APP-5, APP-7; contract/calling/v1 README): the 911 notice its person confirmed, that 911
+    was dialed in the app, and what keeps the phone from ringing. Authenticated by the device key alone, like `self/push`: the proof signs the SHA-256
+    of the report's text. Kept once per event id, so a report sent again changes nothing. Answers the address a 911 call from this line sends (none
+    without a validated one) and whether the gateway can wake the phone. 413 and 400 are for what would never be taken; the app drops those events."""
+    if len(body.report) > devices.REPORT_MAX:
+        raise _refuse(413, "too_large", f"A report has at most {devices.REPORT_MAX} characters.")
+    now = utcnow()
+    with SystemSession() as s:
+        d = s.execute(select(AppDevice).where(AppDevice.id == body.device_id, AppDevice.revoked_at.is_(None)).with_for_update()).scalar_one_or_none()
+        message = devices.report_string(str(body.device_id), body.report, body.proof.t).encode()
+        if d is None or not devices.verify(devices.parse_public_key(d.public_key)[0], message, body.proof.sig):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+        if not devices.fresh(body.proof.t, time.time()):
+            raise _refuse(*PUSH_REFUSALS["stale_proof"])
+        # Counted only for a report that held, as a push registration is.
+        if not THROTTLES["report_device"].allow(str(body.device_id)):
+            raise _too_many()
+        try:
+            report = devices.read_report(body.report, now)
+        except devices.BadReport as e:
+            raise _refuse(400, "bad_report", str(e)[0].upper() + str(e)[1:] + ".")
+        if report.app_version:
+            d.app_version = report.app_version
+        d.last_seen_at = now                       # it is there: a phone that rings by push may connect to the gateway only for a call
+        if report.ring is not None and (d.ring_checked_at is None or report.ring[0] >= d.ring_checked_at):
+            d.ring_checked_at, d.ring_problems = report.ring[0], list(report.ring[1])
+        _keep(s, d, report.events, now)
+        s.commit()
+        return {"emergency_address": _emergency_address(s, d), "wake": "fcm" if d.wake == "fcm" and d.unwakeable_at is None else "none"}
+
+
+def _keep(s: Session, d: AppDevice, events: Iterable[devices.Event], now: datetime) -> None:
+    """Each event once per (device, id), with whose device it was. (Inside a report the same id twice is the first one.)"""
+    for e in events:
+        s.execute(pg_insert(AppDeviceEvent).values(
+            device_id=d.id, event_id=e.id, tenant_id=d.tenant_id, person_id=d.person_id, user_key=d.user_key, platform=d.platform,
+            app_version=d.app_version, type=e.type, data=e.data, at=e.at, received_at=now).on_conflict_do_nothing(index_elements=["device_id", "event_id"]))
+
+
+def _keep_notice(d: AppDevice, version: Optional[str]) -> None:
+    """The 911 notice confirmed with an enrollment, kept like the one a phone reports."""
+    if version is not None:
+        now = utcnow()
+        with SystemSession() as s:
+            _keep(s, d, [devices.Event("enrolled", "emergency_notice", now, {"version": version})], now)
+            s.commit()
+
+
+def _emergency_address(s: Session, d: AppDevice) -> Optional[str]:
+    """What a 911 call from the device's line sends: the validated address of its user's site, on the published phone system."""
+    pub = _published(s, d.tenant_id)
+    user = pub.doc.users.get(d.user_key) if pub is not None and pub.doc is not None and pub.ps.id == d.phone_system_id else None
+    if user is None:
+        return None
+    loc = s.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == uuid.UUID(user.site), EmergencyLocation.status == "validated",
+                                                    EmergencyLocation.key == pub.doc.sites[user.site].emergency_location)).scalar_one_or_none()
+    return address_line(loc.address) if loc is not None else None
 
 
 def _sealed_token(d: AppDevice) -> Optional[str]:

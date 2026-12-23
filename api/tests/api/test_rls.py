@@ -41,7 +41,8 @@ def test_every_table_has_row_level_security_and_a_policy_for_the_system_role(db)
 # What the app role may see of each table, by design: tables with no policy for it are the system's own.
 # The API never reads SIP passwords or GDMS's credentials; audio is the worker's; what each gateway was sent is the worker's (docs/A1-PLAN.md
 # §8.1); the monitor's heartbeat is the monitor's and the worker's (docs/STEP5-PLAN.md §3.9: the Platform pane reads its lag through the system).
-SYSTEM_ONLY = {"sync_state", "alembic_version", "engine_secret", "speech_audio", "gateway_push", "gdms_connection", "monitor_state", "password_rotation", "carrier_connection"}
+SYSTEM_ONLY = {"sync_state", "alembic_version", "engine_secret", "speech_audio", "gateway_push", "gdms_connection", "monitor_state", "password_rotation", "carrier_connection",
+               "app_device_event"}
 
 
 def test_every_table_either_has_an_app_policy_or_is_deliberately_system_only(db):

@@ -116,6 +116,17 @@ def test_answers_are_read_strictly():
     assert g.delete_registry("a1.vox.test", INSTANCE, 8) == 8
 
 
+def test_which_phones_it_cannot_wake_is_a_list_or_not_known_from_an_older_gateway():
+    answers = iter([httpx.Response(200, json={"devices": ["d1"]}), httpx.Response(404, json={"error": "there is no such route"}),
+                    httpx.Response(200, json={"devices": [7]}), httpx.Response(500, json={"error": "no"})])
+    g = gateway(lambda request: next(answers))
+    assert g.unwakeable() == ["d1"] and g.unwakeable() is None
+    with pytest.raises(GatewayError, match="not understood"):
+        g.unwakeable()
+    with pytest.raises(GatewayError, match="HTTP 500"):
+        g.unwakeable()
+
+
 def test_refusals_are_one_plain_sentence_and_a_conflict_carries_the_gateways_revision():
     answers = iter([
         httpx.Response(409, json={"current": 12}),

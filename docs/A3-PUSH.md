@@ -67,7 +67,7 @@ and renewed in the background (`Run`), so no push waits for one. The message is
 | 200 | counted `sent` (or `canceled`) |
 | 5xx, 429, no answer | retried after 200 ms, then 600 ms (a `Retry-After` is honored up to 2 s, longer is not waited for); then `failed` |
 | 401 | one new access token at once (never a loop), then retried; a second 401 is `failed` |
-| 404 `UNREGISTERED` / `NOT_FOUND` | the token is dropped **in memory** (`invalid_tokens`): the device is unregistered from FreeSWITCH and nothing more is sent for that token until the registry carries another. It is not reported to vox-api (**TODO**: a `push_invalid` report or sweep; until then a restart or a new snapshot with the same token tries it once more) |
+| 404 `UNREGISTERED` / `NOT_FOUND` | the token is dropped **in memory** (`invalid_tokens`): the device is unregistered from FreeSWITCH and nothing more is sent for that token until the registry carries another. vox-api reads which devices these are every 5 minutes (`GET /v1/devices/unwakeable`; section 5). A restart or a new snapshot with the same token tries it once more |
 | 400, 403, other | rejected at once, not retried, the token kept |
 
 **Calls** (`internal/calls/push.go`). A device with `wake: fcm` and a token FCM still knows is kept registered with FreeSWITCH with **no
@@ -92,9 +92,16 @@ test for any). Counters are in `/v1/status` (section 3).
 
 ## 5. Not done, for the lead
 
-- vox-api is not told of a token FCM dropped (section 4); the demo does not need it.
-- An app idle for 30 days is not unregistered by the gateway (ARCHITECTURE §18a), and vox-api's 30-day sweep revokes only browsers; a dead
-  token ends its own registration (FCM says UNREGISTERED at the first call).
+- (Built 2026-12-23, December audit.) vox-api's sweep reads which phones the gateway cannot wake (`GET /v1/devices/unwakeable`) into
+  `app_device.unwakeable_at`; Users and My phone say "Can't be woken". A phone FCM no longer knows, and of which nothing was seen for 30 days (no
+  connection, no report, no new address), is signed out. Not when the gateway can wake no phone at all: then it lacks its credential.
+- (Built 2026-12-23.) A push address belongs to the device that registered it last: vox-api clears it from every other device, in every
+  organization (`device.push_moved` in the audit log).
+- (Built 2026-12-23.) A phone tells vox-api that its person confirmed the 911 notice, that 911 was dialed in the app, and what keeps it from ringing
+  (`POST /devices/v1/self/report`, contract/calling/v1 README). The first two are kept in `app_device_event` (never digits, never a location; no
+  end date yet), the last on the device. A 911 dial whose dialer did not open is staff's problem `app_dialer_failed`, emailed at once unless
+  `MONITOR_ALERTS=off`.
+- An app idle for 30 days is not unregistered by the gateway (ARCHITECTURE §18a) as long as FCM knows its address.
 - iOS (APNs VoIP) is the same interface (`push.Pusher`) with a second sender; `registry.schema.json`'s `push.kind` gets `apns` then.
 - Not run against Google: the first push to a real device is GATE A3's.
 

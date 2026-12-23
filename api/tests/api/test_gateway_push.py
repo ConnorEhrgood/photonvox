@@ -391,6 +391,53 @@ def test_the_sweep_signs_out_browsers_unseen_for_30_days_and_pushes_their_tombst
     assert (row_.actor_person_id, row_.actor_label, row_.actor_source, row_.detail["reason"]) == (None, "system", "system", "idle")
 
 
+def phone(client, world, token, sub="a-user", user_key="u-ada-front"):
+    link(client, world, user_key, sub)
+    r = enroll(client, world, sub, Dev(), user_key=user_key, platform="android", push={"kind": "fcm", "token": "TESTONLY-fcm-token-0000000000" + token})
+    assert r.status_code == 201, r.text
+    return r.json()["device_id"]
+
+
+def test_the_sweep_marks_phones_the_gateway_cannot_wake_and_signs_out_those_that_are_gone(client, world, ready, gateways):
+    """December audit VOX-B-14 (nobody learned that a phone's push address had died) and APP-4's 30-day rule."""
+    dead, live = phone(client, world, "a"), phone(client, world, "b", "a-admin", "u-ben-office")
+    assert "unwakeable" not in sweep(gateways)[0] and device(dead).unwakeable_at is None                    # an older gateway cannot say
+    ready.gw.unwakeable = [dead, str(uuid.uuid4())]
+    assert sweep(gateways)[0]["unwakeable"] == 0 and device(dead).unwakeable_at is None                     # registered a moment ago: the next sweep's
+    now = utcnow() + timedelta(minutes=10)
+    assert sweep(gateways, now)[0]["unwakeable"] == 1
+    assert device(dead).unwakeable_at == now and device(live).unwakeable_at is None and device(dead).revoked_at is None
+    sweep(gateways, now + timedelta(minutes=5))
+    assert device(dead).unwakeable_at == now                                                                # since when it is
+    ready.gw.unwakeable = []
+    sweep(gateways, now + timedelta(minutes=10))
+    assert device(dead).unwakeable_at is None                                                               # a new address, or the gateway knows better
+    # A month without a connection, a report or a new address: gone. One that was seen, or that the push service still knows, stays.
+    later = utcnow() + timedelta(days=31)
+    ready.gw.unwakeable, ready.gw.seen = [dead], {dead: registry.iso_ms(later - timedelta(days=29))}
+    assert sweep(gateways, later)[0]["gone_signed_out"] == 0
+    out = sweep(gateways, later + timedelta(days=2))[0]
+    assert (out["gone_signed_out"], out["unwakeable"], out["pushed"]) == (1, 0, 1)
+    assert device(dead).revoked_reason == "idle" and device(dead).push_token_sha256 == "" and device(live).revoked_at is None
+    assert dead in ready.gw.tombstones(ready.domain)
+
+
+def test_a_gateway_that_can_wake_no_phone_at_all_says_nothing_about_which_are_gone(client, world, ready, gateways):
+    """Without its push credential every phone reads as one it cannot wake: none of them is signed out for it."""
+    a, b = phone(client, world, "a"), phone(client, world, "b", "a-admin", "u-ben-office")
+    ready.gw.unwakeable = [a, b]
+    out = sweep(gateways, utcnow() + timedelta(days=40))[0]
+    assert (out["unwakeable"], out["gone_signed_out"]) == (2, 0) and device(a).revoked_at is None
+
+
+def test_an_answer_about_phones_that_is_not_understood_marks_nothing(client, world, ready, gateways, monkeypatch):
+    d = phone(client, world, "a")
+    ready.gw.unwakeable = [d]
+    ready.gw.unwakeable = {"not": "a list"}
+    out = sweep(gateways, utcnow() + timedelta(minutes=10))[0]
+    assert out["unwakeable_error"] == "the gateway's answer was not understood" and device(d).unwakeable_at is None and "pushed" in out
+
+
 def test_the_sweep_pushes_what_a_missed_bump_or_a_lost_disk_left_behind(client, world, ready, gateways):
     device_id = ada(client, world)
     assert sweep(gateways)[0]["due"] == 0                                                    # all current: nothing sent

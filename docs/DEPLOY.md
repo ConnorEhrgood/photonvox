@@ -243,7 +243,9 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
 ## The December audit's release (written 2026-12-23 on branch `audit/vox-web`; NOTHING in it has been run)
 
 API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
-`alembic_version`). The migration only adds: the version before runs beside it and after it. `scripts/deploy.sh` as always: it migrates first.
+`alembic_version`) and **migration 0028** (what a phone tells about itself: the table `app_device_event`, four columns on `app_device`, the problem
+kind `app_dialer_failed`). Both only add: the version before runs beside them and after them. `scripts/deploy.sh` as always: it migrates first. The
+gateway and the phone app may come before or after, in any order: each works without the others' new parts.
 
 **Before** (reads only):
 1. The settings the new behavior depends on, set or not (never their value): `for k in MONITOR_ALERTS OPS_ALERT_EMAIL HTC_E911_EMAIL; do ssh prod
@@ -268,8 +270,11 @@ names only `photonvox.emergency` and its details (1 dial plan and 10 of its deta
 Overview shows nothing else waiting, `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
 twelve times. Then `manage drift $HUEPC`: empty again. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
 
-**The way back:** the images before, as for any release. Then, before its monitor runs for long: `ssh prod "$VOX exec -T api alembic downgrade 0026"` with
-this release's image first (it deletes the `change_stuck` problems, for which the monitor before has no words, and the column). A phone system
+**The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
+thing first: the monitor before has no words for the two new kinds of problem. So stop this release's monitor and worker, delete those problems, then
+start the images before: `ssh prod "$VOX stop monitor worker"`, `ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -c \"delete from problem where
+kind in ('change_stuck', 'app_dialer_failed')\""`. **Never `alembic downgrade`:** below 0028 it drops `app_device_event`, which holds each person's kept
+confirmation of the 911 notice. A phone system
 published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
 
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)

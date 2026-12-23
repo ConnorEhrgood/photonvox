@@ -667,6 +667,7 @@ at `OPS_ALERT_EMAIL`.
 | PhotonVox unable to see an engine; a restart that recovers | **never** (phones read "unknown"; customers are never told their phones are down) | yes |
 | Registrations collapsing, or sites of two organizations dropping together (PhotonVox's inferences) | held for the grace, then each site by its own rule in words that blame neither the site nor the engine (STEP5-PLAN WP1, departure (2): for the lead or Connor) | at once |
 | A change that did not go through: a publish or its put-back, a phone's enrollment, pushes to the app's gateway | the page says so | at once |
+| 911 dialed in the app, and the phone's own dialer did not open (the phone's report) | no | at once |
 | Anything of the demo organization or a simulated engine | shown, never mailed | never mailed |
 
 Acknowledging a problem (with a note), snoozing a site (at most a week) and an engine's maintenance window (staff) hold partners' email,
@@ -1172,8 +1173,8 @@ and the gateway already stands where Kamailio would. When FreeSWITCH sends an IN
 
 **Registration model and battery:** the device holds **no standing connection** when the app is in the background: no SIP keep-alives, no
 open socket. The gateway keeps the device's registration to FreeSWITCH alive for it. The phone wakes only for a push, so the battery cost of
-the app at rest is close to nothing. A device that has not been seen for 30 days is unregistered at FreeSWITCH (so it is not rung) until it
-opens the app again. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
+the app at rest is close to nothing. A phone the push service no longer knows is unregistered at FreeSWITCH (so it is not rung) and its page
+says "Can't be woken"; with nothing seen of it for 30 days it is signed out. A browser not seen for 30 days is signed out too. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
 
 ### 911 from the app (decision 23, as Connor decided it on 2026-11-13)
 

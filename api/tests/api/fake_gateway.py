@@ -112,6 +112,7 @@ class FakeGateway:
         self.down = False
         self.fail_next: List[int] = []                       # statuses to answer the next signed requests with
         self.seen: Dict[str, str] = {}
+        self.unwakeable: Optional[List[str]] = None          # None: an older gateway, which has no such route
         self.answer_for: Optional[str] = None                # the instance id its status names (another one's, to test the check)
         self.lock = threading.Lock()
 
@@ -179,6 +180,8 @@ class FakeGateway:
             return self._json(200, {"domains": {d: h["revision"] for d, h in self.held.items() if h["snapshot"] is not None}})
         if method == "GET" and path == "/v1/devices/seen":
             return self._json(200, self.seen)
+        if method == "GET" and path == "/v1/devices/unwakeable" and self.unwakeable is not None:
+            return self._json(200, {"devices": self.unwakeable})
         if method in ("PUT", "DELETE") and path.startswith("/v1/registry/"):
             return (self._put if method == "PUT" else self._delete)(path[len("/v1/registry/"):], body)
         return self._json(404, {"error": "there is no such route"})

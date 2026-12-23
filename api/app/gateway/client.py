@@ -13,7 +13,7 @@ once a pass, so a tick waits on at most one such request for each gateway.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 import httpx
@@ -71,7 +71,7 @@ def admin_url_problem(url: str) -> Optional[str]:
 
 
 class HttpGateway:
-    """One gateway's admin API: `put_registry`, `delete_registry`, `revisions`, `status`, `seen`."""
+    """One gateway's admin API: `put_registry`, `delete_registry`, `revisions`, `status`, `seen`, `unwakeable`."""
 
     def __init__(self, url: str, secret: str, client: Optional[httpx.Client] = None) -> None:
         problem = admin_url_problem(url)
@@ -137,6 +137,19 @@ class HttpGateway:
         if not all(isinstance(k, str) and isinstance(v, str) for k, v in seen.items()):
             raise GatewayError("the gateway's answer was not understood")
         return dict(seen)
+
+
+    def unwakeable(self) -> Optional[List[str]]:
+        """GET /v1/devices/unwakeable: the active devices it is to wake by push and cannot. None from an older gateway, which has no such answer."""
+        try:
+            got = self._answer(self._call("GET", "/v1/devices/unwakeable"), "devices")["devices"]
+        except GatewayError as e:
+            if e.status == 404:
+                return None
+            raise
+        if not isinstance(got, list) or not all(isinstance(x, str) for x in got):
+            raise GatewayError("the gateway's answer was not understood")
+        return got
 
 
 def _is_int(v: Any) -> bool:

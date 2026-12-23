@@ -42,8 +42,9 @@ from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.document.validate import emergency_caller_id
 from app.emergency import not_checked, unsent
-from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, Enrollment,
-                        GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
+from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, CarrierConnection, EmergencyLocation, EmergencyNumber,
+                        EndpointStatus, Enrollment, GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem,
+                        PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
 from app.phones import enroll
 
@@ -117,6 +118,7 @@ class Outbox:
             self._addresses(now)
             self._carrier(now)
             self._changes(now)
+            self._dials(now)
         with self.sessions() as db:
             rows = self._candidates(db, now)
             items = [item(r) for r in rows]
@@ -447,6 +449,37 @@ class Outbox:
                            f"system{'s' if len(gs) != 1 else ''} (a sign-out waits there too): {_untold(gs[0].error)}.", self.failing[i], instance_id=str(i),
                            data={"phone_systems": len(gs)}) for i, gs in sorted(failing.items(), key=lambda kv: names[kv[0]])
                 if now - self.failing[i] >= GATEWAY_AFTER]
+
+    # ---- 911 dialed in the app where the phone's own dialer did not open (app_dialer_failed: no cycle owns it either) ----
+
+    def _dials(self, now: datetime) -> None:
+        """Staff's problem for each 911 dial a phone reported whose own dialer could not be opened (December audit APP-7), told at once like all of 911 and
+        put away an hour later: nobody can put it right after the fact, but the phone needs looking at. Not for the demo organization."""
+        with self.sessions() as db:
+            wants = []
+            for e, d, org in db.execute(select(AppDeviceEvent, AppDevice, Tenant.name).join(Tenant, Tenant.id == AppDeviceEvent.tenant_id)
+                                        .outerjoin(AppDevice, AppDevice.id == AppDeviceEvent.device_id)
+                                        .where(AppDeviceEvent.type == "emergency_dial", AppDeviceEvent.data["outcome"].astext == "dialer_failed",
+                                               AppDeviceEvent.received_at > now - alerts.EMERGENCY_LOOKBACK, Tenant.demo.is_(False))).all():
+                doc = self._doc(db, str(e.tenant_id))
+                user = doc.users.get(e.user_key) if doc is not None else None
+                who = f"{user.name} ({user.extension})" if user is not None else e.user_key
+                what = "933 (the address test)" if e.data.get("number") == "test_933" else "a test number" if e.data.get("number") == "test_number" else "911"
+                phone = alerts.clean(d.model or d.label, 80) if d is not None else ""
+                then = ("PhotonVox placed the call instead. Ask whether it went through, and look at that phone." if e.data.get("fallback") is True else
+                        "PhotonVox did not place the call either: the app said to call from another phone. Check on the caller, and look at that phone.")
+                wants.append(rules.Want("app_dialer_failed", f"dial:{e.device_id}:{e.event_id}", f"{what} was dialed in the PhotonVox app on {who}'s phone"
+                                        f"{f' ({phone})' if phone else ''}, and the phone's own dialer could not be opened. {then}", min(e.at, now),
+                                        tenant_id=str(e.tenant_id), site_id=str(d.site_id) if d is not None and d.site_id else None,
+                                        data={"device": str(e.device_id), **e.data}))
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind == "app_dialer_failed", MonitorProblem.closed_at.is_(None))).scalars().all()
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)
+            changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
+            if changed:
+                db.execute(update(MonitorProblem), changed)
+            if t.opened:
+                db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
+            db.commit()
 
     # ---- the staff daily summary ----
 

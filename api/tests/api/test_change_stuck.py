@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 
 from app.config import settings
 from app.db import SystemSession
-from app.models import Enrollment, GatewayPush, MonitorProblem, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant
+from app.models import AppDevice, AppDeviceEvent, Enrollment, GatewayPush, MonitorProblem, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant
 from app.monitor import outbox as outbox_mod
 from app.phones import enroll
 from tests.api.test_alerts_sweep import Box, alerting, flush, mails  # noqa: F401
@@ -148,3 +148,57 @@ def test_with_alerts_off_the_problem_is_still_opened_and_nothing_is_sent(alertin
     failed_publish(o, "publish failed: x (contact Photon)")
     o.run(0, 60)
     assert len(stuck()) == 1 and flush(o) == []
+
+
+# ---- 911 dialed in the app where the phone's own dialer did not open (app_dialer_failed; December audit APP-7) ----
+
+def dial(o, event_id, received, outcome="dialer_failed", number="emergency", user_key="101", device=True, **more):
+    with SystemSession() as s:
+        d = AppDevice(id=uuid.uuid4(), tenant_id=o.a.tenant_id, phone_system_id=o.a.id, user_key=user_key, site_id=uuid.UUID(o.world.a1), person_id=uuid.uuid4(),
+                      enrolled_via="photonid", public_key="k", key_sha256=uuid.uuid4().hex * 2, platform="android", model="Pixel 8")
+        if device:
+            s.add(d)
+        s.add(AppDeviceEvent(device_id=d.id, event_id=event_id, tenant_id=o.a.tenant_id, user_key=user_key, platform="android", type="emergency_dial",
+                             data={"number": number, "route": "handoff", "outcome": outcome, **more}, at=received, received_at=received))
+        s.commit()
+        return d.id
+
+
+def test_a_dialer_that_did_not_open_for_911_is_told_to_staff_at_once_and_only_once(alerting):
+    o = alerting
+    key = next(iter(o_users(o)))
+    o.run(0, 15)
+    dial(o, "e0", at(20), outcome="dialer_opened")
+    d = dial(o, "e1", at(20), user_key=key[0], fallback=True)
+    o.run(30, 90)
+    [p] = problems(kind="app_dialer_failed")
+    assert (p.subject, p.audience, str(p.tenant_id), str(p.site_id)) == (f"dial:{d}:e1", "staff", o.world.a, o.world.a1)
+    assert p.words == (f"911 was dialed in the PhotonVox app on {key[1]}'s phone (Pixel 8), and the phone's own dialer could not be opened. "
+                       "PhotonVox placed the call instead. Ask whether it went through, and look at that phone.")
+    [(to, subject, _body)] = flush(o)
+    assert (to, subject) == ("ops@photon.test", "PhotonVox (staff): Cedar Works: a phone's dialer did not open for 911")
+    assert [m.exempt for m in mails()] == [True]                               # 911: no ceiling holds it back
+    o.run(105, 4500)
+    assert problems(kind="app_dialer_failed") == [] and flush(o) == []         # an hour later it is put away, and there is no "back to normal"
+
+
+def o_users(o):
+    doc = doc_a(o.world)
+    return [(k, f"{u['name']} ({u['extension']})") for k, u in doc["users"].items()]
+
+
+def test_a_test_dial_a_device_since_gone_and_the_demo(alerting):
+    o = alerting
+    dial(o, "e1", at(0), number="test_933", user_key="u-gone", device=False)
+    dial(o, "e2", at(0), number="test_number")
+    o.run(15, 30)
+    words = sorted(p.words.split(",")[0] for p in problems(kind="app_dialer_failed"))
+    assert words == ["933 (the address test) was dialed in the PhotonVox app on u-gone's phone", "a test number was dialed in the PhotonVox app on 101's phone (Pixel 8)"]
+    assert all(p.words.endswith("PhotonVox did not place the call either: the app said to call from another phone. Check on the caller, and look at that phone.")
+               for p in problems(kind="app_dialer_failed"))                    # nobody got that call: the words say so
+    with SystemSession() as s:
+        s.execute(update(Tenant).where(Tenant.id == uuid.UUID(o.world.a)).values(demo=True))
+        s.commit()
+    dial(o, "e3", at(40))
+    o.run(105, 120)
+    assert not [p for p in problems(kind="app_dialer_failed") if p.subject.endswith(":e3")]

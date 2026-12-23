@@ -224,7 +224,7 @@ from app.gateway import hooks, registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.gdms import credentials as gdms_credentials
 from app.gdms.client import GdmsClient
-from app.models import (AppDevice, Base, CarrierRequest, EmergencyLocation, EmergencyNumber, Enrollment, EngineObject, EngineSecret, GatewayPush,
+from app.models import (AppDevice, AppDeviceEvent, Base, CarrierRequest, EmergencyLocation, EmergencyNumber, Enrollment, EngineObject, EngineSecret, GatewayPush,
                         HeldNumber, PairingCode, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, PhoneUserLink, Site, Tenant,
                         utcnow)
 from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
@@ -406,7 +406,7 @@ def _demo_remove(s, connect: service.Connect, make: gateway.Make = HttpGateway) 
     # and they must not come back with it.
     for model in (PhoneSystemVersion, EngineObject, EngineSecret, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
         s.execute(delete(model).where(model.phone_system_id == ps.id))
-    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation):
+    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation, AppDeviceEvent):
         s.execute(delete(model).where(model.tenant_id == ps.tenant_id))
     # The organization's numbers go, except those held through a carrier with an API (Telnyx): they cost money and are registered there. The carrier
     # override (`phone_system_carrier`, keyed by the organization) is not touched either: the phone system built again for the organization uses it.
