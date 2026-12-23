@@ -564,7 +564,12 @@ func TestScenario08OwnershipAcrossTwoDevices(t *testing.T) {
 	leg.Bye()
 	b.next(d1, "bye")
 	// Once ended, the call is call_gone to its own device, and still unknown_call to the other: an id cannot be probed.
+	// (The device hears "bye" a moment before the call is put away; a hang-up in between is taken, and changes nothing.)
 	a, _ = d1.Request(context.Background(), protocol.Bye{CallID: r1.CallID})
+	for until := time.Now().Add(5 * time.Second); a.OK && time.Now().Before(until); {
+		time.Sleep(time.Millisecond)
+		a, _ = d1.Request(context.Background(), protocol.Bye{CallID: r1.CallID})
+	}
 	ackErr(t, a, protocol.ErrCallGone)
 	a, _ = d2.Request(context.Background(), protocol.Bye{CallID: r1.CallID})
 	ackErr(t, a, protocol.ErrUnknownCall)
