@@ -163,6 +163,24 @@ def test_a_failing_sender_is_tried_again_with_a_growing_wait_then_marked_failed(
     assert o.outbox.send_due(t + timedelta(days=1)) == 0                    # failed is final: the daily summary lists it
 
 
+def test_911_email_outlasts_a_mail_service_that_is_down_for_hours(alerting, engine_db):
+    """Reviewed 2026-12-23: after a quarter of an hour it was given up like any other."""
+    o = alerting
+    owner, _ = engine_db
+    o.run(0, 15)
+    record(owner, o.a, "102", "911", 20, 25)
+    o.run(30, 60)
+    o.box.fail = ConnectionError("no route")
+    t = o.clock.t
+    end = t + timedelta(hours=5)
+    while t < end:
+        assert o.outbox.send_due(t) == 0
+        t = min(m.next_at for m in mails(status="queued"))
+    o.box.fail = None
+    assert o.outbox.send_due(end + timedelta(hours=1)) == 2 and {to for to, _s, _b in o.box.sent} == {"tech@example.com", "ops@photon.test"}
+    assert sum(alerts.retry_wait(n) for n in range(1, alerts.TRIES_911)) == pytest.approx(86400, rel=0.1)
+
+
 def test_a_sender_that_hangs_never_delays_the_collection(alerting):
     o = alerting
     gate, entered = threading.Event(), threading.Event()

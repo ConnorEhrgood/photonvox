@@ -8,7 +8,7 @@
   (alerts.summary). It never sends.
 - **The sender** (`Outbox.send_due`, on a thread of its own while this monitor holds the lock): every queued email whose time has come is
   sent through mail.alert (the alert stream; MAIL_SINK in development) and committed as sent at once. A failure is tried again after a
-  growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times, then failed (the daily summary lists it). A person
+  growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times (911 email TRIES_911), then failed (the daily summary lists it). A person
   whose access has ended meanwhile (to any organization the email is about) is not mailed, and what is queued goes only as the mode now
   allows (alerts switched off send nothing more; the shadow week, Photon staff's, and 911 email to the addresses an organization set). So a
   slow or failing mail service never delays the collection, a monitor stopped between recording and sending sends after its restart, once,
@@ -579,7 +579,7 @@ class Outbox:
         with self.sessions() as db:
             row = db.get(AlertMail, mid)
             row.tries += 1
-            if row.tries >= alerts.TRIES_MAX:
+            if row.tries >= (alerts.TRIES_911 if row.exempt else alerts.TRIES_MAX):
                 row.status, row.reason = "failed", f"Failed {row.tries} times: {type(e).__name__}"[:200]
             else:
                 row.next_at = at + timedelta(seconds=alerts.retry_wait(row.tries))

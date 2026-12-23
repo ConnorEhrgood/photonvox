@@ -61,7 +61,8 @@ STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", 
 NUMBERS_SHOWN = frozenset({"e911_lost"})
 RECOVERED = "recovered"                          # rules.track's close reason after RECOVER_AFTER of good state
 SNOOZE_MAX = timedelta(days=7)                   # a site's alerts are snoozed for a week at most: never forever by mistake
-RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries, then failed
+RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries (a quarter of an hour), then failed
+TRIES_911 = 28                                   # 911 email is tried for about a day: a mail service that is down for an hour must not lose it
 RECOVERY_LOOKBACK = timedelta(days=1)            # a recovery not recorded within a day (the monitor stopped) is not sent late
 EMERGENCY_LOOKBACK = timedelta(hours=1)          # a 911 call's problem closed this recently and never announced is still mailed
 DIGEST_TZ = ZoneInfo("America/New_York")         # the staff daily summary, after DIGEST_HOUR there
