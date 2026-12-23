@@ -10,7 +10,7 @@
 #   - the database as it is: /opt/photon/backups/vox-deploy/<UTC time>-<commit that runs now>.dump.enc, sealed to the backup certificate like the
 #     nightly backup (backup-host.sh; the private key is not on the host), the newest five. No dump, no deploy;
 #   - the images that run now, as photonvox-api:previous and photonvox-web:previous (a deploy of the same commit again leaves them alone, and so does
-#     one after a deploy that failed: only an image whose container is healthy is a way back).
+#     one after a deploy that failed: an image whose container is not healthy never takes the place of one that was).
 # After the build it asks the new version whom PUBLISH_HOLD in the host's .env holds (docs/DEPLOY.md, "Holding an organization's changes")
 # and stops when an entry holds nobody, or the line is there and empty: a hold that was mistyped must be found before the version it is meant for starts.
 # While the new version starts the old one is stopped already, during the migrations too (Compose replaces the containers first; seen on LXC 800,
@@ -55,10 +55,14 @@ rsync -az --delete --exclude '/.env*' "$TMP/" "$HOST:$DEST/"
 # Build first, then wait until no version is being published before the worker is recreated (audit VOX-B-6): a publish cut off half-way
 # leaves the phone system to be published again. An older image without `manage busy` cannot say: then the deploy goes ahead (as before).
 echo "== the build"
-on <<REMOTE || { echo "NOT deployed: the build failed (above). The version that ran before still runs" >&2; exit 1; }
+on <<REMOTE || { echo "NOT deployed: the build failed, or the images that run now could not be kept (above). The version that ran before still runs" >&2; exit 1; }
 for s in api web; do   # the images in use, not the :dev tag, which a deploy that failed later has already moved
   img=\$(docker inspect -f '{{.Image}}' photonvox-\$s-1 2> /dev/null) || continue
-  [ "\$(docker inspect -f '{{.State.Health.Status}}' photonvox-\$s-1 2> /dev/null)" = healthy ] || { echo "\$s is not healthy now: photonvox-\$s:previous stays what it was"; continue; }
+  for i in \$(seq 1 30); do h=\$(docker inspect -f '{{.State.Health.Status}}' photonvox-\$s-1 2> /dev/null || true); [ "\$h" = starting ] || break; sleep 3; done
+  # Kept now or never: once the build below moves the tag, a newer Docker drops the image, though its container still runs (seen on LXC 800, 2026-12-23).
+  if [ "\$h" != healthy ] && docker image inspect photonvox-\$s:previous > /dev/null 2>&1; then
+    echo "\$s is not healthy now: photonvox-\$s:previous stays what it was"; continue
+  fi
   [ "\$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' photonvox-\$s-1)" = "$SHA" ] || docker tag "\$img" photonvox-\$s:previous
 done
 cd $DEST; log=\$(mktemp); trap 'rm -f \$log' EXIT

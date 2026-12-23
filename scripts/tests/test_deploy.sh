@@ -30,6 +30,7 @@ case "$*" in
   "container inspect"*) [ -e "$H/run/${3}" ] ;;
   "inspect -f {{.Image}}"*) cat "$H/run/$4" ;;
   "inspect -f {{.State.Health.Status}}"*) cat "$H/health" 2> /dev/null || echo healthy ;;
+  "image inspect"*) [ -e "$H/tags/$3" ] ;;
   "inspect -f {{index"*) [ -e "$H/run/${*: -1}" ] || exit 1; label "$(cat "$H/run/${*: -1}")" ;;
   "tag "*) echo "$2" > "$H/tags/${3//\//_}" ;;
   "exec photonvox-db-1"*) [ "$FAIL" = dump ] && { echo "pg_dump: error" >&2; exit 1; }
@@ -92,8 +93,9 @@ is "a line that holds nobody stops the deploy" [ "$code" != 0 ]; is "  and says 
 host; echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy
 is "  asked of the new build, before it starts" [ "$(grep -n 'publish-hold' "$H/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n ' up -d' "$H/calls" | tail -1 | cut -d: -f1)" ]
 
-host; echo starting > "$H/health"; deploy          # after a deploy that failed: what is there never ran, so it is no way back
-is "a container that is not healthy" [ "$code" = 0 ]; is "  never becomes the way back" [ -z "$(ls "$H/tags")" ]; is "  and it says so" says "photonvox-api:previous stays what it was"
+host; echo starting > "$H/health"; echo img-good > "$H/tags/photonvox-api:previous"; deploy          # after a deploy that failed: what is there never ran
+is "a container that is not healthy" [ "$code" = 0 ]; is "  never takes the place of the way back" [ "$(cat "$H/tags/photonvox-api:previous")" = img-good ]
+is "  and it says so" says "photonvox-api:previous stays what it was"; is "  but where there is none it is kept" [ "$(cat "$H/tags/photonvox-web:previous")" = img-old ]
 
 host first; deploy
 is "a first deploy has nothing to back up" [ "$code" = 0 ]; is "  and says so" says "nothing to back up"
