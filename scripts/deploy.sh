@@ -10,6 +10,8 @@
 #   - the database as it is: /opt/photon/backups/vox-deploy/<UTC time>-<commit that runs now>.dump.enc, sealed to the backup certificate like the
 #     nightly backup (backup-host.sh; the private key is not on the host), the newest five. No dump, no deploy;
 #   - the images that run now, as photonvox-api:previous and photonvox-web:previous (a deploy of the same commit again leaves them alone).
+# After the build it asks the new version whom PUBLISH_HOLD in the host's .env holds (docs/DEPLOY.md, "Holding an organization's changes")
+# and stops when an entry holds nobody: a hold that was mistyped must be found before the version it is meant for starts.
 # Way back, printed when a check fails: the previous images, without the migrate service (it does not know newer migrations; the old code runs
 # on them as long as they only add). A migration that changed data needs the dump too.
 set -euo pipefail
@@ -57,6 +59,12 @@ done
 cd $DEST; log=\$(mktemp); trap 'rm -f \$log' EXIT
 BUILD_SHA=$SHA $C build < /dev/null > \$log 2>&1 || { tail -n 40 \$log >&2; exit 1; }
 tail -n 3 \$log
+REMOTE
+echo "== whose changes are held (PUBLISH_HOLD)"
+on <<REMOTE || { echo "NOT deployed: PUBLISH_HOLD in $DEST/.env has an entry that holds nobody, or could not be read (above). The version that ran before still runs" >&2; exit 1; }
+cd $DEST
+if ! grep -q '^PUBLISH_HOLD=.' .env; then echo "nobody's: every phone system takes this version's changes with its next publish, whoever publishes"; exit 0; fi
+$C run --rm --no-deps -T worker python -m app.manage publish-hold < /dev/null
 REMOTE
 for i in $(seq 1 60); do
   n=$(ssh "$HOST" "cd $DEST && $C exec -T worker python -m app.manage busy" 2>/dev/null) || { echo "the running worker cannot say whether it is publishing: going ahead"; break; }

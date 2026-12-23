@@ -39,6 +39,7 @@ case "$*" in
   *" up -d"*) [ "$FAIL" = migrate ] && { echo "service migrate didn't complete"; exit 1; }
               for s in api worker monitor web; do cp "$H/dev" "$H/run/photonvox-$s-1"; done; touch "$H/run/photonvox-db-1"; echo started ;;
   *"app.manage busy"*) echo 0 ;;
+  *" run --rm --no-deps -T worker python -m app.manage publish-hold") [ "$FAIL" = hold ] && { echo '{"no_phone_system": ["x"]}'; exit 1; }; echo '{"held": ["the church"]}' ;;
   *"{{.Health}}' monitor"*|*"{{.Health}} monitor"*) echo healthy ;;
   *) ;;
 esac
@@ -78,11 +79,18 @@ is "the same commit again" [ "$code" = 0 ]; is "  keeps the older images as prev
 for i in 1 2 3 4 5 6; do touch -d "-$i hour" "$H/opt/photon/backups/vox-deploy/2026010${i}T000000Z-x.dump.enc"; done; deploy
 is "only the newest five dumps stay" [ "$(dumps)" = 5 ]
 
+host; deploy
+is "without a hold it says that nobody is held" says "nobody's: every phone system takes this version's changes"
+is "  and asks nothing" not grep -q 'publish-hold' "$H/calls"
+host; echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy
+is "with one it says who is held" says "the church"; is "  and deploys" [ "$code" = 0 ]
+is "  asked of the new build, before it starts" [ "$(grep -n 'publish-hold' "$H/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n ' up -d' "$H/calls" | tail -1 | cut -d: -f1)" ]
+
 host first; deploy
 is "a first deploy has nothing to back up" [ "$code" = 0 ]; is "  and says so" says "nothing to back up"
 
 stops() {   # stops <what fails> <what it says> <commands never reached> [way back]
-  host; deploy "$1"
+  host; [ "$1" = hold ] && echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy "$1"
   is "$1: exits with an error" [ "$code" != 0 ]
   is "$1: never says deployed" not grep -q "^deployed" <<<"$out"
   is "$1: says why" says "$2"
@@ -93,6 +101,7 @@ stops dump      "NOT deployed: the database could not be backed up first" '^rsyn
 stops emptydump "the dump is too small to be a database" '^rsync'
 is "emptydump: leaves no half dump behind" [ "$(dumps)" = 0 ]
 stops build     "the build broke here" ' up -d'
+stops hold      "PUBLISH_HOLD in /opt/photon/vox/.env has an entry that holds nobody" ' up -d'
 stops migrate   "service migrate didn't complete" 'monitor$' back
 stops oldimage  "api runs an image without a commit, not $SHA" 'NEVER' back
 stops answer    "but PhotonVox does not answer" 'NEVER' back
