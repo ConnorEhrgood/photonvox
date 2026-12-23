@@ -23,6 +23,7 @@ import socket
 import threading
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any, Callable, Collection, ContextManager, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
@@ -809,10 +810,28 @@ def _standard_apps() -> List[str]:
     return sorted({d["row"]["app_uuid"] for v in defaults.CONTRACTS for d in defaults.contract_for(v)["dialplans"]})
 
 
-def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[str] = (), domain_name: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+def _as_written(h: Mapping[str, Any], w: Mapping[str, Any], digest: str) -> bool:
+    """Whether the engine's row `h` is still what the last publish wrote (`digest`, its fingerprint in the manifest). The build `w` made now lends the
+    types a database read loses, column by column; a column that differs is tried as the builder would have written it."""
+    def typed(v: Any) -> Any:
+        if isinstance(v, Decimal) and v == int(v):
+            return int(v)
+        return v if v is None or isinstance(v, (bool, int, str)) else str(v)
+    same = {c: v for c, v in w.items() if c in fusionpbx.AUDIT or isinstance(v, fusionpbx.Secret) or norm(h.get(c)) == norm(v)}
+    other = {c: typed(h.get(c)) for c in w if c not in same}
+    switches = {c: norm(v) for c, v in other.items()}               # (FusionPBX's text switches: "true" was written as a boolean)
+    return digest in (fusionpbx.row_hash({**same, **other}), fusionpbx.row_hash({**same, **switches}))
+
+
+def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[str] = (), domain_name: Optional[str] = None,
+            written: Optional[Mapping[str, str]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """What differs on the engine from a build: PhotonVox's columns of each row it wrote (changed, or the row missing), the switched-off features,
     the domain itself (its row missing, renamed or switched off, given its name), and rows added by hand (listed, never touched). `known`:
-    "table:id" of rows that are not PhotonVox's but are not news either (a taken-over domain's hand-built rows, watched by their hashes)."""
+    "table:id" of rows that are not PhotonVox's but are not news either (a taken-over domain's hand-built rows, watched by their hashes).
+    `written`: what the last publish wrote ("table:id" -> fingerprint, the manifest). A row that is still exactly that, or that it never wrote, was
+    not changed by anybody: this PhotonVox builds it differently than the one that published it. Those are `waiting` for the next publish, never
+    a hand edit (reviewed 2026-12-23: after a release every customer read that someone had changed their phone system by hand)."""
+    waiting: List[Dict[str, Any]] = []
     changed: List[Dict[str, Any]] = []
     missing: List[Dict[str, Any]] = []
     extra: List[Dict[str, Any]] = []
@@ -833,12 +852,13 @@ def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[s
         have = {str(r[fusionpbx.KEYS[table]]): r for r in rows}
         for key, w in want.items():
             h = have.get(key)
+            before = (written or {}).get(f"{table}:{key}")
             if h is None:
-                missing.append({"table": table, "uuid": key})
+                (waiting if written is not None and before is None else missing).append({"table": table, "uuid": key})
                 continue
             diff = [c for c in cols if c in w and not isinstance(w.get(c), fusionpbx.Secret) and norm(h[c]) != norm(w.get(c))]
             if diff:
-                changed.append({"table": table, "uuid": key, "columns": diff})
+                (waiting if before is not None and _as_written(h, w, before) else changed).append({"table": table, "uuid": key, "columns": diff})
     # FusionPBX's EXCLUDED dial plans (app/engine/defaults.py: listen-in, and the six left out until Connor decides) are not standard here
     # unless the document switches them (a domain added before they were left out): one in the domain otherwise was added by hand, or by
     # `upgrade.php --defaults`, and is listed.
@@ -854,7 +874,7 @@ def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[s
                               {"d": domain_uuid, "a": app_uuid}):
             if bool(r.dialplan_enabled) != enabled:
                 changed.append({"table": "v_dialplans", "uuid": str(r.dialplan_uuid), "columns": ["dialplan_enabled"], "name": r.dialplan_name})
-    return {"changed": changed, "missing": missing, "extra": extra}
+    return {"changed": changed, "missing": missing, "extra": extra, **({"waiting": waiting} if waiting else {})}
 
 
 def watch_extras(conn: Any, extras: Mapping[str, str], domain_uuid: str) -> List[Dict[str, Any]]:
@@ -985,8 +1005,9 @@ def watch_outside(conn: Any, baseline: Mapping[str, str], domain_uuid: str) -> L
 def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dict[str, Any]:
     """Compare the engine with the running version and record it on the phone system; a change or a missing row marks it "changed" (and, for
     a taken-over domain, a hand-built row changed or removed, or a global dial plan or a recording changed since its baseline; and a standard
-    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change. A phone
-    system whose last publish failed is compared too and stays "failed": what was found is in `drift`."""
+    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change; nor is what
+    this PhotonVox would write differently than the one that published (`waiting`: the next publish brings it). A phone system whose last publish
+    failed is compared too and stays "failed": what was found is in `drift`."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
     instance = db.get(PbxInstance, ps.instance_id)
     plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance, enforce_gate=False, running=v))
@@ -994,7 +1015,8 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
     eng, _agent = connect(instance)
     try:
         with eng.connect() as conn:
-            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name)
+            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name,
+                            {f"{m['table']}:{m['uuid']}": m["hash"] for m in manifest(db, ps)})
             if ps.adoption and ps.adoption.get("extras"):
                 found["hand_built_changed"] = watch_extras(conn, ps.adoption["extras"], str(ps.domain_uuid))
             if ps.adoption and ps.adoption.get("outside"):
