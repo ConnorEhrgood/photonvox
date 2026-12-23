@@ -26,6 +26,11 @@ afterEach(() => {
   gateways = []
 })
 
+/** The 911 notice comes before "Turn on calls" (December audit, APP-2): read, and confirmed. */
+async function readNotice() {
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'I have read this' }))
+}
+
 function app(route: string, o: { f?: FakeCalling; lines?: Line[]; me?: ReturnType<typeof meWith>; routes?: Record<string, unknown>; enrolled?: boolean } = {}) {
   const f = o.f ?? fakeCalling()
   gateways.push(f.gateway)
@@ -143,6 +148,23 @@ describe('who sees calling', () => {
 })
 
 describe('setting up a browser', () => {
+  it('shows what 911 does here first, marked as a draft, and turns nothing on until it is confirmed', async () => {
+    const { calls } = app('/org/t1/my-phone', { enrolled: false, routes: { 'GET /me/devices': { devices: [] }, 'POST /tenants/t1/me/devices': ENROLLED(DEVICE_ID) } })
+    const notice = await screen.findByRole('region', { name: 'Calling 911 with this app' })
+    expect(within(notice).getByText(/^In this browser, 911 is called over PhotonVox\. The operator is then sent the address registered/)).toBeInTheDocument()
+    expect(within(notice).getByText('Draft text, not final (draft-2026-12-22).')).toBeInTheDocument()
+    expect(within(notice).queryByText(/opens the phone's own dialer/)).toBeNull() // that is the phone app's, not a browser's
+    const on = screen.getByRole('button', { name: 'Turn on calls' })
+    expect(on).toBeDisabled()
+    await readNotice()
+    expect(on).toBeEnabled()
+    // the whole of it, the phone app's part too, to read again
+    expect(screen.getByText('In the PhotonVox app on a phone')).toBeInTheDocument()
+    expect(screen.getByText(/^When this phone has cellular service, 911 opens the phone's own dialer\./)).toBeInTheDocument()
+    await userEvent.click(on)
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ emergency_notice: 'draft-2026-12-22' }))
+  })
+
   it('turns calls on: the microphone, a new key, POST /me/devices, then Available', async () => {
     const f = fakeCalling()
     const { calls } = app('/org/t1/calls', { f, routes: {
@@ -150,6 +172,7 @@ describe('setting up a browser', () => {
     } })
     expect(await screen.findByText('Make and take calls in this browser.')).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Dial' })).toBeNull()
+    await readNotice()
     await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     await available()
     expect(screen.getByRole('form', { name: 'Dial' })).toBeInTheDocument()
@@ -165,12 +188,14 @@ describe('setting up a browser', () => {
     const { unmount } = app('/org/t1/calls', { f, routes: {
       'POST /tenants/t1/me/devices': API.response(API.REFUSED.key_in_use),
     } })
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    await readNotice()
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("This device's key is already in use. Make a new key and try again.")
     unmount()
     // vox-api's "Sign one out first" counts phones an admin paired, which this person's own devices (My phone) never list.
     app('/org/t1/calls', { enrolled: false, routes: { 'POST /tenants/t1/me/devices': API.response(API.REFUSED.too_many_devices) } })
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    await readNotice()
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'This line already has 10 devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out.')
   })
@@ -181,7 +206,8 @@ describe('setting up a browser', () => {
       'GET /tenants/t1/me/lines': () => ({ lines, gateway: true }),
       'POST /tenants/t1/me/devices': () => { lines = []; return API.response(API.REFUSED.not_linked) },
     } })
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    await readNotice()
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     expect(await screen.findByText(/Your PhotonVox phone isn’t set up yet/)).toBeInTheDocument()
     expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByRole('button', { name: 'Turn on calls' })).toBeNull()
@@ -204,7 +230,8 @@ describe('setting up a browser', () => {
     const f = fakeCalling()
     f.microphone.answer = 'denied'
     const { calls } = app('/org/t1/calls', { f })
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    await readNotice()
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     expect(await screen.findByText(/The microphone is blocked for this site/)).toBeInTheDocument()
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
@@ -471,6 +498,14 @@ const dev = (o: Partial<MyDevice>): MyDevice => ({
 const teamDev = (o: Partial<TeamDevice>): TeamDevice => ({ ...API.TEAM_DEVICES.devices[0], id: DEVICE_ID, user: 'u-bo', site_id: 's1', person_id: 'p2', person_name: 'Bo User', ...o })
 
 describe('My phone', () => {
+  it('says beside a phone that it can’t ring, to its person', async () => {
+    app('/org/t1/my-phone', { routes: { 'GET /me/devices': { devices: [
+      dev({ id: 'd2', label: 'Bo’s Pixel', platform: 'android', wake: 'fcm', ring: { problems: ['notifications'], checked_at: new Date().toISOString() } }),
+      dev({ id: 'd3', label: 'Old phone', platform: 'android', wake: 'fcm', unwakeable_at: '2026-12-22T10:00:00Z' })] } } })
+    expect((await screen.findByText('Bo’s Pixel')).closest('td')).toHaveTextContent('Can’t ring Calls make no sound: notifications are off for the app.')
+    expect(screen.getByText('Old phone').closest('td')).toHaveTextContent('Can’t be woken It rings only while the app is open.')
+  })
+
   it('lists your lines and devices, marks this browser, and signs devices out', async () => {
     let devices = [dev({}), dev({ id: 'd2', label: '', model: '', platform: 'ios', last_seen_at: new Date().toISOString() }), dev({ id: 'd3', state: 'signed_out' })]
     const { f, calls } = app('/org/t1/my-phone', { routes: {

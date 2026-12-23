@@ -53,6 +53,7 @@ describe('each answer has exactly the keys its handler writes', () => {
     ['my_devices', 'GET /me/devices', ['devices', ...KEYS.myDevice.filter((k) => !KEYS.device.includes(k))]],
     ['sign_out', 'DELETE /me/devices/{id}', KEYS.signedOut],
     ['_device', 'a device', KEYS.device],
+    ['_ring', 'what a phone said about ringing', KEYS.ringCheck],
     ['list_devices', 'GET /tenants/{tid}/devices', ['devices', ...KEYS.teamDevice.filter((k) => !KEYS.device.includes(k))]],
     ['list_links', 'GET /tenants/{tid}/phone-system/links', [...KEYS.links, ...KEYS.linkRow, ...KEYS.link]],
     ['_person', 'a person who can be linked', KEYS.linkPerson],
@@ -204,10 +205,10 @@ describe('every refusal the web handles, as vox-api answers it', () => {
     for (const c of [...ENROLL_CODES, ...CODE_CODES, ...LINK_CODES]) expect(fixtures.has(c), c).toBe(true)
   })
 
-  it('every other code these routes answer is a link’s or a pairing code’s (or pairing’s own, which the web never calls)', () => {
+  it('every other code these routes answer is a link’s or a pairing code’s (or pairing’s and a phone’s own, which the web never calls)', () => {
     const others = sorted([...routes.matchAll(/_refuse\(\d{3}, "([a-z_]+)"/gu)].map((m) => m[1] as string))
-    expect(others).toEqual(sorted(['not_published', 'not_a_member', 'too_many_codes', 'try_again', 'invalid_code']))
-    for (const c of others.filter((x) => x !== 'invalid_code')) expect([...LINK_CODES, ...CODE_CODES]).toContain(c)
+    expect(others).toEqual(sorted(['not_published', 'not_a_member', 'too_many_codes', 'try_again', 'invalid_code', 'bad_report', 'too_large']))
+    for (const c of others.filter((x) => !['invalid_code', 'bad_report', 'too_large'].includes(x))) expect([...LINK_CODES, ...CODE_CODES]).toContain(c)
   })
 
   it('the Api client gives each as its sentence and code', async () => {

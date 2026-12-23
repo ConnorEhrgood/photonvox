@@ -5,6 +5,8 @@ import { useState } from 'react'
 import { useCalling, type Calling } from '../calling/CallingProvider'
 import { BADGE, LINE_REASON, MIC_BLOCKED, PHASE_TEXT, SETUP, SOUND, micHelp, setupMore } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
+import { EMERGENCY_NOTICE_VERSION } from '../calling/notice911'
+import { Notice911 } from './Notice911'
 import { ErrorText, StatusBadge } from './ui'
 
 export function PhaseBadge({ s }: { s: SessionView }) {
@@ -27,6 +29,7 @@ export function MicBlocked({ calling }: { calling: Calling }) {
 export function LineStatus({ s }: { s: SessionView }) {
   const calling = useCalling() as Calling
   const [busy, setBusy] = useState(false)
+  const [read, setRead] = useState(false)          // the 911 notice, before calls are turned on for the first time
   const hub = calling.hub
   const run = (f: () => Promise<void>) => {
     setBusy(true)
@@ -42,7 +45,8 @@ export function LineStatus({ s }: { s: SessionView }) {
           <p className="ph-hint">{setupMore(s.line.ring)}</p>
           {calling.microphone === 'denied' && <MicBlocked calling={calling} />}
           <ErrorText>{s.error}</ErrorText>
-          <button className="ph-btn" disabled={s.phase === 'enrolling' || busy} onClick={() => run(() => hub.enroll(s.slot))}>
+          <Notice911 read={read} onRead={setRead} />
+          <button className="ph-btn" disabled={s.phase === 'enrolling' || busy || !read} onClick={() => run(() => hub.enroll(s.slot, EMERGENCY_NOTICE_VERSION))}>
             {s.phase === 'enrolling' ? 'Turning on calls…' : 'Turn on calls'}
           </button>
         </>

@@ -11,6 +11,8 @@ import { useCalling, type Calling } from '../calling/CallingProvider'
 import { LINE_CHECK_FAILED, NOT_LINKED, NOT_LINKED_ADMIN, NO_LINES_HERE, lineStateText } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge } from '../components/LineStatus'
+import { About911 } from '../components/Notice911'
+import { RingHealth } from '../components/RingHealth'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
@@ -43,6 +45,7 @@ export function MyPhonePage() {
             {load.lines.map((l) => <MyLine key={l.user} line={l} s={(calling as Calling).sessions.find((s) => s.tenantId === tid && s.line.user === l.user)} />)}
           </section>
         )}
+      {load?.status === 'ok' && load.lines.length > 0 && <About911 />}
       <MyDevices calling={calling} />
       <p className="ph-hint pv-later">Your voicemail, greetings and call forwarding come here in a later step.</p>
     </>
@@ -113,6 +116,7 @@ function MyDevices({ calling }: { calling: Calling | null }) {
                     <td data-label="Device" className="pv-who">
                       <strong>{d.label || d.model || PLATFORM[d.platform]}</strong> {mine.has(d.id) && <StatusBadge tone="info">This browser</StatusBadge>}
                       <div className="ph-hint">{PLATFORM[d.platform]}</div>
+                      <RingHealth d={d} />
                     </td>
                     {orgs.size > 1 && <td data-label="Organization">{d.organization ?? ''}</td>}
                     <td data-label="Added">{new Date(d.created_at).toLocaleDateString()}</td>
