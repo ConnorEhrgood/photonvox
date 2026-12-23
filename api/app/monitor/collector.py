@@ -6,8 +6,8 @@ the PhotonConsole feed are served from what it stored and never read an engine t
 Cadence, for each instance whose role is active or standby, one instance after another:
 - `live` for each published phone system every MonitorSettings.live_every_s (15 s; 10 to 30), and `status` every STATUS_EVERY_S (30 s),
   the first pass included: one round of the rules for each, every read of a round stamped with the round's time (`now`);
-- the call records every EMERGENCY_EVERY_S (60 s): 911 and 933 calls whose record arrived in the last 10 minutes (a hang-up shorter than a
-  `live` read is still found), and whether the last 3 outbound calls failed with carrier causes (outside calling: `trunk_trouble`). A call
+- the call records every EMERGENCY_EVERY_S (60 s): 911 and 933 calls that ended in the last day (a hang-up shorter than a `live` read is still
+  found, and a call made while this monitor was down), and whether the last 3 outbound calls failed with carrier causes (outside calling: `trunk_trouble`). A call
   in progress to 911 or 933 is seen in `live`, and opens its problem within one read;
 - the usage figures every USAGE_EVERY_S (300 s), with PhotonConsole's semantics (app/monitor/usage.py), for each of the organization's
   site timezones (at most TIMEZONES_MAX).
@@ -40,7 +40,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-import re
 import socket
 import time
 import uuid
@@ -80,12 +79,15 @@ LOCK_KEY = int.from_bytes(b"vox-mon\x01", "big")    # the advisory lock's key: t
 BEAT_EVERY_S = 15              # monitor_state.last_cycle_at at least this often while every instance is idle (or there is none)
 RETENTION_EVERY = timedelta(days=1)
 TIMEZONES_MAX = 5              # usage figures for at most this many of an organization's site timezones
-EMERGENCY_LOOKBACK = timedelta(minutes=10)    # 911 records that arrived (the call ended) this recently are looked at
+EMERGENCY_LOOKBACK = timedelta(days=1)        # 911 records of calls that ended this recently are looked at: a call made while this monitor was
+                                              # stopped, or could not read the engine, is told once it can (late, with its own time)
 EMERGENCY_SAME_CALL_S = 60     # until a live channel's id is proven to be its record's id (STEP5-PLAN §5): same extension, start this close
-EMERGENCY_REMEMBER = timedelta(minutes=30)    # a record is matched against 911 problems open, or closed this recently (EMERGENCY_LOOKBACK
-                                              # and more: a record is read for 10 minutes after its call ended, however long the call was)
+EMERGENCY_REMEMBER = timedelta(days=1, minutes=30)     # a record is matched against 911 problems open, or closed this recently (EMERGENCY_LOOKBACK
+                                              # and more: a record is read for that long after its call ended, however long the call was)
 OUTBOUND_LOOKBACK = timedelta(hours=1)        # the last 3 outbound calls are judged within this, as dashboard._trunk does
 CDR_ROWS_MAX = 200
+# What dashboard.is_emergency reads of a record, as SQL: the number dialed, its digits and stars
+DIALED_SQL = "regexp_replace(coalesce(nullif(destination_number, ''), caller_destination, ''), '[^0-9*]', '', 'g')"
 CALL_ENDED = "call ended"
 HEARTBEAT_FILE = os.environ.get("MONITOR_HEARTBEAT_FILE", "/tmp/monitor.ok")   # the container healthcheck reads its age
 AGENT_SLOW_S = 5.0             # an agent read that failed after this long failed slowly (no answer; its 500 after a hung engine's wait)
@@ -271,11 +273,6 @@ def outbound_failing(rows: Sequence[Mapping[str, Any]], now: datetime) -> bool:
 
 # ---- 911 and 933 (§3.7 `emergency_call`) ----
 
-def _dialed(number: Optional[str]) -> Optional[str]:
-    m = dashboard.EMERGENCY.match(re.sub(r"[^0-9]", "", number or ""))
-    return m.group(1) if m else None
-
-
 @dataclass(frozen=True)
 class EmergencyCall:
     subject: str                       # call:<a-leg uuid> (a live call's `call`, a record's xml_cdr_uuid)
@@ -296,7 +293,7 @@ def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape) -> List
         calls.setdefault(str(c.get("call") or c.get("uuid") or ""), []).append(c)
     out = []
     for call, legs in sorted(calls.items()):
-        dialed = next((d for c in legs for d in [_dialed(c.get("dest"))] if d), None)
+        dialed = next((d for c in legs for d in [dashboard.emergency_code(c.get("dest"))] if d), None)
         if not call or dialed is None:
             continue
         ext = next((x for c in legs for x in (c.get("presence"), c.get("cid_num")) if x in sh.ext_name), None)
@@ -317,8 +314,10 @@ def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime) -
         if ended < since:
             continue
         start = dashboard._int(r.get("start_epoch"))
-        result = "answered" if dashboard._int(r.get("billsec")) > 0 else "not_connected" if r.get("hangup_cause") else None
-        out.append(EmergencyCall(f"call:{r['id']}", _dialed(r.get("destination_number") or r.get("caller_destination")) or "911",
+        # (`billsec` is whole seconds: a call answered and gone within one has 0 of them, and its answer's time)
+        result = ("answered" if dashboard._int(r.get("billsec")) > 0 or dashboard._int(r.get("answer_epoch")) > 0
+                  else "not_connected" if r.get("hangup_cause") else None)
+        out.append(EmergencyCall(f"call:{r['id']}", dashboard.emergency_code(r.get("destination_number") or r.get("caller_destination")) or "911",
                                  r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record", result))
     return out
 
@@ -547,7 +546,7 @@ class Collector:
                                                             EndpointStatus.state != "removed")).scalars().all() if ids else []
         problems = db.execute(select(MonitorProblem).where(MonitorProblem.instance_id == inst.id,
                                                            MonitorProblem.closed_at.is_(None))).scalars().all()
-        # Open, or closed recently: a call's record is read until 10 minutes after the call ended, and a call seen in `live` closes its
+        # Open, or closed recently: a call's record is read until a day after the call ended, and a call seen in `live` closes its
         # problem when it ends, however long ago that problem opened (a 40-minute call to 911 is told once).
         recent = db.execute(select(MonitorProblem).where(
             MonitorProblem.instance_id == inst.id, MonitorProblem.kind == "emergency_call",
@@ -558,8 +557,9 @@ class Collector:
     # ---- reading the engine's database (a few short reads per connection, never the agent inside one) ----
 
     def _read_calls(self, eng: RoundEngine, r: Round, now: datetime) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-        """The outbound a-legs of the last hour, and those that ended in the last 10 minutes, per phone system (dashboard.records: not the
-        publisher's check calls, a page as the internal call it is). None when the engine's database could not be read."""
+        """The outbound a-legs of the last hour, and the 911 and 933 calls that ended in the last day, per phone system (dashboard.records: not the
+        publisher's check calls, a page as the internal call it is). The 911 calls first, so a flood of other calls never pushes one past
+        CDR_ROWS_MAX. None when the engine's database could not be read."""
         if not r.placed:
             return {}
         hour, recent = int((now - OUTBOUND_LOOKBACK).timestamp()), int((now - EMERGENCY_LOOKBACK).timestamp())
@@ -569,10 +569,11 @@ class Collector:
                 for p in r.placed:
                     rows = c.execute(text(
                         "select xml_cdr_uuid::text as id, direction, caller_id_number, caller_destination, destination_number, start_epoch, "
-                        "end_epoch, billsec, hangup_cause, (select e.extension from v_extensions e where e.extension_uuid = x.extension_uuid "
+                        "answer_epoch, end_epoch, billsec, hangup_cause, (select e.extension from v_extensions e where e.extension_uuid = x.extension_uuid "
                         "limit 1) as extension from v_xml_cdr x where domain_uuid = :d and coalesce(leg, 'a') = 'a' and direction = 'outbound' "
-                        "and (start_epoch >= :hour or end_epoch >= :recent) order by start_epoch desc limit :n"),
-                        {"d": p.domain_uuid, "hour": hour, "recent": recent, "n": CDR_ROWS_MAX}).mappings()
+                        f"and (start_epoch >= :hour or (end_epoch >= :recent and {DIALED_SQL} ~ :emergency)) "
+                        f"order by {DIALED_SQL} ~ :emergency desc, start_epoch desc limit :n"),
+                        {"d": p.domain_uuid, "hour": hour, "recent": recent, "n": CDR_ROWS_MAX, "emergency": dashboard.EMERGENCY.pattern}).mappings()
                     out[p.system.id] = [dict(x) for x in dashboard.records(p.doc, [dict(x) for x in rows])]
         except Exception as e:  # noqa: BLE001 - its 911 records and outbound calls wait for the next read
             log.warning("monitor: the call records of %s were not read: %s", r.instance.name, error_name(e))

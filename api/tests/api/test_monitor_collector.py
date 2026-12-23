@@ -33,7 +33,7 @@ import pytest
 from sqlalchemy import event, select, text, update
 from sqlalchemy.exc import OperationalError
 
-from app import crypto, worker
+from app import crypto, dashboard, worker
 from app.config import settings
 from app.db import SystemSession, owner_engine
 from app.engine import service
@@ -773,7 +773,7 @@ def test_a_911_call_shorter_than_a_read_is_found_in_its_record_and_933_says_what
     o.run(0, 15)
     record(owner, o.a, "102", "911", 20, 25)                                          # never seen in `live`
     record(owner, o.a, "200", "9933", 21, 30)
-    record(owner, o.a, "103", "911", -900, -800)                                      # its record is older than 10 minutes
+    record(owner, o.a, "103", "911", -90000, -86500)                                  # it ended more than a day ago
     o.run(30, 60)
     found = sorted(problems(kind="emergency_call", open_only=False), key=lambda p: p.data["extension"])
     assert [(p.data["extension"], p.data["dialed"], p.data["source"], p.since, p.opened_at, p.closed_at, p.close_reason) for p in found] \
@@ -782,6 +782,60 @@ def test_a_911_call_shorter_than_a_read_is_found_in_its_record_and_933_says_what
     assert found[1].words == "933 was called from Cy Annex (200) at Annex. The call was answered. (933 is the 911 address check.)"
     o.run(75, 120)                                                                    # read again: nothing new
     assert len(problems(kind="emergency_call", open_only=False)) == 2
+
+
+def test_a_911_call_while_the_engine_could_not_be_read_or_the_monitor_was_stopped_is_told_once_afterward(office, engine_db):
+    """Reviewed 2026-12-23: only records of the last ten minutes were looked at, so a call made in a longer outage was never told."""
+    o = office
+    owner, _ = engine_db
+    o.run(0, 60)
+    read, o.mon._read_calls = o.mon._read_calls, lambda *_a: None                     # the engine's database is not reached for an hour
+    o.i1.fake.lives["cedar.vox.test"] = TimeoutError("no answer")
+    o.run(75, 3600, step=60)
+    record(owner, o.a, "102", "911", 300, 310)
+    assert problems(kind="emergency_call", open_only=False) == []
+    o.mon._read_calls = read
+    o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a())
+    o.run(3660, 3700)
+    [p] = problems(kind="emergency_call", open_only=False)
+    assert (p.since, p.closed_at, p.data["source"]) == (at(300), p.opened_at, "record")
+    # a monitor started again looks a day back, and tells nothing twice; one made while it was stopped is told
+    record(owner, o.a, "101", "9911", 4000, 4100)
+    o.mon = collector.Collector(clock=o.clock)
+    o.run(20000, 20060)
+    o.run(80000, 80060)
+    assert sorted((p.data["extension"], p.since) for p in problems(kind="emergency_call", open_only=False)) == [("101", at(4000)), ("102", at(300))]
+
+
+def test_a_flood_of_other_calls_never_hides_a_911_call(office, engine_db, monkeypatch):
+    o = office
+    owner, _ = engine_db
+    monkeypatch.setattr(collector, "CDR_ROWS_MAX", 5)
+    record(owner, o.a, "102", "911", 5, 9)
+    for n in range(8):
+        record(owner, o.a, "101", "4125550100", 10 + n, 12 + n)
+    o.run(15, 90)
+    [p] = problems(kind="emergency_call", open_only=False)
+    assert p.data["extension"] == "102"
+
+
+@pytest.mark.parametrize("dest, code", [("911", "911"), ("8911", "911"), ("9911", "911"), ("*67911", "911"), ("*679933", "933"), ("67911", None),
+                                        ("19115550100", None), ("*911", None), ("", None), (None, None)])
+def test_an_emergency_call_is_known_however_it_was_dialed(dest, code):
+    assert dashboard.emergency_code(dest) == code
+
+
+def test_a_911_call_answered_for_less_than_a_second_was_answered(office, engine_db):
+    o = office
+    owner, _ = engine_db
+    uid = str(uuid.uuid4())
+    record(owner, o.a, "102", "*67911", 20, 25, uid=uid, billsec=0)
+    with owner.begin() as c:
+        c.execute(text("update v_xml_cdr set answer_epoch = :a where xml_cdr_uuid = :u"), {"a": epoch(25), "u": uid})
+    record(owner, o.a, "101", "911", 20, 26, billsec=0, cause="ORIGINATOR_CANCEL")    # hung up while it rang
+    o.run(30, 90)
+    assert sorted(p.words for p in problems(kind="emergency_call", open_only=False)) == [
+        "911 was called from Olive Office (102) at Main office. The call was answered.", "911 was called from Pat Pastor (101) at Main office. The call did not connect."]
 
 
 def test_the_last_three_outside_calls_failing_is_outside_calling_down(office, engine_db):

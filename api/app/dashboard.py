@@ -26,7 +26,7 @@ log = logging.getLogger("photonvox.dashboard")
 
 HISTORY_DAYS = 35
 HISTORY_ROWS_MAX = 50_000        # the newest call records a page reads: a runaway caller's million rows never fill the API's memory
-EMERGENCY = re.compile(r"^[89]?(911|933)$")
+EMERGENCY = re.compile(r"^(?:\*67)?[89]?(911|933)$")          # as dialed: behind an outside line's 8 or 9, and behind *67 (hide my number) too
 MISSED = {"missed", "cancelled", "no_answer", "busy"}
 # Hang-up causes that say the carrier's side did not take the call (not a block of ours, not the called party's answer)
 TRUNK_TROUBLE = {"NORMAL_TEMPORARY_FAILURE", "NETWORK_OUT_OF_ORDER", "DESTINATION_OUT_OF_ORDER", "RECOVERY_ON_TIMER_EXPIRE", "GATEWAY_DOWN",
@@ -168,7 +168,13 @@ def is_voicemail(r: Mapping[str, Any]) -> bool:
 
 
 def is_emergency(r: Mapping[str, Any]) -> bool:
-    return kind_of(r) == "outbound" and bool(EMERGENCY.match(re.sub(r"[^0-9]", "", r.get("destination_number") or r.get("caller_destination") or "")))
+    return kind_of(r) == "outbound" and emergency_code(r.get("destination_number") or r.get("caller_destination")) is not None
+
+
+def emergency_code(dialed: Optional[str]) -> Optional[str]:
+    """911 or 933 when these digits are an emergency call, however they were dialed; else None."""
+    m = EMERGENCY.match(re.sub(r"[^0-9*]", "", dialed or ""))
+    return m.group(1) if m else None
 
 
 def _int(v: Any) -> int:
