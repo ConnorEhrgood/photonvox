@@ -557,7 +557,8 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     """One domain right now, read only. Registrations from every running SIP profile, the domain's users only: the extension, the phone's
     name for itself (its User-Agent, cut to 80 characters, passed on as the phone sent it), seconds until it must register again, its
     profile, and whether it answers FreeSWITCH's pings: `ping` reachable, unreachable or other (FreeSWITCH's ping-status; 0.3.0), and
-    `reachable`, true for "Reachable" only (kept for older clients). Never its network address. Channels whose call is in the domain (its
+    `reachable`, true for "Reachable" only (kept for older clients). Never its network address; `place` (0.7.0) is a name for it that only says
+    whether two phones, or one phone on two days, are in the same place (docs/PHONE-PLACE.md). Channels whose call is in the domain (its
     context, first or now, its account code or its presence): each leg's direction, whether it is on a gateway, its SIP profile (0.3.0,
     `_channel_profile`), its numbers, state and start, and its presence: the user part of its presence_id (`presence`) and whether that
     id's host is the domain (`presence_in_domain`, 0.5.0; never the host itself, which on a carrier's leg is the carrier's address).
@@ -567,10 +568,38 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at most, as `status` does."""
     domain = _domain(cfg, body)
     with esl_session(cfg, within=READ_WITHIN_S) as api:
-        return _live(api, domain)
+        return _live(api, domain, _place_key(cfg))
 
 
-def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
+def _place_key(cfg: Config) -> bytes:
+    """This engine's own key for `place`, made once in its state folder (place.key, mode 600); empty when it can neither be read nor made."""
+    path = os.path.join(cfg.state, "place.key")
+    for _ in range(2):
+        try:
+            with open(path, "rb") as f:
+                key = f.read()
+            return key if len(key) == 32 else b""
+        except FileNotFoundError:
+            try:
+                os.makedirs(cfg.state, mode=0o700, exist_ok=True)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                continue                                   # another request made it meanwhile: read that one
+            except OSError:
+                return b""
+            with os.fdopen(fd, "wb") as f:
+                f.write(os.urandom(32))
+        except OSError:
+            return b""
+    return b""
+
+
+def _place(key: bytes, address: str) -> Optional[str]:
+    """The same 16 digits for the same address, and no way back to the address without this engine's key; None when nothing can be said."""
+    return hmac.new(key, address.encode(), hashlib.sha256).hexdigest()[:16] if key and address else None
+
+
+def _live(api: Callable[[str], str], domain: str, place_key: bytes = b"") -> Dict[str, Any]:
     profiles = [line.split()[0] for line in api("sofia status").splitlines()
                 if len(line.split()) >= 4 and line.split()[1] == "profile" and "RUNNING" in line and PROFILE.match(line.split()[0])]
     registrations = []
@@ -586,7 +615,8 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
             m = EXPSECS.search(r.findtext("status") or "")
             ping = (r.findtext("ping-status") or "").strip()
             registrations.append({"extension": user, "agent": (r.findtext("agent") or "")[:80], "expires_s": int(m.group(1)) if m else None,
-                                  "reachable": ping == "Reachable", "ping": PING.get(ping, "other"), "profile": p})
+                                  "reachable": ping == "Reachable", "ping": PING.get(ping, "other"), "profile": p,
+                                  "place": _place(place_key, (r.findtext("network-ip") or "").strip())})
     try:
         rows = json.loads(api("show channels as json") or "{}").get("rows") or []
     except ValueError:

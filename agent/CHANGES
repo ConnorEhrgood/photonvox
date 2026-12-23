@@ -11,6 +11,10 @@ checked", never "up", for a gateway whose state is NOREG).
   fields are never read).
 - A gateway's probe (engine/live/gateway-probe.sh: a second gateway to the same place, with FreeSWITCH's ping on, that no dial plan uses) is not
   listed. Its answer is the probed gateway's `reach`, with `checked_by: "probe"`. Its id is uuid5(<the gateway's id>, "photonvox-probe").
+- `live`: each registration gains `place` (December audit VOX-B-8; docs/PHONE-PLACE.md): 16 digits that are the same for the same public address
+  and say nothing else, so PhotonVox can see that a phone has moved without being told anybody's address. Made with a key of this engine's own,
+  in VOX_AGENT_STATE/place.key, which the agent makes the first time; null when it cannot. Another engine, or this one after it lost its state,
+  gives other digits for the same place: when every phone of a site has "moved" at once, nobody has.
 
 0.6.0 (2026-12-20; on the live engine since that day)
 Who is parked (the gateway's parked_party, contract/calling/v1). Every field 0.5.0 sent is still sent, with the same meaning; nothing is

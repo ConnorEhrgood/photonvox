@@ -404,7 +404,7 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
     assert code == 200
     assert r["registrations"] == [{"extension": "100", "agent": "Grandstream GRP2614 1.0.11.7", "expires_s": 648, "reachable": True,
-                                   "ping": "reachable", "profile": "internal"}]
+                                   "ping": "reachable", "profile": "internal", "place": r["registrations"][0]["place"]}]
     assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["profile"], c["callstate"], c["presence"], c["created"])
             for c in r["channels"]] == [
         ("a1", "a1", "inbound", False, "internal", "ACTIVE", "100", 1794674261),
@@ -429,6 +429,33 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
 def _gw(name, state="NOREG", status="UP", freq=0):
     return (f"<gateway><name>{name}</name><profile>htc</profile><password>canary</password><proxy>sip:203.0.113.5</proxy>"
             f"<pingfreq>{freq}</pingfreq><state>{state}</state><status>{status}</status></gateway>")
+
+
+def test_a_phones_place_is_the_same_until_it_moves_and_never_its_address(agent, monkeypatch):
+    """0.7.0 (December audit, VOX-B-8): a desk phone taken home still sends the office's address to 911. PhotonVox can only notice a move if
+    the engine says so, and the engine never says where."""
+    import re
+
+    def phones(**at):
+        monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", _registrations(*(
+            f"<registration><user>{u[1:]}@x.test</user><status>Registered(UDP) expsecs(9)</status>{f'<network-ip>{ip}</network-ip>' if ip else ''}</registration>"
+            for u, ip in at.items())))
+        code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+        assert code == 200 and not [ip for ip in at.values() if ip and ip in json.dumps(r)]
+        return {g["extension"]: g["place"] for g in r["registrations"]}
+    first = phones(u100="192.0.2.7", u101="192.0.2.7", u102="198.51.100.4", u103=None)
+    assert first["100"] == first["101"] != first["102"] and first["103"] is None and re.fullmatch("[0-9a-f]{16}", first["100"])
+    key = agent["tmp"] / "state" / "place.key"
+    assert key.stat().st_mode & 0o777 == 0o600 and len(key.read_bytes()) == 32
+    moved = phones(u100="192.0.2.7", u101="198.51.100.4")
+    assert moved["100"] == first["100"] and moved["101"] == first["102"]                 # 101 is where 102 was; 100 has not moved
+    import hashlib
+    import hmac as h
+    assert first["100"] not in (hashlib.sha256(b"192.0.2.7").hexdigest()[:16], h.new(SECRET.encode(), b"192.0.2.7", "sha256").hexdigest()[:16])
+    key.write_bytes(b"cut")                                                              # no key, no answer: never a guessable one
+    assert phones(u100="192.0.2.7") == {"100": None}
+    agent["cfg"].state = "/proc/nowhere"
+    assert phones(u100="192.0.2.7") == {"100": None}
 
 
 def test_a_trunk_nobody_asks_is_not_checked_never_up(agent, monkeypatch):
