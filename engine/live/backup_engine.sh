@@ -22,6 +22,7 @@
 # Reads only: nothing on the engine changes but the new folder. FusionPBX's code (/var/www/fusionpbx) is not copied: a rebuild installs the
 # pinned version (engine/staging/build.sh); its commit, if readable, and a sha256 of its tree are in MANIFEST.
 set -euo pipefail
+PATH=$PATH:/usr/sbin:/sbin      # cron gives /usr/bin and /bin only, and runuser is in neither: the nightly backup would never have worked
 OUT=${1:?usage: backup_engine.sh <out dir> [<certificate.pem>]}; CERT=${2:-}
 [ -z "$CERT" ] || [ -s "$CERT" ] || { echo "no certificate at $CERT" >&2; exit 1; }
 CERT_SHA=${CERT_SHA:-bf10a7aad0e3f331004890328cfd8ad166641127565fed1267c89e58c8442993}      # photon-suite/nas/backup-cert.pem

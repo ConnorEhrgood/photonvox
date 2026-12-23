@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -48,7 +49,7 @@ class Box:
         text = (LIVE / script).read_text().replace("tar -C /", f"tar -C {self.root}/").replace('[ -e "/$p" ]', f'[ -e "{self.root}/$p" ]')
         for d in ("/var/lib/freeswitch", "/var/tmp/photonvox", "/var/cache/fusionpbx", "/etc/fusionpbx/config.conf", "/etc/debian_version", "/etc/freeswitch/vars.xml",
                   "/root/photon-changes", "/var/www/fusionpbx"):
-            text = text.replace(" " + d, f" {self.root}{d}").replace("=" + d, f"={self.root}{d}").replace(":=" + d, f":={self.root}{d}")
+            text = text.replace(":/usr/sbin", f":{self.tmp}/sbin").replace(" " + d, f" {self.root}{d}").replace("=" + d, f"={self.root}{d}").replace(":=" + d, f":={self.root}{d}")
         p = self.tmp / script
         p.write_text(text)
         cmd = ["bash", "-c", f'bash "$0" "$@" 2>&1 | {reader}; exit ${{PIPESTATUS[0]}}'] if reader else ["bash"]
@@ -179,6 +180,17 @@ def test_a_voicemail_left_during_the_backup_does_not_stop_it(box):
     assert r.returncode == 0 and len(box.backups()) == 1, r.stdout + r.stderr
     r = make(box, TAR_RC="2")                                             # anything worse than that is no backup
     assert r.returncode != 0 and "the files' archive" in next((box.root / "root/engine-backups").glob(".partial-*")).read_text() and len(box.backups()) == 1
+
+
+def test_it_runs_from_cron(box):
+    """vox-engine-backup.cron sets no PATH, so cron's own counts: /usr/bin:/bin. runuser is in /usr/sbin."""
+    assert "PATH=" not in (LIVE / "vox-engine-backup.cron").read_text()
+    sbin = box.tmp / "sbin"
+    sbin.mkdir()
+    (box.bin / "runuser").rename(sbin / "runuser")
+    tools = Path(shutil.which("pg_dump")).resolve().parent                # on an engine pg_dump is in /usr/bin
+    r = box.run("backup_engine.sh", str(box.root / "root/engine-backups"), PATH=f"{box.bin}:{tools}:/usr/bin:/bin")
+    assert r.returncode == 0 and len(box.backups()) == 1, r.stdout + r.stderr
 
 
 def test_the_pinned_certificate_is_the_suites():
