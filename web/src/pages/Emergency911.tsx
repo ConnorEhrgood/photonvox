@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import type { CarrierRequestRow, EmergencyAddress, PendingLocation } from '../api/types'
+import { SecondWay911 } from '../components/SecondWay911'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
@@ -8,7 +9,8 @@ import { useLoad } from '../lib/useLoad'
 const line = (a: EmergencyAddress) => `${a.street}${a.unit ? `, ${a.unit}` : ''}, ${a.city}, ${a.state} ${a.zip}`
 
 /** Photon staff's 911 work (ARCHITECTURE §11, §11a): addresses to check against the 911 database, and the carrier's records to keep in step
- *  (decision 31: Hickory is told by email, or by a ticket staff note here, and its answer is recorded here; numbers stay unconfirmed until then). */
+ *  (decision 31: Hickory is told by email, or by a ticket staff note here, and its answer is recorded here; numbers stay unconfirmed until then); and
+ *  which phones' 911 calls have a second way out (components/SecondWay911.tsx). */
 export function Emergency911Page() {
   const { api } = useAuth()
   const locations = useLoad(() => api.get<PendingLocation[]>('/platform/emergency-locations'), [api])
@@ -55,6 +57,7 @@ export function Emergency911Page() {
           </div>
         </div>
       ))}
+      <SecondWay911 />
     </>
   )
 }
