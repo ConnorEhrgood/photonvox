@@ -288,12 +288,12 @@ def test_the_details_say_what_the_xml_says():
 
 def test_the_one_command_it_has_the_engine_run_is_that_one_exactly():
     ear = '<extension name="x"><condition><action application="{}" data="{}"/></condition></extension>'
-    for when in fusionpbx.HEARD:
-        fusionpbx.check_xml(ear.format("export", f"nolocal:{when}={fusionpbx.HEARD_DATA}"))
-        for app, data in (("set", f"{when}={fusionpbx.HEARD_DATA}"), ("export", f"nolocal:{when}=system id"), ("export", f"{when}={fusionpbx.HEARD_DATA}"),
-                          ("export", f"nolocal:{when}={fusionpbx.HEARD_DATA};system id"), ("export", "nolocal:api_on_answer=" + fusionpbx.HEARD_DATA)):
-            with pytest.raises(ValueError):
-                fusionpbx.check_xml(ear.format(app, data))
+    when = fusionpbx.HEARD
+    fusionpbx.check_xml(ear.format("export", f"nolocal:{when}={fusionpbx.HEARD_DATA}"))
+    for app, data in (("set", f"{when}={fusionpbx.HEARD_DATA}"), ("export", f"nolocal:{when}=system id"), ("export", f"{when}={fusionpbx.HEARD_DATA}"),
+                      ("export", f"nolocal:{when}={fusionpbx.HEARD_DATA};system id"), ("export", "nolocal:api_on_answer=" + fusionpbx.HEARD_DATA)):
+        with pytest.raises(ValueError):
+            fusionpbx.check_xml(ear.format(app, data))
 
 
 # ---- what it does with a call ----
@@ -311,6 +311,10 @@ def test_a_first_carrier_that_takes_the_call_is_the_only_one_to_see_it():
     ((), 6), ([(0, 100)], 6),                                                                              # nobody there; a request that arrived and nothing more
     ([(0, "GATEWAY_DOWN")], 0), ([(0, "INVALID_GATEWAY")], 0), ([(0, "INVALID_PROFILE")], 0),               # FreeSWITCH could not even send it
     *[([(1, status)], 1) for status in (500, 501, 502, 503, 504, 505, 513, 580, 404, 408, 410, 480, 484, 488, 482, 483, 485, 604, 400, 405, 415)],
+    *[([(1, status)], 1) for status in (401, 403, 407, 428, 438, 486, 487, 600, 603, 607, 608)],            # refused, blocked, busy: nobody is on the line
+    *[([(1, (status, cause))], 1) for status, cause in ((503, 47), (503, 21), (503, 17), (500, 16), (480, 19), (480, 31), (403, 57), (500, 96), (500, 250))],   # its own reason
+    *[([(1, says), (3, end)], 3) for says in (180, 182, "183 without sound") for end in (503, 480, 486, 403, 488, (480, 16))],      # rang, and the carrier itself ended it
+    *[([(1, 183), (4, end)], 4) for end in (503, 500, 502, 504, 404, 486, 403, (503, 47), (503, 34), (500, 41))],                    # sound, and then the network failed
 ])
 def test_one_that_does_not_take_it_hands_it_to_the_second_with_that_carriers_own_number(first, after):
     c = call(first)
@@ -318,14 +322,23 @@ def test_one_that_does_not_take_it_hands_it_to_the_second_with_that_carriers_own
     assert c.answered_by == TELNYX and any("going out the second way" in x for x in c.log)
 
 
-@pytest.mark.parametrize("first,cause", [
-    ([(1, 486)], "USER_BUSY"), ([(1, 600)], "USER_BUSY"), ([(1, 603)], "CALL_REJECTED"), ([(1, 403)], "CALL_REJECTED"), ([(1, 607)], "UNWANTED"),
-    *[([(1, says), (7, end)], cause) for says in (180, 182, 183, "183 without sound") for end, cause in ((503, "NORMAL_TEMPORARY_FAILURE"), (404, "UNALLOCATED_NUMBER"))],
-    ([(1, 180)], "NO_ANSWER"), ([(5.9, 183)], "NO_ANSWER"),                                                 # it rings and nobody answers
-])
-def test_busy_refused_and_everything_after_it_rang_or_had_sound_ends_with_the_first(first, cause):
-    c = call(first)
-    assert [x.gateway for x in c.legs] == [HTC] and (c.answered_by, c.cause) == (None, cause)
+@pytest.mark.parametrize("end,cause", [(480, "NO_USER_RESPONSE"), (487, "ORIGINATOR_CANCEL"), ((500, 16), "NORMAL_CLEARING"), ((480, 31), "NORMAL_UNSPECIFIED"), ((480, 19), "NO_ANSWER")])
+def test_a_call_that_had_sound_and_was_hung_up_is_over(end, cause):
+    """Some 911 trunks never say "answered": the caller talks with the center on sound alone, and when the center hangs up nobody else may be called."""
+    for says in ([(1, 183)], [(1, 180), (4, 183)]):
+        c = call([*says, (95, end)])
+        assert [x.gateway for x in c.legs] == [HTC] and (c.answered_by, c.cause, c.seconds) == (None, cause, 95)
+
+
+def test_a_center_that_rings_or_talks_is_never_left():
+    """FreeSWITCH alone would end a call that rings for a minute, and the route would then take it away from a center whose phones still ring."""
+    assert call([(1, 180), (170, 200)]).answered_by == HTC and call([(5.9, "183 without sound"), (299, 200)]).answered_by == HTC
+    c = call([(5.9, 183)])                                                                              # sound, and nothing after it
+    assert ([x.gateway for x in c.legs], c.cause) == ([HTC], "STILL CONNECTED")
+    c = call([(1, 180)])                                                                                # five minutes and nobody picks up: another way, then
+    assert [(x.gateway, x.at) for x in c.legs] == [(HTC, 0), (TELNYX, 300)] and c.answered_by == TELNYX
+    c = call((), [(3, 180), (200, 200)])
+    assert c.answered_by == TELNYX and call((), [(0, 100)]).cause == "PROGRESS_TIMEOUT" and call((), [(0, 100)]).seconds == 66       # the second silent: a minute, as ever
 
 
 def test_the_second_has_all_the_time_it_needs_and_the_call_ends_with_its_word():
@@ -333,6 +346,8 @@ def test_the_second_has_all_the_time_it_needs_and_the_call_ends_with_its_word():
     c = call((), [(3, 503)])
     assert [x.ended for x in c.legs] == ["PROGRESS_TIMEOUT", "NORMAL_TEMPORARY_FAILURE"] and c.cause == "NORMAL_TEMPORARY_FAILURE"
     assert c.last == ("bridge", f"sofia/gateway/{TELNYX}/911")                                           # what the call record keeps: the monitor reads it
+    for end in (486, 403, (503, 47), "GATEWAY_DOWN"):                                                     # whatever the second says, nothing comes after it
+        assert [x.gateway for x in call([(0, 503)], [(1, 183), (3, end)]).legs] == [HTC, TELNYX]
 
 
 def test_a_caller_who_hangs_up_is_not_called_back_by_the_second_way():
@@ -351,8 +366,8 @@ def test_every_form_people_dial_goes_both_ways_and_none_can_hide_the_number(dial
 
 def test_a_ringing_that_crosses_with_giving_up_never_ends_the_call_with_neither():
     """The hook answers silence with silence: after "nothing said in time", a late ring may set it, and the call still goes on."""
-    assert "PROGRESS_TIMEOUT" in fusionpbx.MOVE_ON and fusionpbx.HEARD_DATA.endswith("continue_on_fail PROGRESS_TIMEOUT")
-    assert not set(fusionpbx.MOVE_ON) & {"USER_BUSY", "CALL_REJECTED", "UNWANTED", "NO_ANSWER", "NORMAL_CLEARING", "ORIGINATOR_CANCEL", "BUSY_EVERYWHERE", "DECLINE"}
+    assert "PROGRESS_TIMEOUT" in fusionpbx.AFTER_SOUND and fusionpbx.HEARD_DATA == "uuid_setvar ${uuid} continue_on_fail " + ",".join(fusionpbx.AFTER_SOUND)
+    assert not set(fusionpbx.AFTER_SOUND) & {"NO_USER_RESPONSE", "NO_ANSWER", "NORMAL_CLEARING", "NORMAL_UNSPECIFIED", "ORIGINATOR_CANCEL", "UNKNOWN", "16", "31"}
 
 
 # ---- the reads around a publish ----
@@ -396,10 +411,12 @@ def test_the_engines_own_dial_plans_are_read_for_both_ways():
         return {**rows, key: {**rows[key], "dialplan_xml": rows[key]["dialplan_xml"].replace(old, new)}}
     swapped = rows[key]["dialplan_xml"].replace(HTC, "(first)").replace(TELNYX, HTC).replace("(first)", TELNYX)
     spoiled = [without(f"effective_caller_id_number={g.SECOND}", f"effective_caller_id_number={MAIN}"), without("nolocal:leg_progress_timeout=6", "nolocal:leg_progress_timeout=30"),
-               without("continue_on_fail=false", "continue_on_fail=true"), without("USER_RESPONSE,", "USER_RESPONSE,USER_BUSY,"),
+               without("continue_on_fail=false", "continue_on_fail=true"), without("continue_on_fail=true", "continue_on_fail=NORMAL_TEMPORARY_FAILURE"),
+               without("call_timeout=300", "call_timeout=30"), without('<action application="set" data="call_timeout=300"/>', '<action application="unset" data="call_timeout"/>'),
                without('<action application="privacy" data="no"/>'), without('<action application="unset" data="sip_h_Privacy"/>'),
                without("api_on_media=uuid_setvar", "api_on_media=uuid_getvar"), without(TELNYX, HTC),
-               without('<action application="unset" data="nolocal:leg_progress_timeout"/>'), {**rows, key: {**rows[key], "dialplan_xml": swapped}},
+               without("nolocal:outbound_redirect_fatal=true", "nolocal:outbound_redirect_fatal=false"), without('<action application="unset" data="nolocal:outbound_redirect_fatal"/>'),
+               without('<action application="unset" data="nolocal:api_on_media"/>'), without("nolocal:leg_progress_timeout=60", "nolocal:leg_progress_timeout=6"), {**rows, key: {**rows[key], "dialplan_xml": swapped}},
                without('expression="^$">', 'expression="^$">\n<action application="bridge" data="user/100"/>')]
     for i, bad in enumerate(spoiled):
         got = [r for r in live(bad, p) if not r["ok"]]

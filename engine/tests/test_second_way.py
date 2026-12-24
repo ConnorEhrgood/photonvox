@@ -62,7 +62,8 @@ def test_it_says_what_was_wrong_with_a_call():
     second = got(shown="+17245550190", at="2026-12-23 10:00:06.5")
     assert sw.judge(by["silent"], [got()], [second], True, A, B) == []
     assert sw.judge(by["silent"], [got()], [got(shown="+17245550190", at="2026-12-23 10:00:32.0")], True, A, B) == ["the second was tried after 32.0 s"]
-    assert sw.judge(by["busy"], [got()], [second], True, A, B) == ["the second carrier got 1 calls", "answered", "the second was tried after 6.5 s"]
+    assert sw.judge(by["sound-then-hung-up"], [got()], [second], True, A, B) == ["the second carrier got 1 calls", "answered", "the second was tried after 6.5 s"]
+    assert sw.judge(by["busy"], [got()], [], False, A, B) == ["the second carrier got 0 calls", "not answered"]
     assert sw.judge(by["answers"], [got("911")], [], True, A, B) == ["the first carrier was sent 911"]
     wrong = sw.judge(by["503"], [got(Privacy="id")], [got(at="2026-12-23 10:00:00.2")], True, A, B)
     assert any("not shown +17245550190" in w for w in wrong) and any("shown 17245550100" in w for w in wrong) and "the first carrier was told to hide the number" in wrong
@@ -77,7 +78,7 @@ def test_a_run_counts_and_never_dials_anything_itself(capsys, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("sipp") is None, reason="no sipp here (Debian's sip-tester 3.6.1)")
-@pytest.mark.parametrize("name,said", [("503", ["100", "503"]), ("declined", ["100", "603"]), ("progress-then-503", ["100", "183", "503"]), ("sound-then-503", ["100", "183", "503"]),
+@pytest.mark.parametrize("name,said", [("503", ["100", "503"]), ("declined", ["100", "603"]), ("503-own-reason", ["100", "503"]), ("ask-over-there", ["100", "302"]), ("progress-then-503", ["100", "183", "503"]), ("sound-then-503", ["100", "183", "503"]),
                                        ("rings-9s-and-answers", ["100", "180", "200", "200"])])
 def test_a_carrier_says_what_its_case_says_and_its_log_is_read(tmp_path, name, said):
     case = next(c for c in sw.CASES if c.name == name)

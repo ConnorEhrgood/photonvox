@@ -40,7 +40,7 @@ describe('Platform > 911: the second way out', () => {
     expect(within(box).getByRole('button', { name: 'Save' })).toBeDisabled()
     await userEvent.selectOptions(within(box).getByLabelText('Number for the second way out'), SECOND)
     expect(within(box).getByText('The 911 center may call this number back, so from then on it rings what +17245550100 rings.')).toBeInTheDocument()
-    expect(within(box).getByText(/says nothing for 6 seconds; never after it rang/)).toBeInTheDocument()
+    expect(within(box).getByText(/says nothing for 6 seconds, or breaks the call off before anybody answered\. Never while it rings/)).toBeInTheDocument()
     expect(within(box).queryByRole('button', { name: /away/ })).toBeNull()
     await userEvent.click(within(box).getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('Waits for a publish')).toBeInTheDocument()

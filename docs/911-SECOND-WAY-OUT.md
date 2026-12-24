@@ -77,13 +77,16 @@ takes their calls should the new one not match.
 | The first carrier | The call |
 |---|---|
 | says nothing for 6 seconds (6 to 7 in practice; `EMERGENCY_BACKUP_AFTER_S`). "100 Trying" is nothing: it says only that the request arrived | goes on |
-| 5xx, a time-out (408, 480, 504), no route (404, 410, 484, 485, 604, a loop), "not like this" (400, 405, 415, 488), no line free | goes on at once |
+| ends its attempt before anybody was heard, whatever it says: an error (5xx), no route (404), refused (403, 603), blocked (607, 608), busy (486, 600), a redirect (302), a reason of its own, answered in a way we can't hear | goes on at once |
 | its gateway is down, missing, or its profile stopped | goes on at once |
-| rings, sends sound or says "progress" (180, 182, 183), whatever comes later, however long it rings | stays there |
-| busy (486, 600), refused (401, 403, 407, 603, 607) | ends |
+| rings (180, 182, "progress"), however long | stays there: up to 5 minutes, then the second carrier is tried |
+| rings, and then ends its attempt itself | goes on at once: the ringing has stopped, so nobody is left behind |
+| has sent sound (183), and then says that the network failed, refused or was busy | goes on at once |
+| has sent sound, and then hangs up (480, 487, "normal clearing") | ends: some 911 trunks never say "answered", so the caller may have talked with the center |
+| answered | stays there, whatever comes later |
 
-The second carrier has all the time it needs. The number is never hidden from either. The list is `MOVE_ON` in `app/engine/fusionpbx.py`. How it works inside FreeSWITCH: `leg_progress_timeout`
-on the first leg only, `continue_on_fail` with the causes by name (1.11 gave some of them new numbers), and a hook that takes that permission away the moment the first leg rings or has sound.
+**The rule behind it:** the call never leaves a center that rings or talks, and never ends with nobody while a carrier is left that has not been asked. The second carrier may say nothing for a minute and
+ring for 5; nothing comes after it. The number is never hidden from either. In `app/engine/fusionpbx.py`: `AFTER_SOUND`, `HEARD`, `RING_S`; how it works inside FreeSWITCH: docs/ENGINE.md.
 
 **What is said.** Staff get an email at once: which carrier did not take the call, through which it went, and how it ended; and one more should neither take it
 (OPERATIONS.md §14). The customer's 911 alert, the Dashboard and the pane say it without the carriers' names. When the first carrier's gateway is down, only the
@@ -93,8 +96,12 @@ phones that have no way left are told that 911 will not go through.
 SIM that a desk phone or the elevator phone falls back to), which survives all four. Worth pricing for every customer.
 
 **Known limits**
-- **"Refused" ends the call,** and FreeSWITCH can't tell a 403 ("I don't take this from you") from a 603 ("declined"). A carrier that answers 403 to a number it no longer
-  has (after a port), or to an account it has stopped, therefore ends a 911 call that the second could have carried. Connor's question 1 in the report.
+- **A recording that "answers":** a carrier that answers the call with a recording ("your account...") has answered it, as far as anybody can tell. The caller hears it and must dial again, and the next call takes the same way.
+  Only the test with 933 finds that. Turn the order around when it happens.
+- **Two centers:** the second is called only once the first attempt is over or given up. A center that was just picking up at that moment sees a call that hung up, and calls the first number back while the caller talks
+  with the second. Nothing on the engine can prevent that moment; the 6 seconds make it rare.
+- **A second carrier that is broken makes a slow first one worse:** when the first needs longer than 6 seconds and the second then refuses, the call ends, where with one way it would have got through. So a second way is
+  only worth having while its carrier works: its trunk, account and registration are watched, and staff are told.
 - A first carrier that is slow but alive ("100 Trying", then nothing for 7 seconds) is given up on, and the call is made again elsewhere. Should it have reached a 911
   center in that moment, the center sees a call that hung up and calls the first number back, which rings the site.
 - A first carrier that said nothing at all can't be told to stop (SIP allows CANCEL only after an answer): the engine may send it the same request again for up to 32 seconds.
@@ -147,7 +154,7 @@ while it moves.** The site already has a second number at the new carrier; for t
 5. Keep the old second number for a month: a 911 center may still call it back. It rings the site as long as it is on the Numbers page.
 
 **Missing for step 3:** Number stock says that a number's carrier never changes. "This number was ported" has to be built before Hickory's numbers move.
-**Without step 2,** from the moment of the port until step 4, 911 goes out through the old carrier with a number it no longer has. It may refuse the call (and "refused" ends it), or
+**Without step 2,** from the moment of the port until step 4, 911 goes out through the old carrier with a number it no longer has. It may refuse the call (then the second way takes it), or
 send it to a center with no address.
 
 ### The staging plan (stand-ins only; not run yet)
@@ -160,15 +167,16 @@ where 911 stood, and refuses to start when any 911 number is left in it.
 2. The dev stack from this branch. In its database, by hand: a Telnyx number for the test organization, `active` and `registered` with the hash of the test site's address
    (no Telnyx connection there, so nobody asks Telnyx anything), and `manage set-own-gateway <staging> telnyx <the id of sipp-upstream>`.
 3. Platform, 911: set it, publish. Expect: every check ok, `manage drift` empty, `manage check-911` empty.
-4. `engine/staging/second_way.py staging a1.vox.test 101`: 16 cases (answers, rings long, silent, "100 Trying" only, 503, 500, 404, 480, 488, busy, declined, forbidden, rang then 503, progress then
-   503, sound then 503, both fail). It checks which carrier got the call, after how many seconds, with which number, and takes its route away again.
+4. `engine/staging/second_way.py staging a1.vox.test 101`: 21 cases (answers, rings 9 and 70 seconds, silent, "100 Trying" only, 503, 500, 404, 480, 488, busy, declined, forbidden, 503 with a reason of its own, a
+   redirect, rang then 503 or 480, progress then 503, sound then 503, sound then hung up, both fail). It checks which carrier got the call, after how many seconds, with which number, and takes its route away again.
 5. By hand: the first gateway stopped (`sofia profile external killgw <id>`), then case `answers` with the roles seen the other way around; the PhotonVox app as the caller; a transfer
    to 75501; `*67` before it.
 6. A call record with the second gateway written as a row (never a call) for extension 101: staff's email within a minute, the Dashboard, the pane.
 7. The order turned around, published, cases `answers` and `503` again. Then the second way taken out, published: `manage drift` empty, the route gone.
 
-**Done already, on the runner:** the same 16 cases passed on 2026-12-24 against the engines' FreeSWITCH (1.11.5, the pinned build), with the published route's own text, both carriers played
-by SIPp, everything on 127.0.0.1. Seen there besides:
+**Done already, without a network:** first 16 cases against FreeSWITCH 1.11.5 (the pinned build), then, in the review of 2026-12-24, more than 50 against 1.11.1 (the live engine's version), in a container that
+has nothing but its loopback, with the published route's own text and both carriers played by SIPp. The review changed the rule above: with a list of causes that move on, 15 ways of refusing a call ended it with nobody.
+Seen there besides:
 - A carrier that says nothing is given up on after 6.3 seconds; "100 Trying" makes no difference. A 503 moves the call on within 0.04 seconds.
 - Ringing after 5.6 seconds and an answer 3 seconds later: the call stays with the first carrier.
 - The caller hangs up while the first carrier is silent: it gets a CANCEL, and the second hears nothing of the call.

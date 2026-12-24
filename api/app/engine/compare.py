@@ -16,7 +16,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from app.engine.fusionpbx import AUDIT, HEARD, HEARD_DATA, KEYS, MOVE_ON, TABLES, Build, Secret, emergency_numbers
+from app.engine.fusionpbx import AUDIT, HEARD, HEARD_DATA, KEYS, LAST_SILENT_S, NO_DETOUR, RING_S, TABLES, Build, Secret, emergency_numbers
 
 Rows = Mapping[str, Mapping[str, Any]]          # "table:id" -> row
 
@@ -352,12 +352,11 @@ def _both_ways(steps: List[str], r: Mapping[str, Any], gateways: Mapping[str, st
         elif app == "privacy":
             now["(privacy)"] = data
         elif app == "bridge":
-            ways.append((data, now.get("effective_caller_id_number"), now.get("continue_on_fail"), now.get("nolocal:leg_progress_timeout") or None,
-                         now.get("sip_h_Privacy"), now.get("(privacy)")))
-            ear = all(now.get(f"nolocal:{when}") == HEARD_DATA for when in HEARD)
-    want = [(f"sofia/gateway/{gateways.get(leg['gateway'])}/{code}", leg["caller_id"], "false" if i else ",".join(MOVE_ON), None if i else str(r["answer_within_s"]), "", "no")
-            for i, leg in enumerate(r["legs"])]
-    return ways == want and ear
+            ways.append((data, now.get("effective_caller_id_number"), now.get("continue_on_fail"), now.get("nolocal:leg_progress_timeout"), now.get("call_timeout"),
+                         now.get(f"nolocal:{HEARD}") or "", now.get(f"nolocal:{NO_DETOUR}") or "", now.get("sip_h_Privacy"), now.get("(privacy)")))
+    want = [(f"sofia/gateway/{gateways.get(leg['gateway'])}/{code}", leg["caller_id"], "false" if i else "true", str(LAST_SILENT_S if i else r["answer_within_s"]), str(RING_S),
+             "" if i else HEARD_DATA, "" if i else "true", "", "no") for i, leg in enumerate(r["legs"])]
+    return ways == want
 
 
 def emergency_live(rows: Rows, domain_uuid: str, domain_name: str, plan: Mapping[str, Any], gateways: Mapping[str, str]) -> List[Dict[str, Any]]:

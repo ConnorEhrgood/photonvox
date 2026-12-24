@@ -85,8 +85,8 @@ function WayForm({ org, line, carriers, onClose, onSaved }: {
           <legend>Order</legend>
           <label className="ph-check"><input type="radio" name="pv-way-order" checked={!leads} onChange={() => setLeads(false)} /> {org.first.carrier_label} first, then {second}</label>
           <label className="ph-check"><input type="radio" name="pv-way-order" checked={leads} onChange={() => setLeads(true)} /> {second} first, then {org.first.carrier_label}</label>
-          <small className="ph-hint">The second is tried when the first is down, refuses with an error, or says nothing for {org.after_s} seconds; never after it rang. Turn the order
-            around while a number moves between carriers, or while the first one has trouble.</small>
+          <small className="ph-hint">The second is tried when the first is down, refuses the call, is busy, says nothing for {org.after_s} seconds, or breaks the call off before
+            anybody answered. Never while it rings, and never once somebody was heard. Turn the order around while a number moves between carriers, or while the first one has trouble.</small>
         </fieldset>
       )}
       {carriers.filter((c) => c.why_not && c.key !== org.first.carrier).map((c) => <p key={c.key} className="ph-hint">{c.why_not}</p>)}

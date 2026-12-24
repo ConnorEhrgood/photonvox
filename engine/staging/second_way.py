@@ -77,6 +77,7 @@ class Case(NamedTuple):
 
 ANSWERS: Says = ("100 Trying", "200 OK")
 OK_LATE = (LIMIT_S - 0.5, LIMIT_S + 2.5)
+AFTER_2 = (1.5, 4.0)
 
 
 def refuse(status: str) -> Says:
@@ -93,12 +94,17 @@ CASES = (
     Case("404", refuse("404 Not Found"), ANSWERS, True),
     Case("480", refuse("480 Temporarily Unavailable"), ANSWERS, True),
     Case("488", refuse("488 Not Acceptable Here"), ANSWERS, True),
-    Case("busy", refuse("486 Busy Here"), None, False),
-    Case("declined", refuse("603 Decline"), None, False),
-    Case("forbidden", refuse("403 Forbidden"), None, False),
-    Case("rang-then-503", ("100 Trying", "180 Ringing", 2.0, "503 Service Unavailable"), None, False),
-    Case("progress-then-503", ("100 Trying", "183 Session Progress", 2.0, "503 Service Unavailable"), None, False),
-    Case("sound-then-503", ("100 Trying", SOUND, 2.0, "503 Service Unavailable"), None, False),
+    Case("busy", refuse("486 Busy Here"), ANSWERS, True),
+    Case("declined", refuse("603 Decline"), ANSWERS, True),
+    Case("forbidden", refuse("403 Forbidden"), ANSWERS, True),
+    Case("503-own-reason", refuse("503 Service Unavailable\n      Reason: Q.850;cause=47"), ANSWERS, True),      # FreeSWITCH goes by the reason, and has no name for this one
+    Case("ask-over-there", refuse("302 Moved Temporarily\n      Contact: <sip:75501@[local_ip]:[local_port]>"), ANSWERS, True),
+    Case("rang-then-503", ("100 Trying", "180 Ringing", 2.0, "503 Service Unavailable"), ANSWERS, True, AFTER_2),
+    Case("rang-then-480", ("100 Trying", "180 Ringing", 2.0, "480 Temporarily Unavailable"), ANSWERS, True, AFTER_2),
+    Case("progress-then-503", ("100 Trying", "183 Session Progress", 2.0, "503 Service Unavailable"), ANSWERS, True, AFTER_2),
+    Case("sound-then-503", ("100 Trying", SOUND, 2.0, "503 Service Unavailable"), ANSWERS, True, AFTER_2),
+    Case("sound-then-hung-up", ("100 Trying", SOUND, 2.0, "480 Temporarily Unavailable"), None, False),       # they may have talked: some 911 trunks never answer
+    Case("rings-70s-and-answers", ("100 Trying", "180 Ringing", 70.0, "200 OK"), None, True),                 # FreeSWITCH's own limit is 60
     Case("both-fail", refuse("503 Service Unavailable"), refuse("503 Service Unavailable"), False),
 )
 
@@ -244,7 +250,7 @@ def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, secon
 
     def call() -> bool:
         r = subprocess.run([sipp, "run", "way-phone", "-sf", "/scenarios/call.xml", "-s", "75501", "-set", "from", ext, "-set", "domain", domain, "-au", ext, "-ap", password,
-                            "-i", ip, "-p", "5094", "-m", "1", "-d", "1000", "-timeout", "30s", "10.10.0.60:5060"], cwd=REPO, capture_output=True, timeout=120)
+                            "-i", ip, "-p", "5094", "-m", "1", "-d", "1000", "-timeout", "100s", "10.10.0.60:5060"], cwd=REPO, capture_output=True, timeout=150)
         return r.returncode == 0
     try:
         psql(f"insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name, dialplan_continue, dialplan_xml, dialplan_order, dialplan_enabled, dialplan_description) "

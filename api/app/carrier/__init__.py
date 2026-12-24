@@ -14,7 +14,8 @@ class Carrier:
     key: str                             # `held_number.carrier`, and a second way out's `carrier`
     label: str
     gateway: str                         # its gateway's key on every engine that has one (`pbx_instance.upstreams`, `own_gateways`)
-    # How it reads who is calling: FreeSWITCH's `sip_cid_type` ("pid": P-Asserted-Identity), or None for the gateway's own way.
+    # How it reads who is calling: FreeSWITCH's `sip_cid_type` ("pid": P-Asserted-Identity), or None for the gateway's own way. The route says it, but what a
+    # carrier gets is decided by its gateway's own row on the engine, which must say the same (docs/ENGINE.md, "The second way out for 911").
     cid_type: Optional[str] = None
     # PhotonVox registers its numbers' 911 addresses through its API and reads them back (every hour, app/carrier/sweep.py). Without it nobody could
     # say, at a publish and every day after, that a number is still registered at the site's address.
