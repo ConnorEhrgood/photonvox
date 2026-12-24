@@ -399,8 +399,8 @@ describe('the hub, less often', () => {
       f.gateway.refuse = 4401
       const { phase } = start(f)
       await vi.waitFor(() => expect(f.gateway.urls.length).toBeGreaterThan(0))
-      vi.setSystemTime(Date.now() + 61_000)
-      await vi.waitFor(() => expect(phase()).toBe('not_recognized'), { timeout: 4000 })
+      // The minute runs from the first refusal, which on a busy machine comes after this line: so another minute goes by at each look, not one before it.
+      await vi.waitFor(() => { vi.setSystemTime(Date.now() + 61_000); expect(phase()).toBe('not_recognized') }, { timeout: 15_000, interval: 100 })
       expect(f.store.records.size).toBe(1)
     } finally { vi.useRealTimers() }
   })

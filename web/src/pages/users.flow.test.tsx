@@ -1125,12 +1125,16 @@ describe('when the dialog is closed while it goes on', () => {
 
   it('a publish that has to wait is shown as waiting, and a change that ended while closed is kept on the page until dismissed', async () => {
     const { routes, s } = backend({ removal: { 'u-ben': OK } })
-    renderApp(<UsersPage />, { routes })
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => { release = r })          // the publish ends after the dialog was closed, however slow the machine is
+    const post = routes[`POST ${B}/phone-system/publish`] as () => unknown
+    renderApp(<UsersPage />, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: async () => { await held; return post() } } })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove Ben Office' }))
     const dialog = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Remove Ben Office' }))
     await within(dialog).findByText(/Taking Ben Office off the phone system…/)
     await userEvent.keyboard('{Escape}')
+    release()
     const banner = await screen.findByText('Ben Office is off the phone system')
     expect(banner.closest('[role]')).toHaveAttribute('role', 'status')
     expect(s.published).toBe(s.draft)

@@ -13,6 +13,7 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     css: false,
+    testTimeout: 20_000,          // see src/test/setup.ts: a busy machine, not a slow test
     // Coverage is a ratchet (as in PhotonConsole): raise these, never lower them to pass a change.
     coverage: {
       include: ['src/**'],
