@@ -364,6 +364,7 @@ Everything above is built from documents and tested against fakes. Before a cust
 6. **Take a phone over.** Reset it and set it up by hand against another test server of ours with somebody else's account, two dial rules, a forward and five buttons in a file, as an old provider would
    have. Then change only the three `server` values in that file to a move address. **Expect** the phone to restart once and to have nothing of the old account, rules and buttons left (look at the web page, and
    export its configuration). Then do it again with the account typed in by hand on the web page. This one is likely to need a reset.
+   While the first is under way, look at the page: "It answers phones at … only" has to name the bench's own internet address. If it names the proxy's, `FORWARDED_ALLOW_IPS` is wrong, and the move address can't tell one place from another.
 7. Remove the phone. **Expect** the line to be refused at once, and the phone to be blank after a restart, with the password `admin` again.
 8. Its certificate: open an `openssl s_server -Verify 1` on the bench network, point the phone at it, and keep the certificate chain it shows. *Gives:* what section 3.5 needs.
 9. The web page over HTTPS with the admin password from the dialog; a reset by holding OK without a password.
