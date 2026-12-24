@@ -313,4 +313,18 @@ def test_a_911_call_says_which_way_it_went_only_for_a_phone_with_a_second_way_ou
         d["numbers"]["+17245550190"] = d["numbers"]["+17245550100"]
         v.document = d
         s.commit()
+    assert [x[2] for x in shown()] == ["not said"] * 3                             # (published after these calls began: they had one way)
+    from datetime import timedelta
+
+    from app.models import PhoneSystemVersion as V, utcnow
+    with SystemSession() as s:
+        s.execute(select(V).where(V.phone_system_id == ps.id)).scalar_one().published_at = utcnow() - timedelta(days=3)
+        s.commit()
     assert [x[1:] for x in shown()] == [(True, "second", False), (False, "second", False), (False, "second", True)]
+    with SystemSession() as s:                                                    # the order turned around a moment ago: today's earlier calls are what they were
+        turned = copy.deepcopy(d)
+        turned["sites"][world.a1]["emergency_backup"]["leads"] = True
+        s.add(V(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=ps.published_version + 1, state="ready", published_at=utcnow() + timedelta(hours=1), document=turned))
+        s.get(type(ps), ps.id).published_version = ps.published_version + 1
+        s.commit()
+    assert [x[2] for x in shown()] == ["second"] * 3

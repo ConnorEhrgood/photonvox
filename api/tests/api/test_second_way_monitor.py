@@ -145,6 +145,35 @@ def test_with_the_order_turned_around_the_second_is_the_other_one(two):
     assert p.data["extension"] == "101" and "Telnyx did not take the call. It went out the second way, through Hickory Telephone" in p.words
 
 
+def test_a_call_is_judged_by_the_order_that_held_when_it_began(two):
+    """The evening a second way is set up, and the day before a number moves: 933 through the first carrier, the order turned around, published, 933 again.
+    The first call went where it should have, and no email may say that a carrier did not take it."""
+    o = two
+    from app.models import PhoneSystem, PhoneSystemVersion
+
+    def publish(number, when, leads):
+        with SystemSession() as s:
+            s.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == o.a.id).values(state="superseded"))
+            s.add(PhoneSystemVersion(tenant_id=o.a.tenant_id, phone_system_id=o.a.id, number=number, state="ready", published_at=at(when), document=with_second(o.world, leads=leads)))
+            s.execute(update(PhoneSystem).where(PhoneSystem.id == o.a.id).values(published_version=number))
+            s.commit()
+    o.run(0, 0)
+    went(o, HTC, ext="101", start=5, end=9, dest="933")                          # HTC first, and it took the call
+    publish(2, 20, True)
+    went(o, TELNYX, ext="102", start=25, end=29, dest="933")                     # Telnyx first now, and it took the call
+    o.run(60, 75)
+    assert problems(kind="emergency_second_way") == []
+    assert all("way" not in p.data and "The call was answered." in p.words for p in problems(kind="emergency_call", open_only=False))
+    went(o, HTC, ext="103", start=80, end=84)                                    # and this one Telnyx did not take
+    o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(), channels=legs("c9", "htc", created=10), gateways=GATEWAYS)       # still up, from before the change
+    o.run(90, 130)
+    [p] = problems(kind="emergency_second_way")
+    assert p.data["extension"] == "103" and "Telnyx did not take the call. It went out the second way, through Hickory Telephone" in p.words
+    publish(3, 140, False)                                                        # turned back: what was told stays told, and nothing new is
+    o.run(150, 200)
+    assert [p.data["extension"] for p in problems(kind="emergency_second_way")] == ["103"]
+
+
 def test_two_gateways_on_one_profile_are_told_apart_by_the_record_only(two):
     o = two
     same = [{**g, "profile": "external"} for g in GATEWAYS]

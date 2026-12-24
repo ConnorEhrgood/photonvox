@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -25,7 +25,7 @@ from app.deps import Ctx, require
 from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
-from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion
+from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion, utcnow
 from app.monitor import pane, reads
 from app.routes import alerts as alert_routes
 from app.routes.phone_system import VIEW, _instance
@@ -129,7 +129,7 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
     v = _running(db, ps)
     doc = Document.model_validate(v.document)
     instance = _instance(ps)
-    ways = ways911.by_extension(doc, (v.carrier or {}).get("emergency_gateway") or instance.emergency_upstream, service.gateways(instance))
+    ways = ways911.history(db, ps, doc, (v.carrier or {}).get("emergency_gateway") or instance.emergency_upstream, service.gateways(instance), utcnow() - timedelta(days=2))
     carrier = {upstreams.gateway_uuid(str(instance.id), u["key"]) for u in instance.upstreams} | set((instance.own_gateways or {}).values())
     address = {}
     for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ctx.tenant_id)).scalars():

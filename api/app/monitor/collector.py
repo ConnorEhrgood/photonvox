@@ -46,7 +46,6 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Callable, ContextManager, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -303,7 +302,7 @@ def _on_second(legs: Sequence[Mapping[str, Any]], ways: Optional[ways911.Ways], 
     return bool(second and first != second and any(c.get("direction") == "outbound" and c.get("profile") == second for c in legs))
 
 
-def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape, ways: Mapping[str, ways911.Ways] = MappingProxyType({})) -> List[EmergencyCall]:
+def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape, ways: ways911.History = ways911.History()) -> List[EmergencyCall]:
     """Calls in progress in which a leg dialed 911 or 933 (with an outside line's 8 or 9 too): one per call."""
     profiles = {str(g.get("gateway")): str(g.get("profile") or "") for g in answer.get("gateways") or []}
     calls: Dict[str, List[Mapping[str, Any]]] = {}
@@ -316,12 +315,13 @@ def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape, ways: M
             continue
         ext = next((x for c in legs for x in (c.get("presence"), c.get("cid_num")) if x in sh.ext_name), None)
         created = [dashboard._int(c.get("created")) for c in legs if dashboard._int(c.get("created"))]
-        out.append(EmergencyCall(f"call:{call}", dialed, ext, datetime.fromtimestamp(min(created), timezone.utc) if created else None,
-                                 "live", second=ways[ext] if _on_second(legs, ways.get(ext or ""), profiles) else None))
+        began = datetime.fromtimestamp(min(created), timezone.utc) if created else None
+        two = ways.at(ext, began)
+        out.append(EmergencyCall(f"call:{call}", dialed, ext, began, "live", second=two if _on_second(legs, two, profiles) else None))
     return out
 
 
-def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime, ways: Mapping[str, ways911.Ways] = MappingProxyType({})) -> List[EmergencyCall]:
+def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime, ways: ways911.History = ways911.History()) -> List[EmergencyCall]:
     """Call records of 911 and 933 calls (dashboard.is_emergency) whose record arrived (the call ended) within EMERGENCY_LOOKBACK."""
     since = int((now - EMERGENCY_LOOKBACK).timestamp())
     out = []
@@ -335,9 +335,10 @@ def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime, w
         # (`billsec` is whole seconds: a call answered and gone within one has 0 of them, and its answer's time)
         result = ("answered" if dashboard._int(r.get("billsec")) > 0 or dashboard._int(r.get("answer_epoch")) > 0
                   else "not_connected" if r.get("hangup_cause") else None)
+        began = datetime.fromtimestamp(start, timezone.utc) if start else None
+        two = ways.at(r.get("extension"), began)
         out.append(EmergencyCall(f"call:{r['id']}", dashboard.emergency_code(r.get("destination_number") or r.get("caller_destination")) or "911",
-                                 r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record", result,
-                                 ways.get(r.get("extension") or "") if ways911.went(ways.get(r.get("extension") or ""), r) == ways911.SECOND else None,
+                                 r.get("extension") or None, began, "record", result, two if ways911.went(two, r) == ways911.SECOND else None,
                                  result == "not_connected" and r.get("hangup_cause") == "ORIGINATOR_CANCEL"))
     return out
 
@@ -406,7 +407,7 @@ class Placed:
     doc: Document
     timezones: Tuple[str, ...]
     held: Mapping[str, str]                   # the organization's numbers: ten digits -> carrier
-    ways: Mapping[str, ways911.Ways] = field(default_factory=dict)    # extension -> its two ways, where 911 has a second one
+    ways: ways911.History = ways911.History()          # its extensions' two ways, where 911 has a second one
 
 
 @dataclass
@@ -600,7 +601,7 @@ class Collector:
             # 911's first gateway is the version's own where it was published on a carrier's routes; the two ways only where some line has a second one.
             own = (db.execute(select(PhoneSystemVersion.carrier).where(PhoneSystemVersion.phone_system_id == ps.id,
                                                                        PhoneSystemVersion.number == ps.published_version)).scalar() or {}).get("emergency_gateway")
-            ways = ways911.by_extension(doc, own or inst.emergency_upstream or "", g)
+            ways = ways911.history(db, ps, doc, own or inst.emergency_upstream or "", g, now - EMERGENCY_REMEMBER)
             system = rules.System(str(ps.id), str(ps.tenant_id), rules.expected_endpoints(str(ps.id), str(ps.tenant_id), doc),
                                   store.expects_of(str(ps.id), expects), names, carrier, emergency_gateway=g.get(own or ""),
                                   emergency_lines=second_ways(doc, own or inst.emergency_upstream or "", g, names) if ways else ())
