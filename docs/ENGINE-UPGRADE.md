@@ -195,6 +195,9 @@ itself refuses it, and is looked at:
 
 A customer who asks for fax gets a separate fax service, not a fax number on this engine, until the upgrade.
 
+**Any upgrade of FusionPBX brings back its own follow-me, page and ring group scripts,** in which a caller's name can add settings to a call: `gate-caller-name.sh check` afterward
+(DEPLOY.md, "A caller's own name"). With a newer version its sums are unknown to the script, which then says so and changes nothing: the fix has to be made for that version first.
+
 The FusionPBX upgrade itself (5.5.12 to 5.7.2) is **not written**: PhotonVox writes FusionPBX's tables directly, checked against 5.5.12
 (`api/app/engine/defaults/fusionpbx-5.5.12.json`), and a new version can change them. It needs its own work: a scratch engine at 5.7.2, the golden
 rows compared, every adapter test, and only then a runbook. The fix is also on FusionPBX's 5.5 branch after 5.5.12; taking only that commit may be
