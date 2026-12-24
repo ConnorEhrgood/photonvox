@@ -162,6 +162,15 @@ class DraftIn(BaseModel):
     based_on: Optional[str] = None
 
 
+def _to_change(db: Session, ctx: Ctx, based_on: Optional[str] = None, detail: str = "Nothing was saved: the page now shows their version. Make your change again.") -> PhoneSystem:
+    """The phone system for a request that changes its draft, held until the request is over: a second one at the same moment waits and then reads what
+    the first one saved, so neither is lost. `based_on`: the draft as the page loaded it; it has changed since, so nothing is saved over it."""
+    ps = service.lock(db, _ps(db, ctx))
+    if based_on is not None and based_on != ps.draft_updated_at.isoformat():
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": f"The phone system was changed by someone else since this page loaded. {detail}"})
+    return ps
+
+
 def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document, undo: bool = False) -> None:
     """Refuse a change this person may not make (app/document/policy.py: owners open up calling; site-limited people stay in their sites).
     The sites are those where the person may build: a site-limited admin who is a whole-organization user builds only at their sites.
@@ -198,10 +207,7 @@ def _document(raw: Dict[str, Any]) -> Document:
 @router.put("/phone-system/draft")
 def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Save the draft. Problems (an unvalidated address, a dangling reference) do not stop saving; they stop publishing."""
-    ps = _ps(db, ctx)
-    if body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
-        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
-                            "Nothing was saved: the page now shows their version. Make your change again."})
+    ps = _to_change(db, ctx, body.based_on)
     served = service.numbered(db, ps, ps.draft)          # what the page was shown: its boxes' numbers are kept where it sends none back
     doc = _kept(_document(keep_box_numbers(body.document, served)), _stored(ps.draft))
     _allowed(ctx, served, doc)
@@ -353,10 +359,7 @@ class OrganizationCallRulesIn(BaseModel):
 def save_organization_call_rules(body: OrganizationCallRulesIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Save the organization's default for unanswered calls into the draft (owners and admins of the whole organization: it is organization-wide, as
     hours, menus and groups are). A person's own settings ride on the draft save (their `call_rules`). Saved, not published."""
-    ps = _ps(db, ctx)
-    if body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
-        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
-                            "Nothing was saved: the page now shows their version. Make your change again."})
+    ps = _to_change(db, ctx, body.based_on)
     served = service.numbered(db, ps, ps.draft)
     doc = _kept(_document({**served, "call_rules": body.call_rules}), _stored(ps.draft))
     _allowed(ctx, served, doc)
@@ -580,6 +583,7 @@ class TemplateIn(BaseModel):
     main_number: str
     users: str = ""             # the people as rows (importer.py), optional
     strict: bool = False        # a row with a problem refuses the whole template (`_whole`)
+    based_on: Optional[str] = None      # the draft's draft_updated_at as the page loaded it: a template never replaces a draft the person has not seen
 
 
 @router.post("/phone-system/draft/template")
@@ -587,7 +591,7 @@ def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=Tru
     """Replace the draft with a template built from the answers (and the users' rows). Only rows without problems are taken; the rest come back (`strict`: none is
     taken while one has a problem). Never on a phone system taken over in place: its draft is the hand-built system PhotonVox manages (Hickory's), and a template
     would replace it with a fresh one (a publish would then be stopped only where a phone or voicemail holds a user)."""
-    ps = _ps(db, ctx)
+    ps = _to_change(db, ctx, body.based_on, "Nothing was saved. To put this in place of what is there now, press the button again.")
     if ps.adoption is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "adopted", "detail": "This phone system was built by hand before PhotonVox managed it, and "
                             "starting again from a template would replace everything set up so far, so it is not offered here. Ask Photon."})
@@ -618,7 +622,7 @@ class CloneIn(BaseModel):
 @router.post("/phone-system/draft/clone")
 def clone_draft(body: CloneIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Copy another customer's call flows, hours, calling policy and features into this draft (the integrator must see both)."""
-    ps = _ps(db, ctx)
+    ps = _to_change(db, ctx)
     other = load_ctx(db, ctx.who, body.from_tenant_id)
     source = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == body.from_tenant_id)).scalar_one_or_none() if other else None
     if other is None or not other.can(VIEW) or source is None or body.from_tenant_id == ctx.tenant_id:
@@ -643,7 +647,7 @@ class ImportIn(BaseModel):
 def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Bulk import into the draft: with `apply` false, the review (each row with its problems); with `apply` true, the rows without problems
     are added (and to `group`, if named), or none while one has a problem (`strict`)."""
-    ps = _ps(db, ctx)
+    ps = _to_change(db, ctx) if body.apply else _ps(db, ctx)
     sites = {str(s.id): s.name for s in visible_sites(db, ctx, BUILD)}
     if body.site_id not in sites:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_site", "detail": "There is no such site."})
@@ -651,6 +655,9 @@ def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)),
     out: Dict[str, Any] = {"rows": rows, "ready": sum(1 for r in rows if not r["problems"])}
     if body.apply:
         _whole(rows, body.strict)
+        full = importer.no_room(ps.draft, rows, body.group)
+        if full:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_room", "detail": full})
         doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), _stored(ps.draft))
         _allowed(ctx, ps.draft, doc)
         ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()

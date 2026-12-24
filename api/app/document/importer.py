@@ -9,7 +9,7 @@ import io
 import re
 from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Tuple
 
-from app.document.model import E164
+from app.document.model import E164, GROUP_HOLDS, SYSTEM_HOLDS
 from app.document.names import expands
 from app.document.validate import RESERVED
 
@@ -107,6 +107,21 @@ def preview(text: str, document: Mapping[str, Any], default_site: str, sites: Ma
         out.append({"line": line, "id": _slug(r.get("name", ""), taken_ids), "user": user,
                     "problems": [m for _, m in wrong], "errors": [{"field": f, "message": m} for f, m in wrong]})
     return out
+
+
+def no_room(document: Mapping[str, Any], rows: List[Dict[str, Any]], group: Optional[str] = None) -> str:
+    """Why these rows can't go in together though each one is right, in a sentence; empty when they can. No row is to blame, so it is none's error."""
+    new = sum(1 for r in rows if not r["problems"])
+    if len(document.get("users", {})) + new > SYSTEM_HOLDS:
+        return f"A phone system holds {SYSTEM_HOLDS} people: this one has {len(document.get('users', {}))} already. Nothing was added."
+    if not group:
+        return ""
+    there = document.get("groups", {}).get(group)
+    if there is None:
+        return f"There is no ring group “{group}” any more. Nothing was added. Choose another one, or no ring group."
+    if len(there["members"]) + new > GROUP_HOLDS:
+        return f"The ring group “{group}” holds {GROUP_HOLDS} people: it has {len(there['members'])} already. Nothing was added. Choose no ring group, or add fewer people."
+    return ""
 
 
 def apply(document: Mapping[str, Any], rows: List[Dict[str, Any]], group: Optional[str] = None) -> Dict[str, Any]:

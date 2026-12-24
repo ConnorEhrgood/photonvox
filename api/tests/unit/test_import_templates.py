@@ -62,6 +62,16 @@ def test_an_email_the_document_would_refuse_for_its_length_is_refused_here():
     assert rows[0]["errors"][0]["field"] == "email"
 
 
+def test_no_room_for_rows_that_are_each_right():
+    rows = importer.preview("A\nB\n", DOC, "s1", SITES)
+    here = {**DOC, "groups": {"all": {"members": [f"u{i}" for i in range(199)]}}}
+    assert importer.no_room(here, rows) == "" == importer.no_room({**here, "groups": {"all": {"members": ["u"] * 198}}}, rows, "all")
+    assert "“all” holds 200 people: it has 199 already" in importer.no_room(here, rows, "all")
+    assert "no ring group “desk” any more" in importer.no_room(here, rows, "desk")
+    assert importer.no_room({"users": {str(i): {} for i in range(1999)}}, rows).startswith("A phone system holds 2000 people: this one has 1999 already.")
+    assert importer.no_room({"users": {str(i): {} for i in range(1998)}}, rows) == ""
+
+
 def test_blank_input_and_blank_lines():
     assert importer.preview("  \n", DOC, "s1", SITES) == []
     assert len(importer.preview("A\n,,\nB\n", DOC, "s1", SITES)) == 2
