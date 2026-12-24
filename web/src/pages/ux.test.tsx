@@ -70,9 +70,12 @@ describe('numbers', () => {
 it('removing from a dialog asks once more, and can be taken back', async () => {
   const onRemove = vi.fn()
   renderApp(<RemoveButton what="main" onRemove={onRemove} />, { bare: true, routes: {} })
+  expect(screen.getByRole('button', { name: 'Remove main' })).not.toHaveFocus()
   await userEvent.click(screen.getByRole('button', { name: 'Remove main' }))
   expect(onRemove).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Keep it' })).toHaveFocus()        // a second Enter must not remove it
   await userEvent.click(screen.getByRole('button', { name: 'Keep it' }))
+  expect(screen.getByRole('button', { name: 'Remove main' })).toHaveFocus()
   await userEvent.click(screen.getByRole('button', { name: 'Remove main' }))
   await userEvent.click(screen.getByRole('button', { name: 'Yes, remove' }))
   expect(onRemove).toHaveBeenCalledTimes(1)

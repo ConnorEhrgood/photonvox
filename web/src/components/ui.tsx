@@ -75,13 +75,14 @@ export function PageHeader({ title, children, as: Heading = 'h1' }: { title: str
 /** Remove, in a dialog's footer: asks once more in the same place (DESIGN.md: a destructive action confirms first). On a phone it lies right under Save, and a menu's greeting
  *  and keys must not go with one slip of the thumb. */
 export function RemoveButton({ what, disabled, onRemove }: { what: string; disabled?: boolean; onRemove: () => void }) {
-  const [asking, setAsking] = useState(false)
-  if (!asking) return <button className="ph-btn ph-btn-danger" disabled={disabled} onClick={() => setAsking(true)}>Remove {what}</button>
+  const [asking, setAsking] = useState<boolean | null>(null)      // null: not asked yet
+  // The button that had the focus goes away with each step: the next one takes it (the harmless one first), or a keyboard user would start again at the dialog's top.
+  if (!asking) return <button className="ph-btn ph-btn-danger" disabled={disabled} autoFocus={asking === false} onClick={() => setAsking(true)}>Remove {what}</button>
   return (
     <div className="pv-sure" role="group" aria-label={`Remove ${what}?`}>
       <span>Remove {what}?</span>
       <button className="ph-btn ph-btn-danger" disabled={disabled} onClick={onRemove}>Yes, remove</button>
-      <button className="ph-btn ph-btn-secondary" onClick={() => setAsking(false)}>Keep it</button>
+      <button className="ph-btn ph-btn-secondary" autoFocus onClick={() => setAsking(false)}>Keep it</button>
     </div>
   )
 }
