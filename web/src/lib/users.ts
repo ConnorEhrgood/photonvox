@@ -14,8 +14,13 @@ const EMAIL = /^[^@\s<>"'%,;]+@[^@\s<>"'%,;]+\.[^@\s<>"'%,;]+$/
 // eslint-disable-next-line no-control-regex
 const NAME = /^[^<>%\x00-\x1f\x7f]{1,100}$/
 
-export const nameProblem = (name: string): string | null =>
-  !name.trim() ? 'Enter a name.' : NAME.test(name.trim()) ? null : 'A name can’t have < > % in it, and is at most 100 characters.'
+/** Whether the phone engine would run something in a name instead of showing it ("${...}", or a "$" written as "&#36;"): api/app/document/names.py. */
+export const runs = (name: string): boolean => /\$[$\\]*\{/.test(name) || /&(?:amp;)*#/.test(name.replaceAll('$', ''))
+
+/** `stored`: the name this user has already. It may stay whatever is in it (the API writes it harmless), so an old name never stops another change. */
+export const nameProblem = (name: string, stored?: string): string | null =>
+  !name.trim() ? 'Enter a name.' : !NAME.test(name.trim()) ? 'A name can’t have < > % in it, and is at most 100 characters.'
+    : runs(name) && name.trim() !== stored ? 'A name can’t have “${” or “&#” in it: the phone system would read it as a command.' : null
 
 export const emailProblem = (email: string): string | null =>
   !email.trim() || (email.trim().length <= 320 && EMAIL.test(email.trim())) ? null : 'That doesn’t look like an email address.'

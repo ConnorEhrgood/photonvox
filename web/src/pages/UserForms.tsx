@@ -188,7 +188,7 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
   const preview = useCallPreview(`/tenants/${current!.id}`, 'user', id, newRules, voicemail, !!callsProblem)
   const callsRef = useRef<HTMLFieldSetElement>(null)
   const callsBlocked = !!callsProblem || (callsDirty && preview.fresh && (preview.preview?.problems.length ?? 0) > 0)
-  const problem = { name: nameProblem(name), email: emailProblem(email) }
+  const problem = { name: nameProblem(name, user.name), email: emailProblem(email) }
   const first = problem.name ? nameRef : problem.email ? emailRef : null
   const numbers = [...new Set([...directNumbers(draft, id), ...(user.direct_number ? [user.direct_number] : [])])].sort()
   // Switching their voicemail off while a number, menu or ring group still sends callers to it would leave those callers at a box that does not answer.

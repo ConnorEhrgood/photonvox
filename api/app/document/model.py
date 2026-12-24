@@ -128,8 +128,11 @@ class Menu(Strict):
         return g
 
 
+GROUP_HOLDS, SYSTEM_HOLDS = 200, 2000        # people in a ring group, and in a phone system
+
+
 class Group(Strict):
-    members: List[Key] = Field(min_length=1, max_length=200)
+    members: List[Key] = Field(min_length=1, max_length=GROUP_HOLDS)
     strategy: Literal["simultaneous", "sequence"] = "simultaneous"
     ring_seconds: int = Field(25, ge=10, le=120)
     then: Optional[Target] = None
@@ -270,7 +273,7 @@ class PhoneSystem(Strict):
     numbers: Dict[str, Number] = Field(default_factory=dict, max_length=1000)
     menus: Dict[Key, Menu] = Field(default_factory=dict, max_length=100)
     groups: Dict[Key, Group] = Field(default_factory=dict, max_length=200)
-    users: Dict[Key, User] = Field(default_factory=dict, max_length=2000)
+    users: Dict[Key, User] = Field(default_factory=dict, max_length=SYSTEM_HOLDS)
     boxes: Dict[Key, Box] = Field(default_factory=dict, max_length=100)
     doors: Dict[Key, Door] = Field(default_factory=dict, max_length=200)
     pages: Dict[Key, Page] = Field(default_factory=dict, max_length=100)

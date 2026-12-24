@@ -166,7 +166,9 @@ export type EntryToken = IntegrationToken
 
 export interface Template { key: string; name: string; description: string }
 
-export interface ImportRow { line: number; id: string; user: DraftUser; problems: string[] }
+/** A row of people as the API read it. `errors`: its problems by column (a direct number's is `direct_number`); absent from an API that does not say. With `strict` a
+ *  row with a problem refuses the whole request: 422 `{code: 'rows_need_attention', rows: ImportRow[]}`. */
+export interface ImportRow { line: number; id: string; user: DraftUser; problems: string[]; errors?: { field: string; message: string }[] }
 
 export interface EmergencyAddress { street: string; unit: string; city: string; state: string; zip: string }
 

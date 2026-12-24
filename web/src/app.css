@@ -52,7 +52,45 @@
 .pv-steps { display: flex; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.75rem; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text-dim); }
 .pv-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }
-.pv-paste { width: 100%; min-height: 8rem; font-family: var(--font-mono, monospace); }
+
+/* Entering many people (components/PeopleTable.tsx): one row each, a field per cell, what is wrong with a field right under it. The dialog that holds it is wider. */
+.ph-modal:has(.pv-people-entry) { max-width: 960px; }
+.ph-modal:has(.pv-people-wide) { max-width: 1180px; }
+.pv-people-entry { margin: 0.75rem 0 0; padding: 0; border: 0; min-width: 0; }
+.pv-people-entry > .ph-hint { margin: 0 0 0.5rem; }
+.pv-people-table { table-layout: fixed; }
+.pv-people-table th, .pv-people-table td { padding: 0.3rem 0.3rem; vertical-align: top; border-bottom: 0; }
+.pv-people-table thead th { padding-bottom: 0.15rem; }
+.pv-people-table tbody tr:hover { background: none; }
+.pv-people-table .ph-input { width: 100%; min-width: 0; }
+.pv-people-table tr > :first-child { width: 2.25rem; padding-left: 0; }
+.pv-people-table tr > :last-child { width: 2.75rem; padding-right: 0; text-align: right; }
+.pv-people-table .pv-people-extension { width: 24%; }
+.pv-people-wide .pv-people-extension { width: 14%; }
+.pv-people-wide .pv-people-direct, .pv-people-wide .pv-people-site { width: 18%; }
+@media (max-width: 1000px) {          /* five columns on a tablet: the number and the site whole, the rest shares what is left */
+  .pv-people-wide .pv-people-extension { width: 5.75rem; }
+  .pv-people-wide .pv-people-direct { width: 10.75rem; }
+  .pv-people-wide .pv-people-site { width: 8.75rem; }
+  .pv-people-wide .ph-input { padding-left: 0.5rem; padding-right: 0.5rem; }
+}
+.pv-people-optional { font-weight: 400; }
+.pv-people-table .pv-people-n { color: var(--text-dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+.pv-people-table tbody .pv-people-n { padding-top: 0.85rem; text-align: right; }
+.pv-people-auto:not(:focus) { color: var(--text-dim); }          /* the extension the next person will get: nobody is in the row yet */
+.pv-people-table tbody .pv-people-remove { padding-top: 0.5rem; }
+.pv-people-table small { display: block; margin: 0.25rem 0 0.2rem; line-height: 1.35; overflow-wrap: anywhere; }
+.pv-people-note { color: var(--sev-warning); font-size: 0.85rem; }
+.pv-people-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.pv-people-foot .ph-error, .pv-people-foot .pv-people-note { flex-basis: 100%; margin: 0; }
+.pv-people-news { color: var(--text-dim); font-size: 0.85rem; }
+/* In a long table, what was just done (with its Undo) and the dialog's buttons stay in sight; a field the keyboard goes to stops above them. */
+@media (min-width: 721px) and (min-height: 600px) {
+  .ph-modal-backdrop:has(.pv-people-entry) { padding-bottom: 0; scroll-padding: 1rem 0 10rem; }
+  .ph-modal:has(.pv-people-entry) { margin-bottom: 4rem; }
+  .pv-people-entry ~ .ph-modal-footer { position: sticky; z-index: 2; bottom: 0; margin: 0 -1.5rem -1.5rem; padding: 0.75rem 1.5rem 1.25rem; background: var(--surface); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+  .pv-people-foot { position: sticky; z-index: 1; bottom: 4.2rem; margin: 0 -1.5rem; padding: 0.6rem 1.5rem; background: var(--surface); }
+}
 
 /* A user's row actions (Edit, Remove): side by side, never broken or clipped; in a card they sit together on the card's last line. */
 .pv-row-actions { white-space: nowrap; }
@@ -96,6 +134,22 @@
   /* The page's own news about a change, with the same size of buttons and links as the dialog. */
   .pv-change-actions .ph-btn { min-height: 44px; }
   .pv-change-link { display: inline-flex; align-items: center; min-height: 44px; }
+}
+
+/* The people table on a phone: a card per person, "Person 2" and its ✕ on top, then each field under its name. */
+@media (max-width: 720px) {
+  .pv-people-table, .pv-people-table tbody, .pv-people-table tr, .pv-people-table td { display: block; width: 100%; }
+  .pv-people-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .pv-people-table tr { position: relative; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.6rem 0.75rem 0.75rem; margin-bottom: 0.75rem; }
+  .pv-people-table tr > th.pv-people-n { display: block; width: auto; padding: 0.35rem 3rem 0.35rem 0; text-align: left; color: var(--text); font-weight: 600; }
+  .pv-people-table tr > th.pv-people-n::before { content: "Person "; }
+  .pv-people-table tr > td, .pv-people-table .pv-people-extension, .pv-people-wide .pv-people-direct, .pv-people-wide .pv-people-site { width: 100%; padding: 0.3rem 0; }
+  .pv-people-table td::before { content: attr(data-label); display: block; margin-bottom: 0.25rem; color: var(--text-dim); font-size: 0.85rem; }
+  .pv-people-table tbody tr > td.pv-people-remove { position: absolute; top: 0.25rem; right: 0.25rem; width: auto; padding: 0; }
+  .pv-people-table td.pv-people-remove::before { content: none; }
+  .pv-people-remove .ph-btn { min-width: 44px; }
+  .pv-people-foot .ph-link-button { min-height: 44px; }
+  .pv-people-keys { display: none; }          /* a phone's keyboard has its own Next key, which does the same */
 }
 
 /* The customer dashboard (pages/Dashboard.tsx). Calls are coloured by kind; status uses photon-ui's severities and edges. */

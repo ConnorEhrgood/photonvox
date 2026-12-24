@@ -33,6 +33,45 @@ def test_each_problem_is_said_in_words(line, problem):
     assert any(p.startswith(problem) for p in importer.preview(line, DOC, "s1", SITES)[0]["problems"])
 
 
+def test_each_problem_names_its_column():
+    rows = importer.preview("name,extension,email,direct_number,site\n<b>,911,x,555-0100,Warehouse\n,205,,,\nBo,206,,,\n", DOC, "s1", SITES)
+    assert [e["field"] for e in rows[0]["errors"]] == ["name", "site", "extension", "email", "direct_number"]
+    assert rows[1]["errors"] == [{"field": "name", "message": "no name"}] and rows[2]["errors"] == []
+    assert all(r["problems"] == [e["message"] for e in r["errors"]] for r in rows)
+
+
+def test_an_extension_or_number_somebody_or_something_has_is_refused_and_never_given():
+    doc = {**DOC, "sites": {"s1": {"outside_prefix": "8"}, "s2": {}}, "doors": {"front": {"extension": "101"}}, "pages": {"all": {"extension": "102"}},
+           "users": {**DOC["users"], "u-pat": {"name": "Pat", "site": "s1", "extension": "103", "direct_number": "+17245550123"}}}
+    rows = importer.preview("name,extension,direct_number,site\nBo,101,,\nCy,102,,\nDi,801,,\nEd,802,,s2\nFlo,,(724) 555-0123,\n", doc, "s1", SITES)
+    assert [r["problems"] for r in rows] == [["extension 101 is taken"], ["extension 102 is taken"], ["at this site 8 starts an outside call, so no extension may start with it"], [],
+                                             ["+17245550123 is already someone's direct number"]]
+    assert rows[4]["user"]["extension"] == "104"
+    two = importer.preview("name,direct_number\nBo,7245550123\nCy,7245550123\n", DOC, "s1", SITES)
+    assert [len(r["problems"]) for r in two] == [0, 1]                                   # one person's, inside the rows too
+
+
+def test_the_next_free_extension_passes_the_codes_and_the_sites_outside_line_digit():
+    assert importer._next_free({str(n) for n in range(100, 211)}, None) == "212"          # 211 is a service code
+    assert importer._next_free({str(n) for n in range(100, 800)}, "8") == "1000"          # 8xx dials out at that site, 9xx anywhere
+    assert importer._next_free({str(n) for n in range(100, 800)}, None) == "800"
+
+
+def test_an_email_the_document_would_refuse_for_its_length_is_refused_here():
+    rows = importer.preview(f"Bo,,{'a' * 320}@example.com\n", DOC, "s1", SITES)
+    assert rows[0]["errors"][0]["field"] == "email"
+
+
+def test_no_room_for_rows_that_are_each_right():
+    rows = importer.preview("A\nB\n", DOC, "s1", SITES)
+    here = {**DOC, "groups": {"all": {"members": [f"u{i}" for i in range(199)]}}}
+    assert importer.no_room(here, rows) == "" == importer.no_room({**here, "groups": {"all": {"members": ["u"] * 198}}}, rows, "all")
+    assert "“all” holds 200 people: it has 199 already" in importer.no_room(here, rows, "all")
+    assert "no ring group “desk” any more" in importer.no_room(here, rows, "desk")
+    assert importer.no_room({"users": {str(i): {} for i in range(1999)}}, rows).startswith("A phone system holds 2000 people: this one has 1999 already.")
+    assert importer.no_room({"users": {str(i): {} for i in range(1998)}}, rows) == ""
+
+
 def test_blank_input_and_blank_lines():
     assert importer.preview("  \n", DOC, "s1", SITES) == []
     assert len(importer.preview("A\n,,\nB\n", DOC, "s1", SITES)) == 2

@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { EmergencyState, PhoneSystemSummary, Version } from '../api/types'
@@ -21,13 +21,16 @@ const V = (n: number, state: Version['state'], over: Partial<Version> = {}): Ver
   number: n, state, note: '', error: '', created_by: 'Tech', created_at: '2026-11-13T12:00:00Z', published_at: null,
   checks: { passed: 4, total: 4, failed: [] }, ...over,
 })
+/** What the API answers when a row is not right (`strict`): every row, each with its errors. */
+const NO_ROWS = (...rows: object[]) => new Response(JSON.stringify({ detail: { code: 'rows_need_attention', detail: 'Some rows need attention. Nothing was saved.', rows } }), { status: 422 })
 const E911: EmergencyState = { locations: [], numbers: [{ number: '+17245550100', status: 'unconfirmed', location_id: 'l1', confirmed_at: null },
   { number: '+17245550111', status: 'confirmed', location_id: 'l1', confirmed_at: '2026-11-13T12:00:00Z' }], requests: [] }
 
 describe('the overview', () => {
-  it('offers to set up a phone system, and the wizard builds it from a template and pasted people', async () => {
+  it('offers to set up a phone system, and the wizard builds it from a template and the people typed into its table', async () => {
     let created = false
     let filled = false
+    let refuse = true
     const { calls } = renderApp(<OverviewPage />, { routes: {
       [`GET ${B}/phone-system`]: () => (filled ? PS() : created ? PS({ draft: { version: 1 } }) : NONE.clone()),
       [`POST ${B}/phone-system`]: () => { created = true; return PS({ draft: { version: 1 } }) },
@@ -35,9 +38,11 @@ describe('the overview', () => {
       [`GET ${B}/sites`]: SITES, [`GET ${B}/numbers`]: [{ number: '+17245550100', carrier: 'htc' }],
       [`GET ${B}/phone-system/templates`]: [{ key: 'ring-everyone', name: 'Small office', description: 'Rings everyone.' }, { key: 'front-desk-menu', name: 'Front desk menu', description: 'A menu.' }],
       [`POST ${B}/sites/s1/emergency-locations`]: { id: 'l1', key: 'main', status: 'pending' },
-      [`POST ${B}/phone-system/import`]: { rows: [{ line: 1, id: 'u-ada', user: { name: 'Ada', site: 's1', extension: '100' }, problems: [] },
-        { line: 2, id: 'u-bo', user: { name: 'Bo', site: 's1', extension: '100' }, problems: ['extension 100 is taken'] }], ready: 1 },
-      [`POST ${B}/phone-system/draft/template`]: () => { filled = true; return PS() },
+      [`POST ${B}/phone-system/draft/template`]: () => {
+        if (refuse) return NO_ROWS({ problems: [] }, { problems: ['extension 101 is taken'], errors: [{ field: 'extension', message: 'extension 101 is taken' }] })
+        filled = true
+        return PS()
+      },
     } })
     await userEvent.click(await screen.findByRole('button', { name: 'Set up the phone system' }))
     const dialog = await screen.findByRole('dialog', { name: 'Set up the phone system' })
@@ -49,16 +54,92 @@ describe('the overview', () => {
     await userEvent.selectOptions(await within(dialog).findByLabelText('Main number'), '+17245550100')
     await userEvent.click(within(dialog).getByRole('radio', { name: /Front desk menu/ }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
-    await userEvent.type(within(dialog).getByLabelText(/People, one per line/), 'Ada, 100{enter}Bo, 100')
-    expect(within(dialog).getByRole('button', { name: /Create the phone system/ })).toBeDisabled()
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Check' }))
-    expect(await within(dialog).findByRole('status')).toHaveTextContent('1 ready, 1 with problems (left out)')
-    expect(within(dialog).getByText('extension 100 is taken')).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create the phone system with 1 person' }))
+    expect(within(dialog).queryByLabelText('Direct number, row 1')).toBeNull()                       // only the main number is there, and everybody shows it already
+    await userEvent.type(within(dialog).getByLabelText('Name, row 1'), 'Ada{enter}Bo')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create the phone system with 2 people' }))
+    expect(await within(dialog).findByText('Extension 101 is taken.')).toBeInTheDocument()          // the API is the judge
+    expect(within(dialog).getByLabelText('Extension, row 2')).toHaveFocus()
+    refuse = false
+    await userEvent.keyboard('105')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create the phone system with 2 people' }))
     expect(await screen.findByRole('button', { name: 'Publish' })).toBeEnabled()
     const address = calls.find((c) => c.path.endsWith('/emergency-locations'))!.body
     expect(address).toMatchObject({ key: 'main', street: '100 Main St', state: 'PA', zip: '15222' })
     expect(calls.find((c) => c.path.endsWith('/draft/template'))!.body).toMatchObject({ template: 'front-desk-menu', site_id: 's1', location: 'main', main_number: '+17245550100' })
+    expect(calls.filter((c) => c.path.endsWith('/draft/template')).map((c) => c.body)[1]).toMatchObject({ strict: true, users: 'name,extension,email,direct_number,site\nAda,100,,,\nBo,105,,,' })
+    expect(sessionStorage.length).toBe(0)                                                            // done: nothing is kept
+  })
+
+  it('the wizard keeps what was entered when it is closed or gone back in, and starts over when asked', async () => {
+    const routes = { [`GET ${B}/phone-system`]: PS({ draft: { version: 1 } }), [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/sites`]: SITES, [`GET ${B}/numbers`]: [{ number: '+17245550100', carrier: 'htc' }],
+      [`GET ${B}/phone-system/templates`]: [], [`GET ${B}/emergency`]: { locations: [{ id: 'l1', site_id: 's2', key: 'annex', address: {}, status: 'validated', note: '' }], numbers: [], requests: [] },
+      [`POST ${B}/phone-system/draft/template`]: new Response(JSON.stringify({ detail: 'The engine is away.' }), { status: 503 }) }
+    const { unmount } = renderApp(<OverviewPage />, { routes })
+    const open = async () => { await userEvent.click(await screen.findByRole('button', { name: 'Set up from a template' })); return within(await screen.findByRole('dialog')) }
+    let d = await open()
+    await userEvent.selectOptions(await d.findByLabelText('Site'), 's2')
+    await userEvent.click(d.getByRole('button', { name: 'Next' }))
+    await userEvent.selectOptions(await d.findByLabelText('Main number'), '+17245550100')
+    await userEvent.click(d.getByRole('button', { name: 'Next' }))
+    expect(d.getByLabelText('Name, row 1')).toHaveFocus()
+    expect(d.getByLabelText('Site, row 1')).toHaveValue('s2')
+    await userEvent.type(d.getByLabelText('Name, row 1'), 'Ada')
+    await userEvent.click(d.getByRole('button', { name: 'Back' }))
+    expect(d.getByLabelText('Main number')).toHaveValue('+17245550100')
+    await userEvent.click(d.getByRole('button', { name: 'Next' }))
+    expect(d.getByLabelText('Name, row 1')).toHaveValue('Ada')
+    unmount()                                                                                       // a reload
+    renderApp(<OverviewPage />, { routes })
+    d = await open()
+    expect(await d.findByLabelText('Name, row 1')).toHaveValue('Ada')
+    await userEvent.click(d.getByRole('button', { name: 'Create the phone system with 1 person' }))
+    expect(await d.findByRole('alert')).toHaveTextContent('The engine is away.')
+    await userEvent.click(d.getByRole('button', { name: 'Start over' }))
+    expect(d.getByLabelText('Site')).toHaveValue('s1')
+    expect(d.queryByText(/what you entered earlier/)).toBeNull()
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith('pv.setup'))).toEqual([])
+  })
+
+  it('the wizard never replaces what somebody saved meanwhile unseen, and knows its own save when only the answer was lost', async () => {
+    const at = (n: number) => `2026-11-13T12:00:0${n}Z`
+    let now = PS({ draft: { version: 1 }, draft_updated_at: at(0) })
+    let answer: 'changed' | 'lost' = 'changed'
+    const changed = new Response(JSON.stringify({ detail: { code: 'draft_changed', detail: 'The phone system was changed by someone else since this page loaded. Nothing was saved.' } }), { status: 409 })
+    const { calls } = renderApp(<OverviewPage />, { routes: {
+      [`GET ${B}/phone-system`]: () => now, [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/sites`]: SITES, [`GET ${B}/numbers`]: [{ number: '+17245550100', carrier: 'htc' }], [`GET ${B}/phone-system/templates`]: [],
+      [`GET ${B}/emergency`]: { locations: [{ id: 'l1', site_id: 's1', key: 'main', address: {}, status: 'validated', note: '' }], numbers: [], requests: [] },
+      [`POST ${B}/phone-system/draft/template`]: () => {
+        if (answer === 'changed') { now = PS({ draft_updated_at: at(1) }); return changed.clone() }
+        now = PS({ draft_updated_at: at(2), draft: { version: 1, users: { 'u-olga': { name: 'Olga', site: 's1', extension: '100' } } } })
+        return new Response('', { status: 502 })
+      },
+    } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up from a template' }))
+    const d = within(await screen.findByRole('dialog'))
+    await userEvent.click(await d.findByRole('button', { name: 'Next' }))
+    await userEvent.selectOptions(await d.findByLabelText('Main number'), '+17245550100')
+    await userEvent.click(d.getByRole('button', { name: 'Next' }))
+    await userEvent.type(d.getByLabelText('Name, row 1'), 'Olga')
+    const create = d.getByRole('button', { name: 'Create the phone system with 1 person' })
+    await userEvent.click(create)
+    expect(await d.findByRole('alert')).toHaveTextContent('changed by someone else')
+    expect(d.getByLabelText('Name, row 1')).toHaveValue('Olga')
+    answer = 'lost'
+    await userEvent.click(create)                                                                    // now they know: it goes in place of what is there
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.filter((c) => c.path.endsWith('/draft/template')).map((c) => (c.body as { based_on: string }).based_on)).toEqual([at(0), at(1)])
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('a template is not offered to someone limited to some sites: it is the whole organization’s', async () => {
+    const one = meWith({ ...OWNER, role: 'admin', scope: { sites: ['s1'] } })
+    const routes = { [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/emergency`]: { locations: [], numbers: [], requests: [] } }
+    const { unmount } = renderApp(<OverviewPage />, { me: one, routes: { ...routes, [`GET ${B}/phone-system`]: PS() } })
+    expect(await screen.findByRole('button', { name: 'Publish' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /template/ })).toBeNull()
+    unmount()
+    renderApp(<OverviewPage />, { me: one, routes: { ...routes, [`GET ${B}/phone-system`]: NONE.clone() } })
+    expect(await screen.findByText('Your partner or an administrator sets it up.')).toBeInTheDocument()
   })
 
   it('a site that already has an address keeps it, and the wizard can go back', async () => {
@@ -205,12 +286,14 @@ describe('the overview', () => {
 describe('users', () => {
   it('lists the draft’s people and imports more into a group', async () => {
     let added = false
+    let refuse = true
     const { calls } = renderApp(<UsersPage />, { routes: {
       [`GET ${B}/phone-system`]: () => PS(added ? { draft: { ...PS().draft, users: { ...PS().draft.users, 'u-cy': { name: 'Cy', site: 's1', extension: '103' } } } } : {}),
       [`GET ${B}/sites`]: SITES,
-      [`POST ${B}/phone-system/import`]: (body) => {
-        if ((body as { apply: boolean }).apply) added = true
-        return { rows: [{ line: 1, id: 'u-cy', user: { name: 'Cy', site: 's1', extension: '103' }, problems: [] }], ready: 1 }
+      [`POST ${B}/phone-system/import`]: () => {
+        if (refuse) { refuse = false; return NO_ROWS({ problems: ['no name'] }) }
+        added = true
+        return { rows: [{ line: 2, id: 'u-cy', user: { name: 'Cy', site: 's1', extension: '103' }, problems: [], errors: [] }], ready: 1 }
       },
     } })
     expect(await screen.findByText('Ada Front')).toBeInTheDocument()
@@ -218,14 +301,69 @@ describe('users', () => {
     expect(screen.getByText('Annex')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Import users' }))
     const dialog = await screen.findByRole('dialog', { name: 'Import users' })
-    await userEvent.type(within(dialog).getByLabelText(/One per line/), 'Cy')
-    await userEvent.selectOptions(within(dialog).getByLabelText('Site, when a row names none'), 's2')
+    fireEvent.paste(within(dialog).getByLabelText('Name, row 1'), { clipboardData: { getData: () => 'Name\tExt\nCy\t102' } })
+    expect(within(dialog).getByText('Pat Pastor already has 102.')).toBeInTheDocument()
+    await userEvent.clear(within(dialog).getByLabelText('Extension, row 1'))
+    await userEvent.tab()
+    expect(within(dialog).getByLabelText('Extension, row 1')).toHaveValue('101')
+    await userEvent.selectOptions(within(dialog).getByLabelText('Default site'), 's2')
     expect(within(dialog).getByLabelText('Also add them to')).toHaveValue('everyone')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Check' }))
-    await userEvent.click(await within(dialog).findByRole('button', { name: 'Add 1 user' }))
+    await userEvent.selectOptions(within(dialog).getByLabelText('Direct number, row 1'), '+17245550100')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1 user' }))
+    expect(await within(dialog).findByText('No name.')).toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Name, row 1'), 'd')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1 user' }))
     expect(await screen.findByText('Cy')).toBeInTheDocument()
-    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([
-      { text: 'Cy', site_id: 's2', group: 'everyone', apply: false }, { text: 'Cy', site_id: 's2', group: 'everyone', apply: true }])
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)[1]).toEqual(
+      { text: 'name,extension,email,direct_number,site\nCyd,101,,+17245550100,', site_id: 's2', group: 'everyone', apply: true, strict: true })
+  })
+
+  it('an import whose answer was lost is done when they are all in; one that somebody else was before says who has the extension', async () => {
+    let users = PS().draft.users!
+    let mine = true
+    const { calls } = renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: () => PS({ draft: { ...PS().draft, users } }), [`GET ${B}/sites`]: SITES,
+      [`POST ${B}/phone-system/import`]: () => {
+        users = { ...users, ...(mine ? { 'u-cy': { name: 'Cy', site: 's1', extension: '101' } } : { 'u-ed': { name: 'Ed Else', site: 's1', extension: '103' } }) }
+        return mine ? new Response('', { status: 502 }) : NO_ROWS({ problems: ['extension 103 is taken'], errors: [{ field: 'extension', message: 'extension 103 is taken' }] })
+      } } })
+    const add = async (name: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+      const d = within(await screen.findByRole('dialog', { name: 'Import users' }))
+      await userEvent.type(d.getByLabelText('Name, row 1'), name)
+      await userEvent.click(d.getByRole('button', { name: 'Add 1 user' }))
+      return d
+    }
+    await add('Cy')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText('Cy')).toBeInTheDocument()
+    mine = false
+    const d = await add('Di')
+    expect(await d.findByText('Ed Else already has 103.')).toBeInTheDocument()
+    await userEvent.clear(d.getByLabelText('Extension, row 1'))
+    await userEvent.tab()
+    expect(d.getByLabelText('Extension, row 1')).toHaveValue('104')                                  // the next one that is free now
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2)
+  })
+
+  it('an import starts at a site the phone system has, whatever the alphabet says', async () => {
+    const main = { emergency_location: 'main', emergency_number: '+17245550100', caller_id: '+17245550100' }
+    renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: PS({ draft: { ...PS().draft, sites: { s1: main } } }), [`GET ${B}/sites`]: [SITES[1], SITES[0]] } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+    expect(await screen.findByLabelText('Default site')).toHaveValue('s1')
+    expect(screen.getByLabelText('Site, row 1')).toHaveValue('s1')
+  })
+
+  it('someone limited to some sites imports at theirs, and is not offered a ring group', async () => {
+    const { calls } = renderApp(<UsersPage />, { me: meWith({ ...OWNER, role: 'admin', scope: { sites: ['s2'] } }), routes: { [`GET ${B}/phone-system`]: PS(), [`GET ${B}/sites`]: SITES,
+      [`POST ${B}/phone-system/import`]: { rows: [], ready: 1 } } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+    const d = within(await screen.findByRole('dialog'))
+    expect(d.queryByLabelText('Also add them to')).toBeNull()
+    expect(d.queryByLabelText('Default site')).toBeNull()
+    await userEvent.type(d.getByLabelText('Name, row 1'), 'Cy')
+    await userEvent.click(d.getByRole('button', { name: 'Add 1 user' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ site_id: 's2', group: null })
   })
 
   it('without a phone system, or without people, says what to do; import errors are shown', async () => {
@@ -237,8 +375,8 @@ describe('users', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Import users' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).queryByLabelText('Also add them to')).toBeNull()
-    await userEvent.type(within(dialog).getByLabelText(/One per line/), 'x')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Check' }))
+    await userEvent.type(within(dialog).getByLabelText('Name, row 1'), 'x')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1 user' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('bad paste')
   })
 
