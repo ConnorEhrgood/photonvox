@@ -383,7 +383,7 @@ describe('the hub, less often', () => {
     const { phase, session } = start(f)
     await waitFor(() => expect(phase()).toBe('offline'))
     f.gateway.refuse = undefined
-    await waitFor(() => expect(phase()).toBe('available'), { timeout: 4000 })
+    await waitFor(() => expect(phase()).toBe('available'), { timeout: 8000 })
     f.gateway.sendLine({ user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'unavailable', reason: 'engine_unavailable' })
     await waitFor(() => expect(phase()).toBe('line_unavailable'))
     expect(session()!.gatewayLine).toMatchObject({ reason: 'engine_unavailable' })

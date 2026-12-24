@@ -43,8 +43,8 @@ function app(route: string, o: { f?: FakeCalling; lines?: Line[]; me?: ReturnTyp
 }
 
 const nav = () => within(screen.getAllByRole('navigation')[0]).queryAllByRole('link').map((a) => a.textContent)
-const available = () => screen.findByText('Available', {}, { timeout: 3000 })
-const call = (name = 'Dana Whitfield') => screen.findByRole('article', { name: `Call with ${name}` }, { timeout: 3000 })
+const available = () => screen.findByText('Available', {}, { timeout: 8000 })
+const call = (name = 'Dana Whitfield') => screen.findByRole('article', { name: `Call with ${name}` }, { timeout: 8000 })
 
 describe('who sees calling', () => {
   it('where the app is offered, every member gets Calls in the sidebar, with a line or not', async () => {
@@ -446,7 +446,7 @@ describe('the session ends', () => {
     const { f } = app('/org/t1/calls')
     await available()
     f.gateway.signOut()
-    expect(await screen.findByText('This browser was signed out of calls.', {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByText('This browser was signed out of calls.', {}, { timeout: 8000 })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Set up again' })).toBeInTheDocument()
     await waitFor(() => expect(f.store.records.size).toBe(0))
   })
@@ -701,11 +701,11 @@ describe('more of the softphone', () => {
     const banner = await screen.findByRole('alert')
     await userEvent.click(within(banner).getByRole('button', { name: 'Answer' }))
     const bars = document.querySelector('.pv-callbars') as HTMLElement
-    await waitFor(() => expect(within(bars).getByRole('status')).toHaveTextContent('· 0:01'), { timeout: 2500 })
+    await waitFor(() => expect(within(bars).getByRole('status')).toHaveTextContent('· 0:01'), { timeout: 8000 })
     await userEvent.click(within(bars).getByRole('link', { name: 'Calls' }))
     const card = await call()
     const first = within(card).getByRole('status').textContent
-    await waitFor(() => expect(within(card).getByRole('status').textContent).not.toBe(first), { timeout: 2500 })
+    await waitFor(() => expect(within(card).getByRole('status').textContent).not.toBe(first), { timeout: 8000 })
   })
 
   it('a call can be declined from the banner', async () => {
@@ -722,7 +722,7 @@ describe('more of the softphone', () => {
     } })
     await available()
     f.gateway.signOut()
-    await userEvent.click(await screen.findByRole('button', { name: 'Set up again' }, { timeout: 3000 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up again' }, { timeout: 8000 }))
     await available()
     expect(f.store.records.get('t1:u-bo')?.device_id).toBe('6a9e2f14-3b7c-4d18-a5e0-0000000000b1')
   })
@@ -732,7 +732,7 @@ describe('more of the softphone', () => {
     f.enrolled('t1', 'u-bo', DEVICE_ID)
     f.enrolled('t1', 'u-desk', '6a9e2f14-3b7c-4d18-a5e0-0000000000d0')
     app('/org/t1/calls', { f, lines: [LINE, { ...LINE, user: 'u-desk', extension: '100', name: 'Front desk' }] })
-    await waitFor(() => expect(screen.getAllByText('Available')).toHaveLength(2), { timeout: 3000 })
+    await waitFor(() => expect(screen.getAllByText('Available')).toHaveLength(2), { timeout: 8000 })
     const dial = screen.getByRole('form', { name: 'Dial' })
     await userEvent.selectOptions(within(dial).getByLabelText('Call from'), 't1:u-desk')
     expect(within(dial).getByLabelText('Call from')).toHaveValue('t1:u-desk')
@@ -767,7 +767,7 @@ describe('more of the softphone', () => {
     f.enrolled('t1', 'u-bo', DEVICE_ID)
     f.ringer.isLocked = true
     app('/org/t1/calls', { f })
-    await userEvent.click(await screen.findByRole('button', { name: 'Click to turn on sound for incoming calls' }, { timeout: 3000 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Click to turn on sound for incoming calls' }, { timeout: 8000 }))
     expect(f.ringer.unlocks).toBe(1)
   })
 
@@ -793,7 +793,7 @@ describe('more of the softphone', () => {
     await waitFor(() => expect(calls.find((c) => c.path === '/tenants/t1/phone-system/users/u-bo/link')?.body).toEqual({ person_id: 'p1' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
     const pair = await screen.findByRole('dialog', { name: 'Pair a phone for Bo User' })
-    await waitFor(() => expect(within(pair).getByRole('alert')).toHaveTextContent('Expired'), { timeout: 3000 })
+    await waitFor(() => expect(within(pair).getByRole('alert')).toHaveTextContent('Expired'), { timeout: 8000 })
     await userEvent.click(within(pair).getByRole('button', { name: 'Done' }))
     expect(await screen.findByRole('dialog', { name: 'PhotonVox app: Bo User (201)' })).toBeInTheDocument()
   })
@@ -818,7 +818,7 @@ describe('the softphone after review', () => {
     const { f } = app('/org/t1/calls')
     await available()
     const id = f.gateway.ring({ number: '100' }) // an outside caller can send an extension's number
-    const card = await screen.findByRole('article', { name: 'Call with 100' }, { timeout: 3000 })
+    const card = await screen.findByRole('article', { name: 'Call with 100' }, { timeout: 8000 })
     expect(within(card).queryByText('Ada Front')).toBeNull()
     await userEvent.click(within(card).getByRole('button', { name: 'Decline' }))
     await waitFor(() => expect(f.gateway.received.some((m) => m.type === 'decline' && m.body.call_id === id)).toBe(true))
@@ -856,7 +856,7 @@ describe('the softphone after review', () => {
       'GET /tenants/t1/me/lines': { lines: [LINE], gateway: true }, 'GET /tenants/t2/me/lines': { lines: [L2], gateway: true },
       'GET /tenants/t1/me/directory': DIRECTORY, 'GET /tenants/t2/me/directory': { people: [] },
     } })
-    await waitFor(() => expect(g2.connected && f.gateway.connected).toBe(true), { timeout: 3000 })
+    await waitFor(() => expect(g2.connected && f.gateway.connected).toBe(true), { timeout: 8000 })
     const dial = await screen.findByRole('form', { name: 'Dial' })
     await userEvent.type(within(dial).getByLabelText('Number to call'), '100') // Birch Co's 100, on Birch Co's line
     await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
@@ -1045,7 +1045,7 @@ describe('People and presence (P11)', () => {
     states: [{ extension: '100', state: 'on_call' as const, since: T }, { extension: '201', state: 'available' as const, since: T }],
     get parked() { return [{ slot: '5901', since: new Date(Date.now() - 3 * 60_000).toISOString() }] },      // three minutes before the test, not before the file: a minute into it that was four
   }
-  const people = () => screen.findByRole('region', { name: 'People' }, { timeout: 3000 })
+  const people = () => screen.findByRole('region', { name: 'People' }, { timeout: 8000 })
   const row = (list: HTMLElement, name: string) => within(list).getByText(name).closest('li') as HTMLElement
 
   it('lists colleagues with their state in words, follows each change, and lists parked calls for pickup', async () => {

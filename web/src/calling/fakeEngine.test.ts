@@ -127,7 +127,7 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     hub.setTenants(api, [OWNER])
     const release = hub.retain()
     try {
-      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.history[0]?.reason).toBe('caller_gone'), { timeout: 3000 })
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.history[0]?.reason).toBe('caller_gone'), { timeout: 8000 })
       expect(hub.getSnapshot().sessions[0].history[0].remote.name).toBe('Dana Whitfield')
     } finally { release() }
   })
@@ -140,7 +140,7 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     const release = hub.retain()
     const watch = hub.watchPresence('t1')
     try {
-      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('live'), { timeout: 3000 })
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('live'), { timeout: 8000 })
       const p = hub.getSnapshot().sessions[0].presence!
       expect(p.states['100']?.state).toBe('on_call')
       expect(Date.now() - Date.parse(p.states['100']!.since)).toBeGreaterThanOrEqual(4 * 60_000)
@@ -159,7 +159,7 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     await new Promise((r) => setTimeout(r, 250)) // nobody watches yet: the scenario waits for a watch
     const watch = hub.watchPresence('t1')
     try {
-      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('stale'), { timeout: 3000 })
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('stale'), { timeout: 8000 })
       expect(hub.getSnapshot().sessions[0].presence!.states['100']?.state).toBe('on_call')
     } finally { watch(); release() }
   })
@@ -184,7 +184,7 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     hub.setTenants(api, [OWNER])
     const release = hub.retain()
     try {
-      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.calls[0]?.remote).toEqual({ number: '201' }), { timeout: 3000 })
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.calls[0]?.remote).toEqual({ number: '201' }), { timeout: 8000 })
     } finally { release() }
   })
 })

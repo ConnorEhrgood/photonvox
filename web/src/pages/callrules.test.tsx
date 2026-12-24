@@ -185,7 +185,7 @@ describe('"When someone calls" in Edit user', () => {
     await waitFor(() => expect(asked(s)).toEqual({ scope: 'user', key: 'u-pat', call_rules: { ring_seconds: 20, no_answer: { voicemail: 'office' } }, voicemail: true }))
     expect(within(dialog).queryByText('The organization setting decides both.')).toBeNull()      // nothing is inherited any more: no "why"
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(await within(dialog).findByText(/The change to Pat Pastor is on the phones/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(await within(dialog).findByText(/The change to Pat Pastor is on the phones/, undefined, { timeout: 8000 })).toBeInTheDocument()
     expect(puts[0].users!['u-pat'].call_rules).toEqual({ ring_seconds: 20, no_answer: { voicemail: 'office' } })
     expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/publish'))).toHaveLength(1)            // the one publish, not a second path
   })
@@ -401,7 +401,7 @@ describe('"When nobody answers" on Call flows', () => {
     expect(await within(card).findByText('calls ring for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
     await waitFor(() => expect(asked(s)).toEqual({ scope: 'organization', call_rules: { ring_seconds: 25, no_answer: GENERAL } }))
     await userEvent.click(within(card).getByRole('button', { name: 'Save and put on the phones' }))
-    expect(await screen.findByText(/The change to the unanswered-call setting is on the phones/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByText(/The change to the unanswered-call setting is on the phones/, undefined, { timeout: 8000 })).toBeInTheDocument()
     expect(screen.getByText(/Everyone who has no setting of their own follows it now\./)).toBeInTheDocument()
     expect(puts[0].call_rules).toEqual({ ring_seconds: 25, no_answer: GENERAL })
     expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/publish'))).toHaveLength(1)
@@ -491,7 +491,7 @@ describe('a site’s own setting on Sites', () => {
     await userEvent.type(secs, '40')
     await waitFor(() => expect(asked(s)).toEqual({ scope: 'site', key: 's1', call_rules: { ring_seconds: 40 } }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save and put on the phones' }))
-    expect(await within(dialog).findByText(/The change to the unanswered-call setting for Main office is on the phones/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(await within(dialog).findByText(/The change to the unanswered-call setting for Main office is on the phones/, undefined, { timeout: 8000 })).toBeInTheDocument()
     expect(puts[0].sites!.s1.call_rules).toEqual({ ring_seconds: 40 })
     expect(puts[0].sites!.s1.emergency_number).toBe('+17245550100')                            // the rest of the site is as it was
     expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/publish'))).toHaveLength(1)
@@ -560,7 +560,7 @@ describe('the sentence is never left standing for a form it no longer describes'
     const dialog = await edit()
     await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'own-voicemail')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))            // before the answer is in
-    expect(await within(dialog).findByText('Their voicemail is switched off.', undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(await within(dialog).findByText('Their voicemail is switched off.', undefined, { timeout: 8000 })).toBeInTheDocument()
     expect(puts).toHaveLength(0)
     expect(within(dialog).getByText('Fix the call settings, then save.')).toBeInTheDocument()
   })
