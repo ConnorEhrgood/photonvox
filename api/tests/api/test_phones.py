@@ -224,6 +224,8 @@ def test_a_new_user_is_published_first_then_the_phone_goes_on_their_extension(cl
 def test_a_new_users_extension_is_checked_and_one_publish_at_a_time(client, world, connected):
     base = f"/tenants/{world.a}"
     assert add(client, base, site=world.a1, kind="new").json()["detail"]["code"] == "no_name"
+    r = add(client, base, site=world.a1, kind="new", name="Cy &#36;{hostname}")          # a name the engine would run (app/document/names.py)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_name"
     assert add(client, base, site=world.a1, kind="new", name="X", extension="911").json()["detail"]["code"] == "bad_extension"
     assert add(client, base, site=world.a1, kind="new", name="X", extension="100").json()["detail"]["code"] == "extension_taken"
     assert add(client, base, site=world.a1, kind="new", name="Dee", extension="150").status_code == 202
