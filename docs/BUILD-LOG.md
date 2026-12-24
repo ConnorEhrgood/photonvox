@@ -1515,3 +1515,19 @@ The problem: a removal asked GDMS for the reset while the device still held the 
 - **Tests**: `tests/api/test_line_cleared.py` (the old order returns the account and the new one a blank phone; the order of calls; refusal; 30000/30014/50025; a phone not in GDMS; unreachable then retried once; pressed again after a stop; a refusal tried again; inherit's branches; shared extension (cleared, refused, reset not confirmed); a phone PhotonVox did not add; each reason `clear_line` calls nothing; the operator's `--no-wait` and `--no-reset`; the words), `tests/unit/test_gdms_client.py`, `tests/unit/test_gdms_contract.py`; every earlier test that asserted a removal's steps now expects `line_cleared` first.
 - **Docs**: GDMS.md section 4 (the call) and section 9 (the order table, unreachable GDMS, pressed again, the words, what the result records, the observed timing, questions 5 and 6 answered).
 - **Not done / open**: the operator's dry-run plan (`gdms remove-phone --dry-run`, app/phones/operator.py) does not list the new first step yet. A phone with `--no-reset` is not cleared. Other shapes of the clearing (an id of 0, no id) were not tried on the real GDMS; the answer for clearing a line that holds nothing is not known (a refusal would read `not_cleared`). Nothing was run against the real GDMS from here.
+
+## 2026-12-23 - The buttons on desk phones (branch feature/phone-buttons, off, not deployed)
+
+Connor: "We might as well start work on it now." The page where people say what the buttons on their desk phones do, and put them on the phones. docs/PHONE-BUTTONS.md has all of it; here is why it is as it is.
+
+- **The layouts are beside the phone system's document, not in it.** A button changes nothing on the engine, so it should not need a publish, wait for a hold, or make a document an older PhotonVox can't read. They have versions of
+  their own, one row per save, that the API's database role can't change.
+- **Nothing reaches a phone but one person's yes for that phone**, on exactly what they were shown. Hickory's buttons were set by hand and GDMS can't be asked for them, so "we don't know what is on it" is a state of its own, and such a phone is never
+  ticked beforehand.
+- **What Grandstream's own parameter lists said that its guides don't:** every key has to be written, also the empty ones ("Skipping one will remove everything after that VPK"); a GRP260x has as many lines as it has line keys unless it is put in account
+  mode, so a phone full of lamps could not have made a second call; a press on a ringing colleague dials `**101` by default, which we left out of the engine on purpose; and a lamp shows who the colleague is talking to unless it is told not to. The file
+  carries four settings for these and nothing else.
+- **911:** refused on a button in any form, for every make, and as a label. A phone may restart when it takes its buttons (Grandstream doesn't say), so the page says that nobody can call meanwhile, and PhotonVox waits while the phone is on a call.
+- **Found while reading:** FreeSWITCH checks the password of a phone that asks for a lamp, but by its source not that the lamp is in its own organization. To be tried on staging; it is so today, without this. `*8<extension>` (one phone's speaker) asks for a
+  PIN nobody has, so intercom isn't offered.
+- **Not proven:** everything about a real phone. The bench list is section 7.
