@@ -1515,3 +1515,15 @@ The problem: a removal asked GDMS for the reset while the device still held the 
 - **Tests**: `tests/api/test_line_cleared.py` (the old order returns the account and the new one a blank phone; the order of calls; refusal; 30000/30014/50025; a phone not in GDMS; unreachable then retried once; pressed again after a stop; a refusal tried again; inherit's branches; shared extension (cleared, refused, reset not confirmed); a phone PhotonVox did not add; each reason `clear_line` calls nothing; the operator's `--no-wait` and `--no-reset`; the words), `tests/unit/test_gdms_client.py`, `tests/unit/test_gdms_contract.py`; every earlier test that asserted a removal's steps now expects `line_cleared` first.
 - **Docs**: GDMS.md section 4 (the call) and section 9 (the order table, unreachable GDMS, pressed again, the words, what the result records, the observed timing, questions 5 and 6 answered).
 - **Not done / open**: the operator's dry-run plan (`gdms remove-phone --dry-run`, app/phones/operator.py) does not list the new first step yet. A phone with `--no-reset` is not cleared. Other shapes of the clearing (an id of 0, no id) were not tried on the real GDMS; the answer for clearing a line that holds nothing is not known (a refusal would read `not_cleared`). Nothing was run against the real GDMS from here.
+
+## 2026-12-23 - Moving a customer over from another provider: the plan, and a spreadsheet read into the draft (branch `feature/move-over`, from main at 7ea1891; not merged, not deployed)
+
+Connor: the process for moving a business phone customer from another provider onto PhotonVox, a provider on Metaswitch first in mind. [MOVE-OVER.md](MOVE-OVER.md) is the plan, and its part 1, what is missing, is the part to read.
+
+- **The importer** (`api/app/moveover/`, `api/app/routes/move_over.py`, `web/src/pages/MoveOver.tsx`), off unless `MOVE_OVER_IMPORT=true`: eight CSV tables of our own template, checked line by line, into the
+  draft whole or not at all. It never publishes and never touches a phone, a carrier or GDMS. It adds only: what is in the draft stays, so the same files are read again on the day the numbers move.
+- **911**: a site goes in only with a 911 number Photon holds for this organization, that rings somebody; an address that differs from PhotonVox's is an error; a new one waits for Photon staff.
+- **People** go through the people table's importer (`app/document/importer.py`). On main it can still give somebody extension 900 to 999, or one a door has: `feature/people-table` fixes that, and the
+  checker refuses such a draft until then. It takes the column of each problem from that branch when it is there.
+- **No export of Metaswitch is read**: no public document shows one. `sources.py` says where it goes when somebody has seen a real file.
+- **Not workbooks**: the API has no library that reads them.

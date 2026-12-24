@@ -436,6 +436,7 @@ A partner may add its own VoIP trunk (credentials or IP authentication) and make
   in, releasing), outcome, caller-ID name, emergency use.
 - **Photon keeps a stock of numbers** per area code on its upstreams, so assigning one during a deployment is instant even where ordering is a
   manual process with HTC; platform staff refill the stock (and the stock level is watched).
+- **A customer who comes from another provider** (the whole of it: the list, 911, phones, forwarding, numbers, the way back): [MOVE-OVER.md](MOVE-OVER.md).
 - **Porting in:** a tracked request (numbers, losing carrier, account and PIN, authorized name, signed authorization, wanted date), done with
   HTC or another upstream, with test calls on the day. In R1 the tracking is in PhotonVox and the work is by hand; API ports come with an
   upstream that has one (R2).
