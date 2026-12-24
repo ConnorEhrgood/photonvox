@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
     # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.
     publish_hold: str = ""
+    # Reading a customer's phone system from a spreadsheet into its draft (docs/MOVE-OVER.md). Off: its routes are 404s and the web app shows nothing of it. It never
+    # publishes and never touches a phone, a carrier or GDMS, on or off.
+    move_over_import: bool = False
     # Photon staff are told when the balance at Telnyx is under this many dollars (docs/TELNYX.md, "The balance"; December audit OPS-10). Telnyx refills it by
     # itself before that, so it means that the refill failed: keep it under the point where Telnyx refills. 0: never told, and not read by itself.
     carrier_low_balance: float = 15.0

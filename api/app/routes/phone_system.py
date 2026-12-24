@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app import audit
 from app.carrier import service as carrier_service
 from app.compiler.compile import CompileError, compile_plan, unconfirmed_911_problems
+from app.config import settings
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
 from app.document import calls, clone as cloning, importer, policy, templates
@@ -119,6 +120,8 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             "apps": service.serves_apps(instance),
             # Staff hold this organization's changes until a maintenance: the sentence to show, and nothing can be published meanwhile. Null: not held.
             "held": service.HELD if service.held(ps) else None,
+            # A spreadsheet can be read into the draft (docs/MOVE-OVER.md): the Overview offers it only then.
+            "move_over": settings.move_over_import and ps.adoption is None,
             "published_version": ps.published_version, "draft": draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
             "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),

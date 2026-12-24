@@ -19,7 +19,7 @@ from app.config import settings
 from app.db import engine, system_engine
 from app.carrier.service import CarrierError
 from app.models import utcnow
-from app.routes import (alerts, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones,
+from app.routes import (alerts, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, move_over, phone_system, phones,
                         platform, summary, tenants)
 
 problem = settings.production_safe()
@@ -31,6 +31,7 @@ app = FastAPI(title="PhotonVox API", docs_url=None if _prod else "/docs", redoc_
 app.include_router(me.router)
 app.include_router(tenants.router)
 app.include_router(phone_system.router)
+app.include_router(move_over.router)
 app.include_router(dashboard.router)
 app.include_router(alerts.router)
 app.include_router(platform.router)
