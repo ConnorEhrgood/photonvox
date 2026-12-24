@@ -1,6 +1,6 @@
 # PhotonVox and Yealink phones
 
-Written 2026-12-23. **Built on branch `feature/yealink`, behind a setting that is off (`YEALINK_PHONES`). No real phone and no Yealink account has been used
+Written 2026-12-23, reviewed 2026-12-24. **Built on branch `feature/yealink`, behind a setting that is off (`YEALINK_PHONES`). No real phone and no Yealink account has been used
 yet**: section 9 is the list for the bench, and nothing here goes to a customer before it is done.
 
 **In short.** PhotonVox writes a Yealink phone's settings itself and serves them over HTTPS from an address only that phone has. Yealink's cloud is used for
@@ -75,21 +75,32 @@ dies when a phone is removed and the engine's "registered" are the same code for
 ### 2.3 Firmware, and how long the phones will be supported
 
 **Yealink switched the old redirect server off on 2025-10-01** ([statement](https://support.yealink.com/docs/yealink-management-cloud-service-ymcs/rps-statement-on-rps-service-adjustment/52b9f04f16914239b75807c72b60a3e2)).
-A phone with older firmware works on, but **after a factory reset it finds nobody**. Some phones ask for an "RPS PIN" on their screen the first time; it is on Yealink's page beside the phone.
+A phone with older firmware works on, but **after a factory reset it finds nobody**. **Some older phones ask for an "RPS PIN" on their screen**
+([RPS PIN Guide](https://support.yealink.com/docs/yealink-management-cloud-service-ymcs/rps-pin-guide/5ca67711c54f4264a962b8b823a6c056)): on the recommended firmware once, on a version between the two below
+every time the phone asks the service; after five wrong ones it goes on without. The PIN is in the device list on Yealink's own page, and **the API doesn't give it**, so PhotonVox can't show it: Photon's staff have to
+read it out. Whether a T4 S asks is for the bench (13).
 
-| Phone | RPS answers from | Yealink recommends | Last firmware we found | Sold until | Support ends |
+| Phone | RPS answers from | Yealink recommends | Last firmware we found | Sold until | Fixes at the latest until (our sum, see below) |
 |---|---|---|---|---|---|
-| T42S, T46S, T48S | 66.84.0.121 | 66.86.0.165 | 66.86.0.180 (2025-10) | 2022-03-31 | five years after that at most by Yealink's policy: 2027-03-31 |
-| EXP40 | | | | 2021-12-31 | the same rule: 2026-12-31 |
-| CP960 | 73.84.0.37 | 73.86.0.165 | | 2022-06-30 | 2027-06-30 by the same rule |
-| CP920 | 78.84.0.121 | 78.86.0.165 | | 2022-06-30 | 2027-06-30 by the same rule |
+| T41S, T42S, T46S, T48S | 66.84.0.121 | 66.86.0.165 | 66.86.0.180 (2025-10) | 2022-03-31 | 2027-03-31 |
+| EXP40 | | | | 2021-12-31 | 2026-12-31 |
+| CP960 | 73.84.0.37 | 73.86.0.165 | | 2022-06-30 | 2027-06-30 |
+| CP920 | 78.84.0.121 | 78.86.0.165 | | 2022-06-30 | 2027-06-30 |
 | T42G, T46G, T48G | not any more | | | 2020-04-01 | 2025-04-01, passed |
-| T4 U, T5, T3, CP925, CP965 | no limit published | | | sold | |
+| T5 | 96.84.0.12 | 96.86.0.50 | | sold | |
+| T4 U, T3, CP925, CP965 | no limit published | | | sold | |
 
-Sources: the statement above; the "end of sale" notices on Yealink's product pages (for example [T46S](https://www.yealink.com/en/product-detail/ip-phone-t46s)) and its
-[policy](https://www.yealink.com/en/onepage/end-of-life-policy): "after no more than 5 years from … End-of-Sale". Cisco lists the same months for Webex. **Say this to Connor and to the
-customer before phones are moved: the T4 S phones get their last fixes in the spring of 2027.** Below 66.86.0.83 they also have known security holes
-([CISA ICSA-25-219-08](https://www.cisa.gov/news-events/ics-advisories/icsa-25-219-08)).
+**How long the T4 S phones are supported** (read again 2026-12-24):
+- Yealink's [policy](https://www.yealink.com/en/onepage/end-of-life-policy): the first year after the end of sale full support; from the second to the fifth year it "will attempt to provide SW bug fixes"; "after no more than 5 years" the
+  end-of-life notice, and no support of any kind after it. So the full support of the T42S, T46S and T48S ended on 2023-03-31, and **2027-03-31 is the latest the rest can last, not a date Yealink gives**.
+- Yealink's pages don't agree on whether it is over already: the [T42S](https://www.yealink.com/en/product-detail/ip-phone-t42s), [T46S](https://www.yealink.com/en/product-detail/ip-phone-t46s) and
+  [T48S](https://www.yealink.com/en/product-detail/ip-phone-t48s) pages say "discontinued since Mar 31 2022" and the company's [end-of-life list](https://www.yealink.com/en/product-list/eol-products) doesn't have them (it has the T42G, T46G
+  and T48G), but its [support site](https://support.yealink.com/categories/eol-product/01988389e88078e59c7854a447ba51d3) files the T4 S, the EXP40, the CP920 and the CP960 under "EOL Product", without a date. **So: ask the distributor for the date in
+  writing, plan with spring 2027 at the latest, and tell a customer before their phones are moved.** The phones go on working after it; they get no more security fixes.
+- Below 66.84.0.121 they have known security holes, mended from 66.86.0.83 on ([CISA ICSA-25-219-08](https://www.cisa.gov/news-events/ics-advisories/icsa-25-219-08)). One of them: the last five digits of a serial number could be found by trying, so a serial
+  number proves less than Yealink's redirect service takes it for.
+
+Sources of the versions: the statement above. Not in our table and no longer answered in any version: T19P, T20P, T22P, T26P, T27P, T28P, T32G, T38G, T41P, T49G, T52S, T54S, CP860.
 
 `app/yealink/catalog.py` holds the firmware limits, and a phone's page warns when a reset would lose it.
 
@@ -101,7 +112,9 @@ The file holds the line's SIP password. Whoever has that can make calls on the c
    says only "not found", whatever is wrong with it.
 2. **A user name and password of its own** besides, because an address ends up in logs. PhotonVox's own log keeps the first four characters of it.
 3. **One phone, one file.** At its address a phone gets the file with its own MAC address in the name and no other; one that calls itself by another MAC address gets none.
-4. **It ends with the phone.** Remove closes the address before the password is changed. From then on it gives only the file that clears the phone, once, for 30 days at most.
+4. **It ends with the phone.** Remove closes the address before the password is changed. From then on it gives only the file that clears the phone, once, for 30 days at most. A phone that is added again gets a new address, and
+   the old one doesn't lead there by itself: **removing a phone and adding it again shuts out whoever knew its address.** Only when the person adding it says that it may come over by itself (a box that is there for a phone that was
+   removed lately; right for a phone that goes to somebody else) does the old address name the new one, once, to one place.
 5. **At rest** the address is found by a hash; what the phone has to be told again (the address, its password, its admin password) is sealed with `SECRETS_KEY`, in tables the API's own
    database login can't read. The SIP password isn't copied at all: it is read from where it always was when the phone asks.
 6. **What is written down** of a fetch: the time, the address it came from (for staff only), the model and firmware the phone says it has. The audit log, which the customer's owner reads, gets:
@@ -113,12 +126,17 @@ them nothing new; but it can be passed on, which is why each look is recorded.
 
 **Not protected against, and known:**
 - somebody who opens the phone's own web page with its admin password (random, 16 characters, a different one for every phone) can read the address there;
-- the **move address** (section 7) is shared by a site's phones. Somebody who has it, its password and a phone's MAC address, and asks before that phone does, gets that phone's address. The
-  phone itself is then refused and stays with its old provider, and the audit log says so. Keep it open for days, not weeks, and only while phones are moved.
+- a person who may add phones can read the SIP password of anybody at that site this way (a made-up MAC address, "Show the address", fetch the file). GDMS never showed one. Each step is in the audit log, and
+  removing that phone ends the password only when nobody else's phone is on the extension;
+- the **move address** (section 7) is shared by a site's phones, and it can get out: the old provider's own files, which hold it, are often readable by anybody who knows a MAC address. So it answers **only the site's
+  own internet address**: the one (or several) the person opening it names, or else the one the first phone comes from. Past that point somebody elsewhere gets nothing. What is left: when no address is named, somebody
+  who asks before the very first phone does; and somebody inside the building. Both show: the real phone is refused, stays with its old provider and works on, the audit log says so, and the page names the internet
+  address the move answers. **Then: close the address, remove that phone and add it again** (its password and its address are new).
+- MAC addresses are easily counted through, so past 1,000 wrong ones an hour from one place the move address answers that place nothing.
 
 ### 3.5 Later: the phone's own certificate
 
-With mutual TLS the phone proves its MAC address, and the last gap above closes. It needs a name of its own at the proxy that asks for a certificate, Yealink's root (from a phone or from
+With mutual TLS the phone proves its MAC address, and what is left of the last gap above closes. It needs a name of its own at the proxy that asks for a certificate, Yealink's root (from a phone or from
 Yealink), and a check here that the certificate's MAC address is the file's. It isn't built, because nothing about the certificate could be checked without a phone. Bench step 8 gets what is
 needed.
 
@@ -234,11 +252,13 @@ came after that guide: their numbers are from product pages, as are the two side
    every phone system's page.
 10. **Monitoring:** an extension with a Yealink is watched as any other: registered, answering pings, offline, the alerts. Beside it the page says when the phone last fetched its settings.
     "Not seen for days" means that it's unplugged or gets its settings somewhere else.
-11. **Two phones on one extension** can't be told apart by the engine when both are Yealinks: both then read as registered when one is.
-12. **Cordless bases** (W60B, W70B, W80, W90) are refused. One base holds several people's handsets, and a phone in PhotonVox has one person. The file is the same kind with an account per
+11. **What people type** (a name, a button's label) goes into a phone's file on one line, without characters nobody sees and without what the phone or the engine would read as more than text
+    (`shown` in `app/yealink/buttons.py`, on top of `app/document/names.py`). It never keeps a phone from its file.
+12. **Two phones on one extension** can't be told apart by the engine when both are Yealinks: both then read as registered when one is.
+13. **Cordless bases** (W60B, W70B, W80, W90) are refused. One base holds several people's handsets, and a phone in PhotonVox has one person. The file is the same kind with an account per
     handset; what is missing is a phone with several users, in the model and on the pages.
 
-## 7. Phones that are on the desks already (Citizens Fiber)
+## 7. Phones that are on the desks already
 
 **What can hold a phone back**, and who can undo it. We never go around a lock: every way below is something the phone's owner or its provider does.
 
@@ -254,14 +274,16 @@ came after that guide: their numbers are from product pages, as are the two side
 | 802.1X, a VPN or a VLAN set in the phone | leave as it is; a reset would lose it, and the phone its network |
 
 **The way with no visit:**
-1. **Agree in writing** with the provider and the customer, also about who owns the phones: Citizens says its phones are ["available in either a lease or purchase option"](https://business.citizensfiber.com/info/uc).
-   Citizens Fiber was [bought by Omni Fiber, announced 2026-06-01](https://www.omnifiber.com/?p=11700), so ask who decides now, and who runs the server the phones fetch their settings
-   from (its files suggest Metaswitch).
+1. **Agree in writing** with the provider and the customer, also about who owns the phones: many providers lease them, and a leased phone is not the customer's to move. Ask who runs the server the phones fetch their
+   settings from (for a provider on Metaswitch it may be another company).
 2. **Get the list** from the provider: MAC address, serial number, model, firmware, whose phone (extension). While the phones are still theirs, have them load newer firmware (66.86.0.165).
 3. **Build the phone system** and the people in PhotonVox, with the site's 911 address checked.
-4. **Add the phones** from the list (Add phones, Yealink). Nothing happens to them yet.
-5. **Open the site's address** and send its three values to the provider, by a way that isn't plain email if there is one. They put them into the phones' configuration
-   (`static.auto_provision.server.url`, `.username`, `.password`, and `static.auto_provision.update_file_mode = 0` if they encrypt), for one phone first.
+4. **Add the phones** from the list (Add phones, Yealink), each for its person. Nothing happens to them yet. **A phone added for nobody stays where it is** until it has a person: our file has no line for it, and it
+   would lose the one it has, with 911.
+5. **Open the site's address**, with the site's own internet address when you know it (the provider sees it, or a "what is my IP" page at the site says it; both, when the site has two lines). Send its three values to
+   the provider, by a way that isn't plain email if there is one. They put them into the phones' configuration
+   (`static.auto_provision.server.url`, `.username`, `.password`, and `static.auto_provision.update_file_mode = 0` if they encrypt), for one phone first: its internet address is then the
+   only one the move address answers, when none was named.
 6. Each phone fetches that at its next look, is told its own address, restarts once and comes up with our settings. The page shows who is here and who isn't.
 7. **The way back** for one phone, until its number is ported: the provider keeps its side as it was; type its address into the phone's web page again (our admin password for the phone is under "How it
    gets its settings"), or reset the phone while the provider still has it in the redirect service.
@@ -271,7 +293,10 @@ came after that guide: their numbers are from product pages, as are the two side
 If the provider won't change its settings: it releases the phones at Yealink, we enter them, and somebody at the site holds OK for ten seconds on each phone. If a phone is locked and its provider
 doesn't help, it is that provider's phone to unlock or the customer's to replace.
 
-**Phones that come with an order** (TeleDynamics): paste the MAC addresses and serial numbers of the order into the same box before the phones arrive, for nobody yet or for people at once, and confirm that
+**A phone that goes to somebody else** in the organization: remove it, add it again for the new person, and tick that it may come over by itself. It does so at its next look (at night, or when it is restarted). **A phone that moves to
+another site** is the same; add it at the new site, whose 911 address you confirm then, and restart it there.
+
+**Phones that come with an order** from a distributor: paste the MAC addresses and serial numbers of the order into the same box before the phones arrive, for nobody yet or for people at once, and confirm that
 they are new. Each is entered at the redirect service, so it can go straight to the customer and finds its settings when it is plugged in. A phone that was added for nobody gets its person later
 ("How it gets its settings").
 
@@ -292,7 +317,8 @@ customers; a staging system would need an account of its own. Accounts come "fro
 
 **The setting** (`.env`): `YEALINK_PHONES=on` and `YEALINK_FILES_URL=https://<name>`. In production the API refuses to start with the first and without a proper `https://` address.
 
-**The name.** One of its own, for example `phones.vox.photonind.com`, never the API's: phones keep it for years, it may move, and it serves only this path. At the proxy, with an RSA certificate whose chain ends at
+**The name.** One of its own, for example `phones.vox.photonind.com`, never the API's: phones keep it for years, it may move, and it serves only this path. At the proxy, with an IPv4 address only (no AAAA record: a move address that knows
+the site by its IPv4 address would refuse a phone that comes over IPv6), an RSA certificate whose chain ends at
 ISRG Root X1 (the phones don't know the newer root, and we don't know how they take an elliptic-curve certificate), and without an access log, or with one that leaves the path out:
 
 ```
@@ -341,8 +367,9 @@ Everything above is built from documents and tested against fakes. Before a cust
 12. Pull the network of the file server for an hour with a restart of the phone in between. **Expect** it to work on.
 
 **With an account at Yealink**, and a phone that is ours:
-13. `yealink set`, `yealink check`. Enter the phone from its dialog; look at Yealink's page. Reset the phone. **Expect** it to come up by itself; note whether it asks for a PIN.
+13. `yealink set`, `yealink check`. Enter the phone from its dialog; look at Yealink's page, also for a PIN beside it. Reset the phone. **Expect** it to come up by itself; note whether it asks for the PIN, and
+    again with the oldest firmware that works (66.84.0.121).
 14. With a phone somebody else holds and has agreed to release: does the API refuse it (`800004`), or take it over? Our code is right for both.
 
-**Not known from any document:** whether the phone fetches from a new address at once or only at its next look; whether it takes a `Retry-After`; what an elliptic-curve certificate does; how T44U, T44W, T31W, T33P and T34W differ;
+**Not known from any document:** how a phone writes a name with quotation marks into a call (ours has none), and whether every firmware reads a password with `#` in it; whether the phone fetches from a new address at once or only at its next look; whether it takes a `Retry-After`; what an elliptic-curve certificate does; how T44U, T44W, T31W, T33P and T34W differ;
 whether `include:config` is taken as we write it by firmware older than V84.
