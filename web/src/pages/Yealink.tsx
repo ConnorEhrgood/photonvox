@@ -59,6 +59,7 @@ export function AddYealink({ base, siteId, setup, onAdded }: { base: string; sit
   const [checked, setChecked] = useState<YealinkChecked[]>([])
   const [here, setHere] = useState('')                                        // what the 911 tick was made for: gone when the site, the address or the phones change
   const [agreed, setAgreed] = useState('')
+  const [follow, setFollow] = useState('')
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const rows = useMemo(() => list.rows.map((r) => ({ ...r, extension: people[r.mac] ?? r.extension })), [list, people])
@@ -81,12 +82,13 @@ export function AddYealink({ base, siteId, setup, onAdded }: { base: string; sit
   }, [api, base, siteId, rows])
 
   const problems = checked.filter((c) => !c.ok).length
+  const before = checked.filter((c) => c.was_here).length                      // removed here lately: they still look at their old address
   const add = async () => {
     setAdding(true); setError(null)
     try {
       const r = await api.post<{ phones: PhoneCard[] }>(`${base}/yealink/phones`,
-        { site_id: siteId, phones: body(rows), location_confirmed: here === key, redirect_confirmed: agreed === key })
-      onAdded(r.phones); setPasted(''); setPeople({}); setHere(''); setAgreed('')
+        { site_id: siteId, phones: body(rows), location_confirmed: here === key, redirect_confirmed: agreed === key, follow_confirmed: before > 0 && follow === key })
+      onAdded(r.phones); setPasted(''); setPeople({}); setHere(''); setAgreed(''); setFollow('')
     } catch (e) {
       const found = refusedRows(e)
       if (found) setChecked(found)
@@ -117,6 +119,14 @@ export function AddYealink({ base, siteId, setup, onAdded }: { base: string; sit
             <input type="checkbox" checked={agreed === key} onChange={(e) => setAgreed(e.target.checked ? key : '')} /> {REDIRECT_ASK}
           </label>
           <p className="ph-hint">{REDIRECT_WHY} Leave it open if you are not sure: you can do it later.</p>
+          {before > 0 && (
+            <>
+              <label className="ph-check pv-confirm">
+                <input type="checkbox" checked={follow === key} onChange={(e) => setFollow(e.target.checked ? key : '')} /> {before === 1 ? 'One phone was here before: let it' : `${before} phones were here before: let them`} come over by {before === 1 ? 'itself' : 'themselves'}.
+              </label>
+              <p className="ph-hint">It then finds its new settings at its old address, at night or when it is restarted. Leave this open if the phone was lost, or if somebody else may know its old address.</p>
+            </>
+          )}
           <ErrorText>{error}</ErrorText>
           <button className="ph-btn ph-btn-block" disabled={adding || here !== key || checked.length !== rows.length || problems > 0} onClick={() => void add()}>
             {adding ? 'Adding…' : `Add ${plural(rows.length, 'phone')}`}
@@ -253,6 +263,7 @@ export function MoveSite({ base, siteId, siteName, refresh }: { base: string; si
   const [shown, setShown] = useState<YealinkMove | null>(null)              // the answer that opened it: the only one with the address in it
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [networks, setNetworks] = useState('')
   const load = useCallback(() => api.get<YealinkMove>(`${path}?site_id=${siteId}`).then(setMove, (e) => setError(words(e))), [api, path, siteId])
   useEffect(() => { setShown(null); setMove(null); setError(null); void load() }, [load])
   useEffect(() => { if (refresh) void load() }, [load, refresh])
@@ -264,7 +275,7 @@ export function MoveSite({ base, siteId, siteName, refresh }: { base: string; si
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(null); try { await fn() } catch (e) { setError(words(e)) } finally { setBusy(false) } }
   const open = () => {
     if (move?.open && !window.confirm('Open a new address? The one you gave out before stops working.')) return
-    void run(async () => { const r = await api.post<YealinkMove>(path, { site_id: siteId, days: 7 }); setShown(r); setMove(r) })
+    void run(async () => { const r = await api.post<YealinkMove>(path, { site_id: siteId, days: 7, networks: networks.trim() }); setShown(r); setMove(r) })
   }
   const close = () => void run(async () => { await api.del(`${path}?site_id=${siteId}`); setShown(null); await load() })
   if (!move) return error ? <ErrorText>{error}</ErrorText> : <Loading what="the move" />
@@ -272,11 +283,13 @@ export function MoveSite({ base, siteId, siteName, refresh }: { base: string; si
   return (
     <section className="ph-card pv-yl" aria-labelledby="yl-move">
       <h2 id="yl-move" className="pv-h">Phones that are on their desks already</h2>
-      <p>The provider these phones come from can send them here, without a visit. Add the phones above first. Then open an address for {siteName} and send it to that provider: they put it into the phones’ settings, and every phone finds its own.</p>
+      <p>The provider these phones come from can send them here, without a visit. Add the phones above first. Then open an address for {siteName} and send it to that provider: they put it into the phones’ settings, one phone first, and every phone finds its own.</p>
       <ErrorText>{error}</ErrorText>
       {move.phones.length === 0 ? <p className="ph-hint">No Yealink phone was added at {siteName} yet.</p> : (
         <>
           <p>{moved} of {plural(move.phones.length, 'phone')} moved.{move.open && move.until ? ` The address is open until ${new Date(move.until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : ' No address is open.'}</p>
+          {move.open && <p className="ph-hint">{move.networks.length ? <>It answers phones at {move.networks.join(' and ')} only. If that is not this site’s internet address, close it, and remove and add again each phone that is “On its way” or “Has its settings”.</> : 'It will answer only the internet address the first phone comes from.'}</p>}
+          {move.phones.some((p) => !p.extension && p.state === 'waiting') && <p className="ph-hint">A phone without a user stays with the other provider until it has one: it would lose its line, and 911 with it.</p>}
           {shown?.url && (
             <>
               <dl className="pv-yl-list">
@@ -285,6 +298,10 @@ export function MoveSite({ base, siteId, siteName, refresh }: { base: string; si
               <p className="ph-hint">Shown only now. The other provider sets these three in each phone’s configuration and restarts the phones. It gives out no password of a line, and only phones added here are answered.</p>
             </>
           )}
+          <label className="ph-field">The site’s internet address, if you know it
+            <input className="ph-input" value={networks} placeholder="203.0.113.7" autoComplete="off" onChange={(e) => setNetworks(e.target.value)} />
+          </label>
+          <p className="ph-hint">What a “what is my IP” page says there, or what the other provider sees. Two lines: both, with a comma. Nobody anywhere else can then take a phone’s settings with this address.</p>
           <div className="ph-actions">
             <button className="ph-btn ph-btn-secondary" disabled={busy} onClick={open}>{move.open ? 'Open a new address' : 'Open an address for 7 days'}</button>
             {move.open && <button className="ph-btn ph-btn-ghost" disabled={busy} onClick={close}>Close it</button>}

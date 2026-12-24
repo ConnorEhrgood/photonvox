@@ -17,10 +17,10 @@ export function yealinkFixtures() {
     yealink: facts({ last_at: null, firmware: '', redirect: 'not_confirmed', redirect_words: 'It is not entered at Yealink’s redirect service, because nobody confirmed that it may be. Until then the phone has to be told its address.' }) })
   const STOCK = card({ id: 'y3', mac: '80:5E:C0:A1:B2:C4', serial: '803050E072200146', model: 'CP960', user: null, steps: { added: true, online: false, registered: false }, yealink: facts({ last_at: null, firmware: '' }) })
   const people = { 101: 'Ada Front', 102: 'Ben Office', 100: 'Front Desk' }
-  const check = (body) => ({ ok: body.phones.every((p) => !p.extension || people[p.extension]), address: ADDRESS, rows: body.phones.map((p) => ({ ...p, name: people[p.extension] ?? '',
+  const check = (body) => ({ ok: body.phones.every((p) => !p.extension || people[p.extension]), address: ADDRESS, rows: body.phones.map((p) => ({ ...p, name: people[p.extension] ?? '', was_here: p.mac === '00:15:65:AB:CD:EF',
     ok: !p.extension || !!people[p.extension], code: p.extension && !people[p.extension] ? 'no_user' : '',
     detail: p.extension && !people[p.extension] ? `Nobody in the published phone system has extension ${p.extension}.` : '', warnings: [] })) })
-  const MOVE = { open: true, until: new Date(Date.now() + 7 * 864e5).toISOString(), phones: [
+  const MOVE = { open: true, until: new Date(Date.now() + 7 * 864e5).toISOString(), networks: ['203.0.113.7'], phones: [
     { id: 'y1', mac: '00:15:65:AB:CD:EF', model: 'T46S', name: 'Ada Front', extension: '101', state: 'working' }, { id: 'y4', mac: '00:15:65:AB:CD:F0', model: 'T42S', name: 'Front Desk', extension: '100', state: 'told' },
     { id: 'y2', mac: '80:5E:C0:A1:B2:C3', model: 'T48S', name: 'Ben Office', extension: '102', state: 'waiting' }] }
   const home = { url: 'https://phones.vox.photonind.com/provision/yealink/v1/Yq3nT0c1XvB8mR2kLw9sZpHd7uJf4gAeQi6oNx5C/', username: 'kX2mQ9vTbL4nWc7e', password: 'r8YtPz3HsD6fGkJ1qVwN5xMbC0uEaL2o' }

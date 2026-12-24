@@ -21,10 +21,10 @@ const SETUP = (o: Partial<PhonesSetup> = {}): PhonesSetup => ({
   sites: [{ id: 's1', slug: 'main', name: 'Main office', ready: true, code: '', reason: '' }], site: 's1', address: ADDRESS, taken_over: false, next_extension: '102',
   users: [{ key: 'u-ada', name: 'Ada Front', extension: '100', has_phone: false }, { key: 'u-ben', name: 'Ben Office', extension: '101', has_phone: true }], ...o })
 const BOTH = SETUP({ vendors: ['grandstream', 'yealink'] })
-const NO_MOVE: YealinkMove = { open: false, until: null, phones: [] }
+const NO_MOVE: YealinkMove = { open: false, until: null, networks: [], phones: [] }
 const NO_EXTENSIONS = { [`GET ${B}/phones/ext`]: { published: false, site: null, sites: [] }, [`GET ${B}/phones/removed`]: [] }
 const row = (o: Partial<YealinkChecked> = {}): YealinkChecked => ({ mac: MAC, serial: '', model: '', name: '', extension: '', ok: true, code: '', detail: '', warnings: [], ...o })
-type Sent = { phones: { mac: string; serial: string; model: string; extension: string }[]; check?: boolean; location_confirmed?: boolean; redirect_confirmed?: boolean }
+type Sent = { phones: { mac: string; serial: string; model: string; extension: string }[]; check?: boolean; location_confirmed?: boolean; redirect_confirmed?: boolean; follow_confirmed?: boolean }
 
 afterEach(() => { localStorage.clear(); vi.restoreAllMocks() })
 
@@ -78,11 +78,28 @@ describe('adding Yealink phones', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: `I confirm these 2 phones will be at ${ADDRESS}` }))
     await userEvent.click(add)
     const last = sent[sent.length - 1]
-    expect(last).toMatchObject({ location_confirmed: true, redirect_confirmed: false })         // the redirect service only when that is ticked too
+    expect(last).toMatchObject({ location_confirmed: true, redirect_confirmed: false, follow_confirmed: false })     // the redirect service only when that is ticked too
     expect(last.check).toBeUndefined()
     expect(await screen.findByText('Yealink T48S')).toBeInTheDocument()
     expect(screen.getAllByTestId('phone-card')).toHaveLength(2)
     expect(screen.getByRole('textbox', { name: 'Phones, one per line' })).toHaveValue('')
+  })
+
+  it('a phone that was here before comes over by itself only when somebody says so', async () => {
+    const sent: Sent[] = []
+    await open((b) => { sent.push(b); return { ok: true, rows: b.phones.map((p) => row({ ...p, was_here: p.mac === MAC })), address: ADDRESS, phones: b.check ? [] : [card()] } })
+    await paste('805EC0A1B2C3')
+    await screen.findByText('Can be added')
+    expect(screen.queryByRole('checkbox', { name: /was here before/ })).toBeNull()
+    await userEvent.clear(screen.getByRole('textbox', { name: 'Phones, one per line' }))
+    await paste(MAC)
+    const box = await screen.findByRole('checkbox', { name: 'One phone was here before: let it come over by itself.' })
+    expect(box).not.toBeChecked()
+    expect(screen.getByText(/Leave this open if the phone was lost/)).toBeInTheDocument()
+    await userEvent.click(box)
+    await userEvent.click(screen.getByRole('checkbox', { name: /I confirm this phone/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add 1 phone' }))
+    await waitFor(() => expect(sent[sent.length - 1]).toMatchObject({ follow_confirmed: true, location_confirmed: true }))
   })
 
   it('a tick belongs to what was shown: another person, and it is gone', async () => {
@@ -141,16 +158,19 @@ describe('a site’s phones, moved by the provider they come from', () => {
   const phones: YealinkMove['phones'] = [{ id: 'y1', mac: MAC, model: 'T46S', name: 'Ada Front', extension: '100', state: 'working' }, { id: 'y2', mac: '80:5E:C0:A1:B2:C3', model: '', name: '', extension: '', state: 'waiting' }]
 
   it('opens an address, shows it once with what the other provider sets, and says how far each phone is', async () => {
-    let state: YealinkMove = { open: false, until: null, phones }
+    let state: YealinkMove = { open: false, until: null, networks: [], phones }
     const { calls } = await open(() => ({}), { [`GET ${B}/yealink/move`]: () => state, [`DELETE ${B}/yealink/move`]: () => { state = { ...state, open: false }; return null },
-      [`POST ${B}/yealink/move`]: () => { state = { open: true, until: '2026-12-30T10:00:00Z', phones }; return { ...state, url: 'https://phones.example/provision/yealink/v1/TOKEN/', username: 'moveuser', password: 'movepass' } } })
+      [`POST ${B}/yealink/move`]: () => { state = { open: true, until: '2026-12-30T10:00:00Z', networks: ['203.0.113.7'], phones }; return { ...state, url: 'https://phones.example/provision/yealink/v1/TOKEN/', username: 'moveuser', password: 'movepass' } } })
     expect(await screen.findByText('1 of 2 phones moved. No address is open.')).toBeInTheDocument()
     expect(screen.getByText('Working')).toBeInTheDocument()
     expect(screen.getByText('Not here yet')).toBeInTheDocument()
+    expect(screen.getByText(/without a user stays with the other provider/)).toBeInTheDocument()
+    await userEvent.type(screen.getByRole('textbox', { name: /internet address/ }), ' 203.0.113.7 ')
     await userEvent.click(screen.getByRole('button', { name: 'Open an address for 7 days' }))
     expect(await screen.findByText('https://phones.example/provision/yealink/v1/TOKEN/')).toBeInTheDocument()
     for (const x of ['static.auto_provision.server.url', 'static.auto_provision.server.username', 'moveuser', 'movepass']) expect(screen.getByText(x)).toBeInTheDocument()
-    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ site_id: 's1', days: 7 })
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ site_id: 's1', days: 7, networks: '203.0.113.7' })
+    expect(screen.getByText(/It answers phones at 203.0.113.7 only/)).toBeInTheDocument()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await userEvent.click(screen.getByRole('button', { name: 'Open a new address' }))
     expect(confirm).toHaveBeenCalledOnce()
