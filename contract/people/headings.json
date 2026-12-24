@@ -1,0 +1,8 @@
+{
+  "$comment": "What people write above the columns of a list of people. The people table (web/src/lib/people.ts), its importer (api/app/document/importer.py) and the People file of a customer who comes from another provider (api/app/moveover/sources.py) know the same ones: each side's tests read this file.",
+  "name": ["name", "full name", "display name", "person", "employee"],
+  "extension": ["extension", "ext", "extn", "extension number"],
+  "email": ["email", "email address", "mail", "work email"],
+  "direct_number": ["direct number", "direct", "did", "number", "direct line", "direct dial"],
+  "site": ["site", "location"]
+}

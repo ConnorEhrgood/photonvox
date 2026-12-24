@@ -1,4 +1,7 @@
 """Bulk import and templates (app/document): pasted rows, with or without a header, tabs or commas, each with its problems in words."""
+import json
+import pathlib
+
 import pytest
 
 from app.document import importer, templates
@@ -44,11 +47,14 @@ def test_an_extension_or_number_somebody_or_something_has_is_refused_and_never_g
     doc = {**DOC, "sites": {"s1": {"outside_prefix": "8"}, "s2": {}}, "doors": {"front": {"extension": "101"}}, "pages": {"all": {"extension": "102"}},
            "users": {**DOC["users"], "u-pat": {"name": "Pat", "site": "s1", "extension": "103", "direct_number": "+17245550123"}}}
     rows = importer.preview("name,extension,direct_number,site\nBo,101,,\nCy,102,,\nDi,801,,\nEd,802,,s2\nFlo,,(724) 555-0123,\n", doc, "s1", SITES)
-    assert [r["problems"] for r in rows] == [["extension 101 is taken"], ["extension 102 is taken"], ["at this site 8 starts an outside call, so no extension may start with it"], [],
-                                             ["+17245550123 is already someone's direct number"]]
+    assert [r["problems"] for r in rows] == [["extension 101 is taken: the door station “front” has it"], ["extension 102 is taken: the paging group “all” has it"], ["at this site 8 starts an outside call, so no extension may start with it"], [],
+                                             ["+17245550123 is already Pat’s direct number"]]
     assert rows[4]["user"]["extension"] == "104"
     two = importer.preview("name,direct_number\nBo,7245550123\nCy,7245550123\n", DOC, "s1", SITES)
-    assert [len(r["problems"]) for r in two] == [0, 1]                                   # one person's, inside the rows too
+    assert [r["problems"] for r in two] == [[], ["+17245550123 is already Bo’s direct number"]]          # one person's, inside the rows too
+    assert importer.preview("Bo,205\nCy,205\n", DOC, "s1", SITES)[1]["problems"] == ["extension 205 is taken: Bo has it"]
+    # A voicemail is named by one key, a person's or a shared mailbox's: nobody new gets a mailbox's.
+    assert importer.preview("Ops\n", {**DOC, "boxes": {"u-ops": {"name": "Ops"}}}, "s1", SITES)[0]["id"] == "u-ops-2"
 
 
 def test_the_next_free_extension_passes_the_codes_and_the_sites_outside_line_digit():
@@ -60,6 +66,22 @@ def test_the_next_free_extension_passes_the_codes_and_the_sites_outside_line_dig
 def test_an_email_the_document_would_refuse_for_its_length_is_refused_here():
     rows = importer.preview(f"Bo,,{'a' * 320}@example.com\n", DOC, "s1", SITES)
     assert rows[0]["errors"][0]["field"] == "email"
+
+
+def test_two_sites_with_one_name_are_never_guessed_between():
+    """A person's site is where 911 sends help."""
+    rows = importer.preview("Bo,,,,main OFFICE\nCy,,,,s2\n", DOC, "s1", {"s1": "Main office", "s2": "Main office"})
+    assert rows[0]["errors"] == [{"field": "site", "message": "2 sites are called 'main OFFICE': give them different names in PhotonID"}] and rows[1]["user"]["site"] == "s2"
+
+
+def test_the_headings_are_the_ones_the_web_table_knows_too():
+    shared = json.loads((pathlib.Path(__file__).resolve().parents[3] / "contract/people/headings.json").read_text(encoding="utf-8"))
+    assert {k: tuple(v) for k, v in shared.items() if k != "$comment"} == importer.HEADINGS and list(importer.HEADINGS) == list(importer.COLUMNS)
+    for column, words in importer.HEADINGS.items():
+        for h in words:
+            other = "Name" if column != "name" else "Ext"
+            row = importer.preview(f"{h.upper()} :,{other}\n205,205\n", DOC, "s1", {"205": "x", **SITES})[0]
+            assert row["line"] == 2, h                                                    # read as a heading, not as somebody
 
 
 def test_no_room_for_rows_that_are_each_right():

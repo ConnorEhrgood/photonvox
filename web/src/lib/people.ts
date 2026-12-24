@@ -127,7 +127,9 @@ export function check(rows: Row[], around: Around): Map<number, Findings> {
       const who = directs.get(r.direct) ?? other('direct', i)
       say('direct', who && `${who} already has this number.`)
     }
-    if (r.site && !around.sites.some((s) => s.id === r.site)) say('site', `There’s no site called “${r.site}”. Choose one.`)
+    if (r.site && !around.sites.some((s) => s.id === r.site)) {
+      say('site', around.sites.some((s) => s.name.toLowerCase() === r.site.toLowerCase()) ? `More than one site is called “${r.site}”. Choose one.` : `There’s no site called “${r.site}”. Choose one.`)
+    }
     else if (r.site && r.site !== around.site && around.draft.sites && !around.draft.sites[r.site]) {
       say('site', 'This site isn’t in the phone system yet. Add it under Sites before you publish.', true)
     }
@@ -170,6 +172,7 @@ export function cells(text: string, separator: '\t' | ','): string[][] {
 }
 
 type Column = Field | 'first' | 'last'
+/** Headings that say exactly what a column is, letters and digits only. The API's importer knows the ones in contract/people/headings.json (it has one name column). */
 const HEADERS: Record<string, Column> = { name: 'name', fullname: 'name', displayname: 'name', person: 'name', employee: 'name', first: 'first', firstname: 'first', givenname: 'first',
   last: 'last', lastname: 'last', surname: 'last', familyname: 'last', extension: 'extension', ext: 'extension', extn: 'extension', extensionnumber: 'extension',
   email: 'email', emailaddress: 'email', mail: 'email', workemail: 'email', directnumber: 'direct', direct: 'direct', did: 'direct', number: 'direct', directline: 'direct',
@@ -263,8 +266,11 @@ function guess(lines: string[][], width: number, at: Field, shown: Field[]): (Fi
 
 /** A pasted number in + form ("(724) 555-0100" is +17245550100), or as it came when it is not one. */
 const asNumber = (s: string): string => (isPhone(s) ? `+1${s.replace(/\D/g, '').slice(-10)}` : s)
-/** A pasted site by its name (or id), or as it came. */
-const asSite = (s: string, sites: Site[]): string => sites.find((x) => x.id === s || x.name.toLowerCase() === s.toLowerCase())?.id ?? s
+/** A pasted site by its name (or id), or as it came: also when two sites have that name, so somebody chooses (a person's site is where 911 sends help). */
+const asSite = (s: string, sites: Site[]): string => {
+  const found = sites.filter((x) => x.id === s || x.name.toLowerCase() === s.toLowerCase())
+  return found.length === 1 ? found[0].id : s
+}
 
 /** The rows with a paste put in from row `from` on: over what is there, and as many rows more as it needs, up to `max` in all. `over`: how many did not fit. */
 export function applyPaste(rows: Row[], from: number, p: Pasted, sites: Site[], max: number): { rows: Row[]; over: number } {
