@@ -19,7 +19,7 @@ UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 # 2026-11-13), and names and addresses reach emails and FusionPBX's own screens (L6).
 Key = Annotated[str, Field(pattern=NAME)]
 SiteId = Annotated[str, Field(pattern=UUID_RE)]                # a site is the directory's site id
-Label = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$")]
+Label = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$")]        # what the engine would run in one: app/document/names.py
 Email = Annotated[str, Field(max_length=320, pattern=r"^[^@\s<>\"'%,;]+@[^@\s<>\"'%,;]+\.[^@\s<>\"'%,;]+$")]
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SPAN = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-4]):([0-5][0-9])$")
@@ -128,8 +128,11 @@ class Menu(Strict):
         return g
 
 
+GROUP_HOLDS, SYSTEM_HOLDS = 200, 2000        # people in a ring group, and in a phone system
+
+
 class Group(Strict):
-    members: List[Key] = Field(min_length=1, max_length=200)
+    members: List[Key] = Field(min_length=1, max_length=GROUP_HOLDS)
     strategy: Literal["simultaneous", "sequence"] = "simultaneous"
     ring_seconds: int = Field(25, ge=10, le=120)
     then: Optional[Target] = None
@@ -270,7 +273,7 @@ class PhoneSystem(Strict):
     numbers: Dict[str, Number] = Field(default_factory=dict, max_length=1000)
     menus: Dict[Key, Menu] = Field(default_factory=dict, max_length=100)
     groups: Dict[Key, Group] = Field(default_factory=dict, max_length=200)
-    users: Dict[Key, User] = Field(default_factory=dict, max_length=2000)
+    users: Dict[Key, User] = Field(default_factory=dict, max_length=SYSTEM_HOLDS)
     boxes: Dict[Key, Box] = Field(default_factory=dict, max_length=100)
     doors: Dict[Key, Door] = Field(default_factory=dict, max_length=200)
     pages: Dict[Key, Page] = Field(default_factory=dict, max_length=100)

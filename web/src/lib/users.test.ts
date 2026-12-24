@@ -17,6 +17,13 @@ describe('a name and an email', () => {
     expect(nameProblem('  Ada Lovelace ')).toBeNull()
   })
 
+  it('refuses a name the phone engine would run as a command (api/app/document/names.py), but never one that is there already', () => {
+    for (const x of ['${lua ~x}', 'Ada $${domain}', 'x$\\{y}', 'Ben &#36;{hostname}', 'Ben &$#36;{hostname}', 'Ben &amp;#36;{x}']) expect(nameProblem(x)).toMatch(/would read it as a command/)
+    for (const x of ['A$AP', 'Price $5 Desk', "O'Hara", 'Smith & Sons', 'Suite #4 & #5', 'Lobby {2}', 'Cash $$', 'R&D #2', 'A \\ B']) expect(nameProblem(x)).toBeNull()
+    expect(nameProblem(' Ben ${x} ', 'Ben ${x}')).toBeNull()
+    expect(nameProblem('Bea ${x}', 'Ben ${x}')).toMatch(/command/)
+  })
+
   it('takes an email, or none', () => {
     expect(emailProblem('')).toBeNull()
     expect(emailProblem('  ')).toBeNull()

@@ -174,6 +174,134 @@ def test_bulk_import_reviews_then_adds_the_good_rows(client, world, built):
     assert client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": "x", "site_id": str(uuid.uuid4())}).status_code == 404
 
 
+def test_with_strict_the_rows_are_added_all_or_none(client, world, built):
+    """The people table (web/src/components/PeopleTable.tsx) sends `strict`: one wrong row refuses them all, with each row's errors by column."""
+    before = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    head = "name,extension,email,direct_number,site\n"
+    body = {"text": head + "Cy Annex,200,cy@example.com,,\nDee,100,,,\n", "site_id": world.a1, "group": "everyone", "apply": True, "strict": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "rows_need_attention"
+    assert [row["errors"] for row in r.json()["detail"]["rows"]] == [[], [{"field": "extension", "message": "extension 100 is taken"}]]
+    template = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": head + "Cy,200,,,\nDee,200,,,\n", "strict": True}
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json=template)
+    assert r.status_code == 422 and [len(row["errors"]) for row in r.json()["detail"]["rows"]] == [0, 1]
+    assert client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"] == before                  # nothing was saved
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={**body, "text": head + "Cy Annex,200,cy@example.com,,\nDee,201,,,\n"})
+    assert r.status_code == 200 and {"u-cy-annex", "u-dee"} <= set(r.json()["phone_system"]["draft"]["groups"]["everyone"]["members"])
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**template, "users": head + "Cy,200,,,\nDee,,,,\n"})
+    assert r.status_code == 200 and {u["extension"] for u in r.json()["draft"]["users"].values()} == {"200", "100"}
+
+
+def test_the_rows_name_a_column_for_every_refusal(client, world, built):
+    """A name the engine would run (app/document/names.py) comes back on its row and field like any other error, from the import and the template."""
+    head = "name,extension,email,direct_number,site\n"
+    said = [{"field": "name", "message": "the name has “${” or “&#” in it, which the phone system would read as a command"}]
+    body = {"text": head + f"Cy,200,,,\n{ARMED},201,,,\nDee ${{hostname}},202,,,\n", "site_id": world.a1, "apply": True, "strict": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body)
+    assert r.status_code == 422 and [row["errors"] for row in r.json()["detail"]["rows"]] == [[], said, said]
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
+                    json={"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": head + f"{ARMED},200,,,\n", "strict": True})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "rows_need_attention" and r.json()["detail"]["rows"][0]["errors"] == said
+
+
+def test_rows_there_is_no_room_for_are_refused_in_words(client, world, built):
+    """200 people in a ring group is the document's limit: the person reads which group is full, not "fields that are not valid"."""
+    text_ = "".join(f"P{i}\n" for i in range(199))
+    body = {"text": text_, "site_id": world.a1, "group": "everyone", "apply": True, "strict": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body)
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "no_room", "detail": "The ring group “everyone” holds 200 people: it has 2 already. "
+                                                           "Nothing was added. Choose no ring group, or add fewer people."}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={**body, "group": "gone"})
+    assert r.status_code == 422 and r.json()["detail"]["detail"].startswith("There is no ring group “gone” any more.")
+    assert len(ps_row(world).draft["users"]) == 2
+    assert client.post(f"{built}/phone-system/import", headers=auth("tech"), json={**body, "group": None}).status_code == 200
+    assert len(ps_row(world).draft["users"]) == 201
+
+
+def test_a_template_never_replaces_a_draft_the_person_has_not_seen(client, world, built):
+    seen = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft_updated_at"]
+    assert client.post(f"{built}/phone-system/import", headers=auth("a-owner"), json={"text": "Cy", "site_id": world.a1, "apply": True}).status_code == 200
+    body = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": "Olga", "strict": True, "based_on": seen}
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json=body)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "draft_changed" and "press the button again" in r.json()["detail"]["detail"]
+    assert {u["name"] for u in ps_row(world).draft["users"].values()} == {"Ada Front", "Ben Office", "Cy"}
+    now = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft_updated_at"]
+    assert client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**body, "based_on": now}).status_code == 200
+
+
+def test_two_saves_at_the_same_moment_lose_nobody(client, world, built):
+    """The second request waits for the first and reads what it saved: an answer of "added" is never undone by another tab's import or save."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
+    a = f"{built}/phone-system"
+    seen = client.get(a, headers=auth("tech")).json()
+    save = {"document": seen["draft"], "based_on": seen["draft_updated_at"]}
+    with ThreadPoolExecutor(2) as pool, SystemSession() as s:
+        ps = service.lock(s, s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one())
+        added = pool.submit(client.post, f"{a}/import", headers=auth("tech"), json={"text": "Dee,300", "site_id": world.a1, "apply": True, "strict": True})
+        with pytest.raises(Late):
+            added.result(timeout=1)
+        ps.draft = {**ps.draft, "users": {**ps.draft["users"], "u-cy": {"name": "Cy", "site": world.a1, "extension": "200"}}}
+        ps.draft_updated_at = ps.draft_updated_at + timedelta(seconds=1)
+        saved = pool.submit(client.put, f"{a}/draft", headers=auth("tech"), json=save)
+        with pytest.raises(Late):
+            saved.result(timeout=1)
+        s.commit()
+        assert added.result(timeout=30).status_code == 200 and saved.result(timeout=30).json()["detail"]["code"] == "draft_changed"
+    assert {u["name"] for u in ps_row(world).draft["users"].values()} == {"Ada Front", "Ben Office", "Cy", "Dee"}
+
+
+ARMED = "Ben &#36;{hostname}"          # FreeSWITCH reads the reference as a `$` and runs what follows (app/document/names.py)
+
+
+def test_a_new_name_the_engine_would_run_is_not_saved(client, world, built):
+    """Save, import and clone: refused in words, nothing saved. The template's pasted users go through the same review as an import."""
+    draft = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    for name in (ARMED, "Ben ${hostname}"):
+        d = {**draft, "users": {**draft["users"], "u-ben-office": {**draft["users"]["u-ben-office"], "name": name}}}
+        r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_name" and f"“{name}”" in r.json()["detail"]["detail"], r.text
+    body = {"text": f"{ARMED}\t210\nCy Annex\t200\n", "site_id": world.a1, "apply": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body).json()
+    assert [bool(row["problems"]) for row in r["rows"]] == [True, False] and "command" in r["rows"][0]["problems"][0]
+    assert {u["name"] for u in r["phone_system"]["draft"]["users"].values()} == {"Ada Front", "Ben Office", "Cy Annex"}
+    b = f"/tenants/{world.b}"
+    assert client.post(f"{b}/phone-system", headers=auth("tech")).status_code == 201
+    with SystemSession() as s:                                            # a box of A's stored before this check
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        ps.draft = {**ps.draft, "boxes": {"general": {"name": ARMED, "number": 9901}}}
+        s.commit()
+    r = client.post(f"{b}/phone-system/draft/clone", headers=auth("tech"), json={"from_tenant_id": world.a})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_name"
+
+
+def test_a_name_stored_before_the_check_locks_nobody_out(client, world, built, connect, eng):
+    """It is read, published, changed around and undone as before; the engine only ever gets the harmless form."""
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        users = ps.draft["users"]
+        ps.draft = {**ps.draft, "users": {**users, "u-ben-office": {**users["u-ben-office"], "name": ARMED}}}
+        s.commit()
+    got = client.get(f"{built}/phone-system", headers=auth("tech"))
+    assert got.status_code == 200 and got.json()["draft"]["users"]["u-ben-office"]["name"] == ARMED
+
+    def on_engine():
+        with eng.connect() as c:
+            return {tuple(r) for r in c.execute(text("select extension, effective_caller_id_name, directory_first_name from v_extensions")).all()}
+
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert ps_row(world).published_version == 1 and ("101", "Ben #36;hostname", "Ben #36;hostname") in on_engine()
+    d = got.json()["draft"]                                               # another change, the old name left where it is
+    d["users"]["u-ada-front"]["name"] = "Ada Park"
+    assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    d["users"]["u-ben-office"]["name"] = "Ben Office"                     # and put right
+    assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert ("101", "Ben Office", "Ben Office") in on_engine()
+    r = client.post(f"{built}/phone-system/versions/1/restore", headers=auth("tech"))      # the undo brings it back, harmless
+    assert r.status_code == 202, r.text
+    assert run(connect) == 1 and ("101", "Ben #36;hostname", "Ben #36;hostname") in on_engine()
+
+
 def test_a_template_needs_a_known_template_site_and_users(client, world, built):
     body = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": ""}
     assert client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**body, "template": "x"}).status_code == 404
