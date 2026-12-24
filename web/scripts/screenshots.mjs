@@ -7,6 +7,7 @@
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
 //   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
 //   SHOT_SIZES=laptop,small node scripts/screenshots.mjs users   only those sizes (desktop, laptop 1280, small 1024, tablet, phone)
+//   SHOT_SCALE=2 SHOT_THEME=light SHOT_OUT=/tmp/shots node scripts/screenshots.mjs people-   twice the pixels, the light theme, another folder
 // A fixture's body may be a function (called on each request), for one that changes as the page acts.
 // A fixture is looked up by method and path first ("POST /tenants/t1/integrations/console-tokens"), then by path and query
 // ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
@@ -25,6 +26,7 @@ import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 import { usersAutoFixtures } from './fixtures/users-autopublish.mjs'
 import { callRulesFixtures } from './fixtures/callrules.mjs'
+import { buttonsFixtures } from './fixtures/buttons.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 /** What a request sent, as JSON, for a fixture that answers by it (undefined when it sent nothing or something that is not JSON: an SDP offer). */
@@ -32,9 +34,10 @@ const sent = (req) => { try { return req.postDataJSON() ?? undefined } catch { r
 const API = 'http://api.test'
 // The three sizes every page is reviewed at, and the two where a wide table first runs out of room (a small laptop and a half-screen window).
 const ALL_SIZES = { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 }, small: { width: 1024, height: 768 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
-const EXTRA = Object.fromEntries((process.env.SHOT_WIDTHS ?? '').split(',').filter(Boolean).map((w) => [`w${w}`, { width: Number(w), height: 800 }]))     // SHOT_WIDTHS=1100,1201: any other widths
+const EXTRA = Object.fromEntries((process.env.SHOT_WIDTHS ?? '').split(',').filter(Boolean).map((w) => w.split('x').map(Number)).map(([w, h]) => [`w${w}`, { width: w, height: h || 800 }]))     // SHOT_WIDTHS=1100,1440x2400: any other widths (and heights)
 const SIZES = { ...EXTRA, ...Object.fromEntries(Object.entries(ALL_SIZES).filter(([k]) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(k))) }     // SHOT_SIZES=laptop,small: only those
 const only = process.argv[2]
+const OUT = process.env.SHOT_OUT || 'screenshots'
 
 const cache = join(homedir(), '.cache/ms-playwright')
 const shellDir = readdirSync(cache).find((d) => d.startsWith('chromium_headless_shell'))
@@ -268,6 +271,8 @@ const PAGES = [
   ['calls-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, CR.sites],
   ['calls-site-dialog', '/org/cedar-works/sites', 'owner', ['Edit when nobody answers at Main office', ['wait', 600]], {}, CR.sites],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
+  // The buttons on desk phones (docs/PHONE-BUTTONS.md).
+  ...buttonsFixtures(),
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
   ['calls-setup', '/org/cedar-works/calls', 'user', [], {}],
@@ -293,7 +298,7 @@ const PAGES = [
   ['users-ring', '/org/cedar-works/users', 'owner', [], {}],
 ].filter(([name]) => !only || name.includes(only))
 
-mkdirSync('screenshots', { recursive: true })
+mkdirSync(OUT, { recursive: true })
 const DIRECTORY_API = 'http://dir.test'
 const APPS = { home: 'https://account.photonind.com/', organization: { id: 't1', slug: 'cedar-works', name: 'Cedar Works' },
   site: { id: 's2', slug: 'cw-annex', name: 'Annex' },
@@ -314,7 +319,8 @@ const browser = await chromium.launch({ executablePath, args: ['--use-fake-ui-fo
 try {
   for (const [name, route, who, click, scenario, fixtures] of PAGES) {
     for (const [size, viewport] of Object.entries(SIZES)) {
-      const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
+      const ctx = await browser.newContext({ viewport, deviceScaleFactor: Number(process.env.SHOT_SCALE || 1), permissions: ['clipboard-read', 'clipboard-write'] })
+      if (process.env.SHOT_THEME) await ctx.addInitScript((t) => document.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.theme = t }), process.env.SHOT_THEME)
       if (who !== 'signedout') await ctx.addInitScript(() => sessionStorage.setItem('pv-dev-token', 'screenshot'))
       await ctx.addInitScript((sc) => sessionStorage.setItem('pv-fake-calling', JSON.stringify(sc)), scenario ?? {})
       const table = { ...answers(who), ...(typeof fixtures === 'function' ? fixtures() : fixtures) }      // a function: a table of its own for each size (state kept by its fixtures starts again)
@@ -344,11 +350,19 @@ try {
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'text') { await page.getByText(step[1], { exact: true }).first().click(); await page.waitForTimeout(200) }      // a <summary>, which has no role to ask for
         else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }
-        else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
+        else if (Array.isArray(step) && step[0] === 'type') {            // by keyboard, where the focus is: words are typed, a key is given as {Enter}
+          for (const k of step.slice(1)) await (/^\{\w+\}$/.test(k) ? page.keyboard.press(k.slice(1, -1)) : page.keyboard.type(k))
+          await page.waitForTimeout(100)
+        } else if (Array.isArray(step) && step[0] === 'paste') {           // a real paste, as from a spreadsheet
+          await page.getByLabel(step[1]).focus()
+          await page.evaluate((t) => navigator.clipboard.writeText(t), step[2])
+          await page.keyboard.press('Control+V')
+          await page.waitForTimeout(200)
+        } else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
         else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }
       }
-      await page.screenshot({ path: `screenshots/${name}-${size}.png`, fullPage: true })
-      if (said.length) writeFileSync(`screenshots/${name}-${size}.dialog.txt`, said.join('\n') + '\n')
+      await page.screenshot({ path: `${OUT}/${name}-${size}.png`, fullPage: true })
+      if (said.length) writeFileSync(`${OUT}/${name}-${size}.dialog.txt`, said.join('\n') + '\n')
       // A page must not scroll sideways at any size (the layout rule); report it rather than hide it.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       if (overflow > 0) console.log(`HORIZONTAL SCROLL ${name} ${size}: ${overflow}px`)

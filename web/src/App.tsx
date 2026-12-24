@@ -19,6 +19,7 @@ import { Emergency911Page } from './pages/Emergency911'
 import { NumberStockPage } from './pages/NumberStock'
 import { NumbersPage } from './pages/Numbers'
 import { AddPhonesPage, PhonesPage } from './pages/Phones'
+import { ButtonsPage } from './pages/Buttons'
 import { PhonePage } from './pages/Phone'
 import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
@@ -157,6 +158,7 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
               <Route path="users" element={<UsersPage />} />
               <Route path="phones" element={<PhonesPage />} />
               <Route path="phones/add" element={<AddPhonesPage />} />
+              <Route path="phones/buttons" element={<ButtonsPage />} />
               <Route path="phones/ext/:extension" element={<PhonePage />} />
               <Route path="numbers" element={<NumbersPage />} />
               <Route path="call-flows" element={<CallFlowsPage />} />

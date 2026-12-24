@@ -274,6 +274,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
   return (
     <>
       <PageHeader title="Phones">
+        {current!.features?.includes('phone_buttons') && <Link className="ph-btn ph-btn-secondary" to="buttons">Phone buttons</Link>}
         {can(ENROLL) && <Link className="ph-btn" to="add">Add phones</Link>}
       </PageHeader>
       <Extensions />

@@ -11,6 +11,7 @@ import { useCalling, type Calling } from '../calling/CallingProvider'
 import { LINE_CHECK_FAILED, NOT_LINKED, NOT_LINKED_ADMIN, NO_LINES_HERE, lineStateText } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge } from '../components/LineStatus'
+import { MyButtons } from '../components/MyButtons'
 import { About911 } from '../components/Notice911'
 import { RingHealth } from '../components/RingHealth'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
@@ -46,6 +47,7 @@ export function MyPhonePage() {
           </section>
         )}
       {load?.status === 'ok' && load.lines.length > 0 && <About911 />}
+      <MyButtons />
       <MyDevices calling={calling} />
       <p className="ph-hint pv-later">Your voicemail, greetings and call forwarding come here in a later step.</p>
     </>
