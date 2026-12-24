@@ -24,7 +24,7 @@ from app import demo
 from app.document.model import PhoneSystem
 from app.monitor import store
 from app.monitor.classify import MonitorSettings
-from app.monitor.rules import (AUDIENCES, BLIND_AFTER_S, CUSTOMER_ENGINE_WORDS, EMERGENCY_WORDS, ENDPOINT_STATES, ENGINE_FOLD_S, ENGINE_GRACE_S,
+from app.monitor.rules import (AUDIENCES, BLIND_AFTER_S, CUSTOMER_ENGINE_WORDS, EMERGENCY_WORDS, ENDPOINT_STATES, EmergencyLine, ENGINE_FOLD_S, ENGINE_GRACE_S,
                                FOLDED_ENGINE, HELD_WORDS, INSTANCE_STATES, KINDS, LOOP_WHY, REASONS, RECOVER_AFTER, SEVERITIES,
                                SITE_CONFIRM_MIN, STATUS_FAILED_HOLD_S, SUBJECT_TYPES, TOGETHER_WORDS, WHOSE, EndpointSpec, EngineEvent,
                                InstanceState, LiveRead, Snapshot, StatusRead, System, Want, cycle, endpoint_id, expected_endpoints,
@@ -1226,6 +1226,28 @@ def test_the_911_gateway_down_tells_every_organization_at_once_whatever_the_engi
     assert sorted((p.subject, p.since, p.opened_at) for p in fresh.problems("emergency_route_down")) == [
         ("emergency:i1:t1", at(60), at(90)), ("emergency:i1:t2", at(60), at(90))]
     assert fresh.snap.gateways["gw-e"].state == "FAIL_WAIT"
+
+
+def test_with_a_second_way_out_only_the_phones_that_have_none_left_are_told_911_will_not_go_through():
+    """docs/911-SECOND-WAY-OUT.md: the first gateway is down. Nobody is told while every line has a second one that is up; the lines without one are named; with
+    both down it is everybody's. And a phone system whose 911 leaves first through another gateway than the instance's is judged by that one."""
+    main, lift = EmergencyLine("Main campus", ("gw-e", "gw-n")), EmergencyLine("Elevator (109)", ("gw-e",))
+    gw = lambda *down: gws(*down, names=("gw-n", "gw-e"))                               # noqa: E731
+
+    def told(lines, *down, first=None):
+        run = Run([office("101", "102", carrier_gateways=frozenset({"gw-n", "gw-e"}), emergency_lines=lines, emergency_gateway=first)],
+                  upstreams={"gw-n": "national", "gw-e": "emergency"}, emergency="gw-e")
+        phones = lambda t: {"ps1": all_of("101", "102")}                                 # noqa: E731
+        run.play(0, 45, phones, gateways=gw())
+        run.play(60, 75, phones, gateways=gw(*down))
+        return [p.words for p in run.problems("emergency_route_down")], [p.words for p in run.problems("upstream_down")]
+    assert told((main,), "gw-e") == ([], ["The carrier gateway emergency is down (FAIL_WAIT)."])
+    [some], _ = told((main, lift), "gw-e")
+    assert some.startswith("911 calls from Elevator (109) will not go through right now") and "Main campus" not in some
+    assert told((main, lift), "gw-e", "gw-n")[0] == [EMERGENCY_WORDS] == told((), "gw-e")[0]
+    assert told((main,), "gw-n") == ([], ["The carrier gateway national is down (FAIL_WAIT). 911's second way out goes through it at 1 organization."])
+    turned = EmergencyLine("Main campus", ("gw-n",))
+    assert told((turned,), "gw-n", first="gw-n")[0] == [EMERGENCY_WORDS] and told((turned,), "gw-e", first="gw-n")[0] == []
 
 
 def both_up_two():

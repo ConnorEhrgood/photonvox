@@ -23,7 +23,7 @@ from app.deps import Ctx, load_ctx, require
 from app.document import calls, clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import emergency_lines, notes, problems
-from app.emergency import not_checked
+from app.emergency import not_checked, second_ways
 from app.engine import service
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
@@ -734,10 +734,10 @@ def _ways(db: Session, ctx: Ctx) -> List[Dict[str, Any]]:
     the order they are tried, and the number each shows. Of the published version, not the draft: what a call would do."""
     ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == ctx.tenant_id)).scalar_one_or_none()
     live = _live(db, ps) if ps is not None else None
-    doc = Document.model_validate(live.document if live is not None else {"version": 1})
+    if live is None or not second_ways(live.document):
+        return []                           # nobody has one: the 911 page is what it was, and reads no more than it did
+    doc = Document.model_validate(live.document)
     seconds = ways911.seconds(doc)
-    if not seconds:
-        return []
     sites = {str(s.id) for s in visible_sites(db, ctx, VIEW)}
     first = of_gateway((live.carrier or {}).get("emergency_gateway") or _instance(ps).emergency_upstream).label
     out = []
