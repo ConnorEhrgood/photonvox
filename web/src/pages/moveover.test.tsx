@@ -37,9 +37,9 @@ describe('reading from a spreadsheet', () => {
     expect(heading).toHaveFocus()
     expect(calls.filter((c) => c.method === 'POST')).toEqual([{ method: 'POST', path: '/tenants/t1/move-over/check', body: { source: 'template', files: [
       { name: 'people.csv', text: 'name,extension\nAda Front,101\n' }, { name: 'phones.csv', text: 'mac,extension,model\n' }] } }])
-    expect(screen.getByText('Goes into the draft:').parentElement).toHaveTextContent('Goes into the draft: 1 site, 2 people.')
+    const list = screen.getByRole('heading', { name: 'Goes into the draft' }).parentElement!
+    expect(within(list).getAllByRole('listitem').map((x) => x.textContent)).toEqual(expect.arrayContaining(['1 site: Main office', '2 people: Ada Front (101), Ben Office (102)']))
     expect(screen.getByText('In the draft already: 1 person.')).toBeInTheDocument()
-    expect(screen.getByText('Ada Front (101), Ben Office (102)')).toBeVisible()
     expect(screen.getByText(/^Look at the names\./)).toBeInTheDocument()                  // somebody who left the company would come back
     expect(screen.getByText('Different in the draft, and left as they are there: 1 group.')).toBeInTheDocument()
     expect(screen.getByText('Main office: 100 Main St, Pittsburgh, PA 15222')).toBeInTheDocument()
@@ -76,7 +76,7 @@ describe('reading from a spreadsheet', () => {
     expect(within(screen.getByRole('region', { name: 'What PhotonVox can’t do' })).getByText('PhotonVox has no waiting line yet.')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Good to know' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Put it into the draft' })).toBeNull()
-    expect(screen.queryByText('Goes into the draft:')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Goes into the draft' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Numbers that wait' })).toBeNull()
   })
   it('says when there is nothing new, and when it was one thing', async () => {

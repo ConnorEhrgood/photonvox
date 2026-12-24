@@ -134,20 +134,26 @@ function TemplateFile({ table }: { table: TemplateTable }) {
 }
 
 function Review({ r }: { r: FileReview }) {
-  const [news, there, kept] = [counted(r, 'new'), counted(r, 'there'), counted(r, 'kept')]
+  const [there, kept] = [counted(r, 'there'), counted(r, 'kept')]
   const findings = (['error', 'gap', 'note'] as const).map((level) => <Findings key={level} level={level} found={r.findings.filter((f) => f.level === level)} all={r.found[level]} />)
   if (!r.right) return findings          // what would go in is only half of it until the mistakes are out
   return (
     <>
       {findings}
-      {news && <p><strong>Goes into the draft:</strong> {news}.</p>}
-      {there && news && <p className="ph-hint">Look at the names. Somebody or something you don’t expect here was taken out of the draft, or given another name or extension, since these files were written.</p>}
-      {r.added.map((a) => (
-        <details key={a.table} open={a.names.length <= FEW}>
-          <summary>{several(a.table, a.names.length)}</summary>
-          <p className="ph-hint">{a.names.join(', ')}</p>
-        </details>
-      ))}
+      {r.added.length > 0 && (
+        <>
+          <h3>Goes into the draft</h3>
+          {there && <p className="ph-hint">Look at the names. Somebody or something you don’t expect here was taken out of the draft, or given another name or extension, since these files were written.</p>}
+          <ul className="pv-plain">
+            {r.added.map(({ table, names }) => (
+              <li key={table}>
+                {names.length <= FEW ? <>{several(table, names.length)}: <span className="ph-hint">{names.join(', ')}</span></>
+                  : <details><summary>{several(table, names.length)}</summary> <span className="ph-hint">{names.join(', ')}</span></details>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {there && <p className="ph-hint">In the draft already: {there}.</p>}
       {kept && <p className="ph-hint">Different in the draft, and left as they are there: {kept}.</p>}
       {r.addresses.length > 0 && (
