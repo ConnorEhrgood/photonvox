@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { EmergencyState, PhoneSystemSummary, Version } from '../api/types'
@@ -98,6 +98,48 @@ describe('the overview', () => {
     expect(d.getByLabelText('Site')).toHaveValue('s1')
     expect(d.queryByText(/what you entered earlier/)).toBeNull()
     expect(Object.keys(sessionStorage).filter((k) => k.startsWith('pv.setup'))).toEqual([])
+  })
+
+  it('the wizard never replaces what somebody saved meanwhile unseen, and knows its own save when only the answer was lost', async () => {
+    const at = (n: number) => `2026-11-13T12:00:0${n}Z`
+    let now = PS({ draft: { version: 1 }, draft_updated_at: at(0) })
+    let answer: 'changed' | 'lost' = 'changed'
+    const changed = new Response(JSON.stringify({ detail: { code: 'draft_changed', detail: 'The phone system was changed by someone else since this page loaded. Nothing was saved.' } }), { status: 409 })
+    const { calls } = renderApp(<OverviewPage />, { routes: {
+      [`GET ${B}/phone-system`]: () => now, [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/sites`]: SITES, [`GET ${B}/numbers`]: [{ number: '+17245550100', carrier: 'htc' }], [`GET ${B}/phone-system/templates`]: [],
+      [`GET ${B}/emergency`]: { locations: [{ id: 'l1', site_id: 's1', key: 'main', address: {}, status: 'validated', note: '' }], numbers: [], requests: [] },
+      [`POST ${B}/phone-system/draft/template`]: () => {
+        if (answer === 'changed') { now = PS({ draft_updated_at: at(1) }); return changed.clone() }
+        now = PS({ draft_updated_at: at(2), draft: { version: 1, users: { 'u-olga': { name: 'Olga', site: 's1', extension: '100' } } } })
+        return new Response('', { status: 502 })
+      },
+    } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up from a template' }))
+    const d = within(await screen.findByRole('dialog'))
+    await userEvent.click(await d.findByRole('button', { name: 'Next' }))
+    await userEvent.selectOptions(await d.findByLabelText('Main number'), '+17245550100')
+    await userEvent.click(d.getByRole('button', { name: 'Next' }))
+    await userEvent.type(d.getByLabelText('Name, row 1'), 'Olga')
+    const create = d.getByRole('button', { name: 'Create the phone system with 1 person' })
+    await userEvent.click(create)
+    expect(await d.findByRole('alert')).toHaveTextContent('changed by someone else')
+    expect(d.getByLabelText('Name, row 1')).toHaveValue('Olga')
+    answer = 'lost'
+    await userEvent.click(create)                                                                    // now they know: it goes in place of what is there
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.filter((c) => c.path.endsWith('/draft/template')).map((c) => (c.body as { based_on: string }).based_on)).toEqual([at(0), at(1)])
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('a template is not offered to someone limited to some sites: it is the whole organization’s', async () => {
+    const one = meWith({ ...OWNER, role: 'admin', scope: { sites: ['s1'] } })
+    const routes = { [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/emergency`]: { locations: [], numbers: [], requests: [] } }
+    const { unmount } = renderApp(<OverviewPage />, { me: one, routes: { ...routes, [`GET ${B}/phone-system`]: PS() } })
+    expect(await screen.findByRole('button', { name: 'Publish' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /template/ })).toBeNull()
+    unmount()
+    renderApp(<OverviewPage />, { me: one, routes: { ...routes, [`GET ${B}/phone-system`]: NONE.clone() } })
+    expect(await screen.findByText('Your partner or an administrator sets it up.')).toBeInTheDocument()
   })
 
   it('a site that already has an address keeps it, and the wizard can go back', async () => {
@@ -274,6 +316,46 @@ describe('users', () => {
     expect(await screen.findByText('Cy')).toBeInTheDocument()
     expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)[1]).toEqual(
       { text: 'name,extension,email,direct_number,site\nCyd,101,,+17245550100,', site_id: 's2', group: 'everyone', apply: true, strict: true })
+  })
+
+  it('an import whose answer was lost is done when they are all in; one that somebody else was before says who has the extension', async () => {
+    let users = PS().draft.users!
+    let mine = true
+    const { calls } = renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: () => PS({ draft: { ...PS().draft, users } }), [`GET ${B}/sites`]: SITES,
+      [`POST ${B}/phone-system/import`]: () => {
+        users = { ...users, ...(mine ? { 'u-cy': { name: 'Cy', site: 's1', extension: '101' } } : { 'u-ed': { name: 'Ed Else', site: 's1', extension: '103' } }) }
+        return mine ? new Response('', { status: 502 }) : NO_ROWS({ problems: ['extension 103 is taken'], errors: [{ field: 'extension', message: 'extension 103 is taken' }] })
+      } } })
+    const add = async (name: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+      const d = within(await screen.findByRole('dialog', { name: 'Import users' }))
+      await userEvent.type(d.getByLabelText('Name, row 1'), name)
+      await userEvent.click(d.getByRole('button', { name: 'Add 1 user' }))
+      return d
+    }
+    await add('Cy')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText('Cy')).toBeInTheDocument()
+    mine = false
+    const d = await add('Di')
+    expect(await d.findByText('Ed Else already has 103.')).toBeInTheDocument()
+    await userEvent.clear(d.getByLabelText('Extension, row 1'))
+    await userEvent.tab()
+    expect(d.getByLabelText('Extension, row 1')).toHaveValue('104')                                  // the next one that is free now
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2)
+  })
+
+  it('someone limited to some sites imports at theirs, and is not offered a ring group', async () => {
+    const { calls } = renderApp(<UsersPage />, { me: meWith({ ...OWNER, role: 'admin', scope: { sites: ['s2'] } }), routes: { [`GET ${B}/phone-system`]: PS(), [`GET ${B}/sites`]: SITES,
+      [`POST ${B}/phone-system/import`]: { rows: [], ready: 1 } } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+    const d = within(await screen.findByRole('dialog'))
+    expect(d.queryByLabelText('Also add them to')).toBeNull()
+    expect(d.queryByLabelText('Default site')).toBeNull()
+    await userEvent.type(d.getByLabelText('Name, row 1'), 'Cy')
+    await userEvent.click(d.getByRole('button', { name: 'Add 1 user' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ site_id: 's2', group: null })
   })
 
   it('without a phone system, or without people, says what to do; import errors are shown', async () => {

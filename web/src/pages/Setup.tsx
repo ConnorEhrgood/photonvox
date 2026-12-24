@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
-import type { CustomerNumber, EmergencyState, ImportRow, Site, Template } from '../api/types'
+import type { CustomerNumber, EmergencyState, ImportRow, PhoneSystemSummary, Site, Template } from '../api/types'
 import { PeopleButton, PeopleTable, usePeople } from '../components/PeopleTable'
 import { ErrorText, Loading, Modal } from '../components/ui'
 import { plural } from '../lib/format'
@@ -21,8 +21,9 @@ export const refusedRows = (e: unknown): ImportRow[] | null => (e instanceof Api
 
 /** The new-customer wizard (ARCHITECTURE §3): a site and its emergency address, the main number and a template, then the people, in a table that checks
  *  each row as it is typed or pasted. It replaces the draft; nothing reaches the phones until someone presses Publish. What was entered is kept while the tab
- *  is open, so closing the wizard or reloading the page loses nothing. */
-export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: () => Promise<void> }) {
+ *  is open, so closing the wizard or reloading the page loses nothing. `ps` is the phone system as the page behind it shows it: one that somebody else has
+ *  changed since is not replaced. `read` reads it again. */
+export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSummary; read: () => Promise<PhoneSystemSummary | null>; onClose: () => void; onDone: () => Promise<void> }) {
   const { api, me } = useAuth()
   const { current } = useTenant()
   const base = `/tenants/${current!.id}`
@@ -57,12 +58,13 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
   const finish = () => run(async () => {
     const { text, ids } = people.text()
     try {
-      await api.post(`${base}/phone-system/draft/template`, { template, site_id: chosen, location, main_number: number, users: text, strict: true })
+      await api.post(`${base}/phone-system/draft/template`, { template, site_id: chosen, location, main_number: number, users: text, strict: true, based_on: ps.draft_updated_at })
     } catch (e) {
       const rows = refusedRows(e)
-      if (!rows) throw e
-      people.refuse(rows, ids)
-      return
+      if (rows) { people.refuse(rows, ids); return }
+      // An answer can be lost after the save: then the phone system is new, with these people and nobody else.
+      const now = await read()
+      if (!now || now.draft_updated_at === ps.draft_updated_at || !people.allIn(now.draft) || Object.keys(now.draft.users ?? {}).length !== people.count) throw e
     }
     startOver(); people.forget()
     await onDone()
@@ -126,7 +128,7 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
       )}
       {step === 2 && (sites.data ? (
         <>
-          <PeopleTable people={people} error={error} />
+          <PeopleTable people={people} busy={busy} error={error} />
           <div className="ph-modal-footer">
             <button className="ph-btn ph-btn-secondary" onClick={() => put({ step: 1 })}>Back</button>
             <PeopleButton people={people} busy={busy} onSend={() => void finish()}

@@ -54,10 +54,10 @@
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }
 
 /* Entering many people (components/PeopleTable.tsx): one row each, a field per cell, what is wrong with a field right under it. The dialog that holds it is wider. */
-.ph-modal:has(.pv-people) { max-width: 960px; }
+.ph-modal:has(.pv-people-entry) { max-width: 960px; }
 .ph-modal:has(.pv-people-wide) { max-width: 1180px; }
-.pv-people { margin-top: 0.75rem; }
-.pv-people > .ph-hint { margin: 0 0 0.5rem; }
+.pv-people-entry { margin: 0.75rem 0 0; padding: 0; border: 0; min-width: 0; }
+.pv-people-entry > .ph-hint { margin: 0 0 0.5rem; }
 .pv-people-table { table-layout: fixed; }
 .pv-people-table th, .pv-people-table td { padding: 0.3rem 0.3rem; vertical-align: top; border-bottom: 0; }
 .pv-people-table thead th { padding-bottom: 0.15rem; }
@@ -82,13 +82,13 @@
 .pv-people-table small { display: block; margin: 0.25rem 0 0.2rem; line-height: 1.35; overflow-wrap: anywhere; }
 .pv-people-note { color: var(--sev-warning); font-size: 0.85rem; }
 .pv-people-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.pv-people-foot .ph-error { flex-basis: 100%; margin: 0; }
+.pv-people-foot .ph-error, .pv-people-foot .pv-people-note { flex-basis: 100%; margin: 0; }
 .pv-people-news { color: var(--text-dim); font-size: 0.85rem; }
 /* In a long table, what was just done (with its Undo) and the dialog's buttons stay in sight; a field the keyboard goes to stops above them. */
 @media (min-width: 721px) and (min-height: 600px) {
-  .ph-modal-backdrop:has(.pv-people) { padding-bottom: 0; scroll-padding: 1rem 0 10rem; }
-  .ph-modal:has(.pv-people) { margin-bottom: 4rem; }
-  .pv-people ~ .ph-modal-footer { position: sticky; z-index: 2; bottom: 0; margin: 0 -1.5rem -1.5rem; padding: 0.75rem 1.5rem 1.25rem; background: var(--surface); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+  .ph-modal-backdrop:has(.pv-people-entry) { padding-bottom: 0; scroll-padding: 1rem 0 10rem; }
+  .ph-modal:has(.pv-people-entry) { margin-bottom: 4rem; }
+  .pv-people-entry ~ .ph-modal-footer { position: sticky; z-index: 2; bottom: 0; margin: 0 -1.5rem -1.5rem; padding: 0.75rem 1.5rem 1.25rem; background: var(--surface); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
   .pv-people-foot { position: sticky; z-index: 1; bottom: 4.2rem; margin: 0 -1.5rem; padding: 0.6rem 1.5rem; background: var(--surface); }
 }
 

@@ -1531,3 +1531,11 @@ Connor: "One thing I'm not super big on is the bulk user input in the build a ph
 - **Fixed on the way**: the wizard's Check compared the people with the old draft, though the template replaces it: an extension somebody had in the old one was refused, and the main number as a direct number was refused in Check and taken afterward.
 - **Kept while the tab is open** (session storage, by person and organization): everything entered in the wizard and in Import users survives Back, closing the dialog and a reload; "Start over" clears it. It is removed once the people are added.
 - **Limits**: 200 rows in the wizard (its template puts everybody in one ring group, which holds 200), 500 in Import users.
+- **Review (2026-12-24)**, against the real API in Chromium. Merged with VOX-ATK-2 first: a name the phone engine would run is refused on its row, by the table (`lib/users.ts` `runs`, also in Add and Edit user; a name
+  that is stored already may stay) and by the API with its column. Put right:
+  - *Nobody twice, nobody lost.* When the answer to a save is lost, the page reads the phone system again: if they are all in, it is done. People keep the extensions they were sent with, so a reload never offers to add them a second
+    time under the next ones. While a save is under way the table takes no typing (it would not have been sent). Two saves at the same moment: the routes that change the draft hold the phone system's row (`_to_change`), where one of two
+    imports that were both answered "added" was gone before. `draft/template` takes `based_on`: an old wizard tab no longer replaces what somebody saved meanwhile, unless the button is pressed again.
+  - *Said, not dropped.* Rows of a paste that did not fit are named until they are dealt with (the message went with the next key). An import into a ring group that is full or gone says so (it said "fields that are not valid", or nothing).
+  - *Pasting* knows headings by their words ("Employee Name", "Phone Ext.", "Voicemail E-mail"), passes over a title above them and leaves out the sheet's own row numbers. "Phone Ext." used to be left out, and everybody got a new extension.
+  - *Someone limited to some sites* is not offered a ring group in Import users, nor a template: both are the whole organization's, and the API refused them only at the end.

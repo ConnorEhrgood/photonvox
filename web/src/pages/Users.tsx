@@ -188,7 +188,7 @@ export function UsersPage() {
       )}
       {managed && <AppModal admin={admin} base={base} row={managed} pairable={ringable} onClose={() => setManaging(null)} />}
       {importing && ps.data && (
-        <ImportModal draft={ps.data.draft} all={sites.data ?? []} onClose={() => setImporting(false)}
+        <ImportModal draft={ps.data.draft} all={sites.data ?? []} read={ps.read} onClose={() => setImporting(false)}
           onDone={async () => { setImporting(false); await ps.reload() }} />
       )}
     </>
@@ -209,15 +209,16 @@ function NotYet({ waiting, canBuild, whyNot, held, overview }: { waiting: Unpubl
 }
 
 /** Several people at once into the phone system, in the wizard's table (components/PeopleTable.tsx): typed or pasted, checked as they are entered, all added or none. */
-function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[]; onClose: () => void; onDone: () => Promise<void> }) {
+function ImportModal({ draft, all, read, onClose, onDone }: { draft: Draft; all: Site[]; read: () => Promise<PhoneSystemSummary | null>; onClose: () => void; onDone: () => Promise<void> }) {
   const { api, me } = useAuth()
   const { current } = useTenant()
-  const groups = Object.keys(draft.groups ?? {})
   const scope = current!.scope
+  const groups = 'all' in scope ? Object.keys(draft.groups ?? {}) : []          // a ring group is the whole organization's (as in Add user)
   const sites = useMemo(() => all.filter((x) => reaches(scope, x.id)), [all, scope])
   const [picked, setPicked] = useState('')
   const site = picked || (sites[0]?.id ?? '')
-  const [group, setGroup] = useState(groups.includes('everyone') ? 'everyone' : '')
+  const [chosen, setGroup] = useState(groups.includes('everyone') ? 'everyone' : '')
+  const group = groups.includes(chosen) ? chosen : ''
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const around = useMemo<Around>(() => ({ draft, site, sites, numbers: directNumbers(draft) }), [draft, site, sites])
@@ -230,6 +231,9 @@ function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[
       people.forget()
       await onDone()
     } catch (e) {
+      // The phone system as it is now: an answer can be lost after the save (then they are all in), and somebody else may have taken an extension.
+      const now = await read()
+      if (now && people.allIn(now.draft)) { people.forget(); await onDone(); return }
       const rows = refusedRows(e)
       if (rows) people.refuse(rows, ids)
       else setError(e instanceof Error ? e.message : String(e))
@@ -241,7 +245,7 @@ function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[
         {sites.length > 1 && (
           <div className="ph-field">
             <label htmlFor="pv-import-site">Default site</label>
-            <select id="pv-import-site" className="ph-input" value={site} onChange={(e) => setPicked(e.target.value)}>
+            <select id="pv-import-site" className="ph-input" disabled={busy} value={site} onChange={(e) => setPicked(e.target.value)}>
               {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
             {draft.sites && !draft.sites[site] && <small className="ph-hint">This site isn’t in the phone system yet. Add it under Sites before you publish.</small>}
@@ -250,14 +254,14 @@ function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[
         {groups.length > 0 && (
           <div className="ph-field">
             <label htmlFor="pv-import-group">Also add them to</label>
-            <select id="pv-import-group" className="ph-input" value={group} onChange={(e) => setGroup(e.target.value)}>
+            <select id="pv-import-group" className="ph-input" disabled={busy} value={group} onChange={(e) => setGroup(e.target.value)}>
               <option value="">no ring group</option>
               {groups.map((g) => <option key={g} value={g}>{g}</option>)}
             </select>
           </div>
         )}
       </div>
-      <PeopleTable people={people} error={error} />
+      <PeopleTable people={people} busy={busy} error={error} />
       <div className="ph-modal-footer">
         <PeopleButton people={people} busy={busy} onSend={() => void send()} words={(n) => (busy ? 'Adding…' : n ? `Add ${plural(n, 'user')}` : 'Add users')} />
       </div>

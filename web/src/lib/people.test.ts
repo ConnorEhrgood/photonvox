@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Draft, Site } from '../api/types'
 import { forgetKept, keep, readKept } from './kept'
-import { applyPaste, cells, check, fill, isBlank, newRow, readPaste, serverFindings, toText, type Around, type Field, type Row } from './people'
+import { allIn, applyPaste, cells, check, fill, isBlank, newRow, readPaste, serverFindings, toText, type Around, type Field, type Row } from './people'
 
 const SITES: Site[] = [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'America/New_York' }, { id: 's2', slug: 'annex', name: 'Annex', address: '', timezone: 'America/New_York' }]
 const SITE = { emergency_location: 'main', emergency_number: '+17245550100', caller_id: '+17245550100' }
@@ -134,6 +134,37 @@ describe('a paste', () => {
     expect(readPaste('Name\tEmail\tEmail\nAda\ta@example.com\tb@example.com', 'name', ALL)).toMatchObject({ left: ['Email'], lines: [{ email: 'a@example.com' }] })
   })
 
+  it('knows a heading by its words, as spreadsheets really have them', () => {
+    expect(readPaste('Employee Name\tExt #\tE-Mail Address\nAda\t201\tada@example.com', 'name', ALL)).toEqual({ left: [], noDirect: false, lines: [{ name: 'Ada', extension: '201', email: 'ada@example.com' }] })
+    expect(readPaste('Last Name\tFirst Name\tPhone Ext.\tVoicemail E-mail\tDepartment name\nFront\tAda\t201\tada@example.com\tSales', 'name', ALL)).toEqual({ left: ['Department name'], noDirect: false,
+      lines: [{ name: 'Ada Front', extension: '201', email: 'ada@example.com' }] })
+    expect(readPaste('Employee First Name,Family name,Site name,Direct line no.\nAda,Front,Annex,7245550123', 'name', ALL)!.lines).toEqual([{ name: 'Ada Front', site: 'Annex', direct: '7245550123' }])
+    expect(readPaste('Staff member\tOffice\tEmail\nAda\tFront\tada@example.com', 'name', ALL)).toEqual({ left: ['Office'], noDirect: false, lines: [{ name: 'Ada', email: 'ada@example.com' }] })
+    expect(readPaste('Name (Last, First)\tExtension No.\n"Front, Ada"\t201', 'name', ALL)!.lines).toEqual([{ name: 'Front, Ada', extension: '201' }])
+    // What a heading says exactly goes before what another one says roughly, wherever it stands; one about something else is never taken.
+    expect(readPaste('Display label name\tManager email\tName\tEmail\nX\tboss@example.com\tAda\tada@example.com', 'name', ALL)).toMatchObject({ left: ['Display label name', 'Manager email'],
+      lines: [{ name: 'Ada', email: 'ada@example.com' }] })
+  })
+
+  it('never takes a person for a heading', () => {
+    expect(lines('Staff\nAda')).toEqual([{ name: 'Staff' }, { name: 'Ada' }])                              // a phone called "Staff"
+    expect(lines('Staff\t201\nAda\t202')).toEqual([{ name: 'Staff', extension: '201' }, { name: 'Ada', extension: '202' }])
+    expect(lines('Location 1\t\t\t\tSite B\nAda')?.length).toBe(2)
+  })
+
+  it('passes over a title above the column names, and says so; never over a person', () => {
+    expect(readPaste('Cedar Works staff\t\t\n\nName\tExtension\tEmail\nAda\t201\tada@example.com', 'name', ALL)).toEqual({ left: ['the line above the column names'], noDirect: false,
+      lines: [{ name: 'Ada', extension: '201', email: 'ada@example.com' }] })
+    expect(readPaste('Cedar Works\t\nPhones, 2026\t\nName\tExt\nAda\t201', 'name', ALL)!.left).toEqual(['the lines above the column names'])
+    expect(readPaste('Ada\t201\nName\tExt\nBen\t202', 'name', ALL)!.lines.map((l) => l.name)).toEqual(['Ada', 'Name', 'Ben'])
+  })
+
+  it('leaves out the sheet’s own row numbers', () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => `${i + 1}\tP${i}\t${201 + i}`).join('\n')
+    expect(readPaste(twelve, 'name', ALL)).toMatchObject({ left: ['column 1'], lines: [{ name: 'P0', extension: '201' }, ...Array(11).fill({})] })
+    expect(readPaste('1\tAda\n2\tBen', 'name', ALL)!.lines).toEqual([{ name: 'Ada' }, { name: 'Ben' }])
+  })
+
   it('without one, goes by what is in the columns when that is not the list’s order', () => {
     expect(readPaste('Ada\tada@example.com\t100\t7\nBen\tben@example.com\t101\t8', 'name', ALL)).toEqual({ left: ['column 4'], noDirect: false,
       lines: [{ name: 'Ada', extension: '100', email: 'ada@example.com' }, { name: 'Ben', extension: '101', email: 'ben@example.com' }] })
@@ -160,6 +191,13 @@ describe('to and from the API', () => {
   it('sends a header and a line for each person, and knows which row each line is', () => {
     const rows = [typed(' Front,  Ada ', '100', { email: 'ada@example.com', direct: '+17245550124', site: 's2' }), newRow(), typed('Bo "B" Lee', '101')]
     expect(toText(rows)).toEqual({ text: 'name,extension,email,direct_number,site\n"Front, Ada",100,ada@example.com,+17245550124,s2\n"Bo ""B"" Lee",101,,,', ids: [rows[0].id, rows[2].id] })
+  })
+
+  it('knows when everybody is in already', () => {
+    const rows = [typed(' Ada  Front', '100'), newRow(), typed('Pat Pastor', '101')]
+    expect(allIn(rows, DRAFT)).toBe(true)
+    expect(allIn([...rows, typed('Pat Pastor', '102')], DRAFT)).toBe(false)
+    expect(allIn(rows, { version: 1 })).toBe(false)
   })
 
   it('puts the API’s errors beside their fields, by the line that was sent', () => {

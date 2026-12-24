@@ -37,6 +37,7 @@ export function OverviewPage() {
   const [error, setError] = useState<string | null>(null)
   const [wizard, setWizard] = useState(false)
   const build = can('vox.phone_system.build')
+  const whole = 'all' in current!.scope          // a template replaces the whole organization's phone system: not offered to someone limited to some sites
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true); setError(null)
@@ -51,7 +52,7 @@ export function OverviewPage() {
       <ErrorText>{ps.error ?? error}</ErrorText>
       <div className="ph-empty pv-notyet">
         <p>{current!.name} has no phone system yet. Set it up from a template in a few minutes: a site and its emergency address, the main number, and the people.</p>
-        {build ? <button className="ph-btn" disabled={busy} onClick={() => void start()}>Set up the phone system</button>
+        {build && whole ? <button className="ph-btn" disabled={busy} onClick={() => void start()}>Set up the phone system</button>
           : <p className="ph-hint">Your partner or an administrator sets it up.</p>}
       </div>
     </>
@@ -68,7 +69,7 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader title={current!.name}>
-        {build && !p.adopted && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
+        {build && whole && !p.adopted && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
         {build && !empty && (
           <button className="ph-btn" disabled={busy || pub.busy || !!p.held || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
         )}
@@ -122,7 +123,7 @@ export function OverviewPage() {
       )}
       <Versions versions={versions.data ?? []} build={build && !p.held} busy={busy || !!inFlight}
         restore={(n) => void act(() => api.post(`${base}/phone-system/versions/${n}/restore`))} />
-      {wizard && <SetupWizard onClose={() => setWizard(false)} onDone={async () => { setWizard(false); await ps.reload() }} />}
+      {wizard && <SetupWizard ps={p} read={ps.read} onClose={() => setWizard(false)} onDone={async () => { setWizard(false); await ps.reload() }} />}
     </>
   )
 }

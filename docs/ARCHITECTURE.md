@@ -164,7 +164,7 @@ monitoring. Call queues, conferences, paging and call park are in FusionPBX and 
 - **Many at once:** a table with a row per person (the wizard's last step and Users → Import users, `web/src/components/PeopleTable.tsx`): name,
   extension (the next free one is filled in), email (for voicemail), and direct number and site where there is a choice. Rows pasted from Excel or
   Google Sheets fill it, with or without a header line. Each field is checked as it is left, beside the field; the API checks again and adds all the
-  rows or none (`strict`). Not built: a CSV upload, and a phone MAC column.
+  rows or none (`strict`), one save at a time. Not built: a CSV upload, and a phone MAC column.
 - **One at a time:** name and site; everything else defaulted.
 - A user is PhotonVox's own record (decision 15). "Invite to sign in" links them to a PhotonID person later (through the directory's
   invitation, once the directory lets products invite: suite §5 phase 2; until then the partner invites in the directory).

@@ -11,10 +11,10 @@ const THERE: Around = { site: 's1', sites: [SITE('s1', 'Main office'), SITE('s2'
   draft: { version: 1, users: { 'u-ada': { name: 'Ada Front', site: 's1', extension: '100', email: 'ada@example.com' } } } }
 
 /** A dialog's worth of page around the table: a button after it, and what it would send. `answer`: rows the API refuses. */
-function Host({ around = NEW, max = 200, onSend = () => {}, answer }: { around?: Around; max?: number; onSend?: (text: string) => void; answer?: Pick<ImportRow, 'errors' | 'problems'>[] }) {
+function Host({ around = NEW, max = 200, busy = false, onSend = () => {}, answer }: { around?: Around; max?: number; busy?: boolean; onSend?: (text: string) => void; answer?: Pick<ImportRow, 'errors' | 'problems'>[] }) {
   const people = usePeople('k', around, max)
   const send = () => { const { text, ids } = people.text(); onSend(text); if (answer) people.refuse(answer, ids) }
-  return <><PeopleTable people={people} /><button>Back</button><PeopleButton people={people} busy={false} words={(n) => `Add ${n}`} onSend={send} /></>
+  return <><PeopleTable people={people} busy={busy} /><button>Back</button><PeopleButton people={people} busy={busy} words={(n) => `Add ${n}`} onSend={send} /></>
 }
 const field = (name: string, row: number) => screen.getByLabelText(`${name}, row ${row}`)
 const rows = () => screen.getAllByRole('rowheader').length
@@ -172,6 +172,29 @@ describe('the main button', () => {
   })
 })
 
+describe('while the people are being sent', () => {
+  it('nothing can be typed, for it would not be among them; what the API then refused is ready to be put right', () => {
+    const { rerender } = render(<Host />)
+    paste(field('Name', 1), 'Ada\nBen\t911')
+    rerender(<Host busy />)
+    expect(field('Name', 3)).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add a person' })).toBeDisabled()
+    rerender(<Host />)
+    expect(field('Name', 3)).toBeEnabled()
+  })
+
+  it('keep the extensions they were sent with: after a reload they are never added a second time with the next ones', async () => {
+    const { unmount } = render(<Host />)
+    await userEvent.type(field('Name', 1), 'Bo')
+    await userEvent.click(screen.getByRole('button', { name: 'Add 1' }))                                     // saved, and the answer lost
+    unmount()
+    render(<Host around={{ ...THERE, draft: { version: 1, users: { 'u-bo': { name: 'Bo', site: 's1', extension: '100' } } } }} />)
+    expect(field('Extension', 1)).toHaveValue('100')
+    expect(screen.getByText('Bo is in the phone system already, with 100. Remove this row.')).toBeInTheDocument()
+    expect(field('Extension', 2)).toHaveValue('101')
+  })
+})
+
 describe('rows', () => {
   it('are removed and brought back, with the keyboard near where it was', async () => {
     render(<Host />)
@@ -236,17 +259,34 @@ describe('pasting', () => {
     render(<Host max={5} />)
     await userEvent.type(field('Name', 1), 'Ada')
     paste(field('Name', 2), 'Name\tDID\tTeam\tE-mail\nBen\t7245550123\tA\tben@example.com\nCora\t\tB\tcora@\nDi\nEd\nFlo\n')
-    expect(screen.getByText('4 rows pasted. 1 more row didn’t fit: the table holds 5. Not used: DID, Team. Give people their direct numbers under Users, once the phone system is set up.')).toBeInTheDocument()
+    expect(screen.getByText('4 rows pasted. Not used: DID, Team. Give people their direct numbers under Users, once the phone system is set up.')).toBeInTheDocument()
     expect(field('Email', 2)).toHaveValue('ben@example.com')
     expect(field('Extension', 3)).toHaveValue('102')
     expect(field('Email', 3)).toBeInvalid()                                         // checked at once
+    expect(screen.getByText(/^The last row you pasted is not in the table: it holds 5\./)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.queryByText(/you pasted/)).toBeNull()
     expect(field('Name', 1)).toHaveValue('Ada')
     expect(field('Name', 2)).toHaveValue('')
     paste(field('Name', 2), 'Ben\nCora')
     await userEvent.type(field('Name', 1), 'x')
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
     expect(screen.queryByText('2 rows pasted.')).toBeNull()
+  })
+
+  it('goes on saying how many rows did not fit, whatever is typed, removed or cleared and brought back', async () => {
+    render(<Host max={3} />)
+    paste(field('Name', 1), 'Ada\nBen\nCora\nDi\nEd')
+    const said = () => screen.queryByText('The last 2 rows you pasted are not in the table: it holds 3. Add these first, then the rest under Users, Import users.')
+    await userEvent.type(field('Name', 1), 'x')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Ben' }))
+    expect(said()).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear the table' }))
+    expect(said()).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(said()).toBeInTheDocument()
+    paste(field('Name', 1), 'Ada\nBen')
+    expect(said()).toBeNull()
   })
 
   it('leaves one value to the browser, and says when only a heading was copied', () => {

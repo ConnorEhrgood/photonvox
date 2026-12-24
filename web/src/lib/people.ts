@@ -115,7 +115,7 @@ export function check(rows: Row[], around: Around): Map<number, Findings> {
     if (r.extension) say('extension', shapeProblem(r.extension, around, siteOf(r, around)))
     if (r.extension && !f.extension) {
       const who = held.get(r.extension) ?? other('extension', i)
-      say('extension', who && `${who} already has ${r.extension}.`)
+      say('extension', who && (who === tidy(r.name) ? `${who} is in the phone system already, with ${r.extension}. Remove this row.` : `${who} already has ${r.extension}.`))
     }
     say('email', emailProblem(r.email))
     if (r.email.trim()) {
@@ -174,7 +174,24 @@ const HEADERS: Record<string, Column> = { name: 'name', fullname: 'name', displa
   last: 'last', lastname: 'last', surname: 'last', familyname: 'last', extension: 'extension', ext: 'extension', extn: 'extension', extensionnumber: 'extension',
   email: 'email', emailaddress: 'email', mail: 'email', workemail: 'email', directnumber: 'direct', direct: 'direct', did: 'direct', number: 'direct', directline: 'direct',
   directdial: 'direct', site: 'site', location: 'site' }
-const headerOf = (cell: string): Column | undefined => HEADERS[cell.toLowerCase().replace(/[^a-z0-9]/g, '')]
+const exactly = (cell: string): Column | undefined => HEADERS[cell.toLowerCase().replace(/[^a-z0-9]/g, '')]
+/** A heading that is none of those, by the words in it: "Employee Name", "Phone Ext.", "Voicemail E-mail". The first that fits counts. */
+const WORDS: [RegExp, Column][] = [[/\blast\b.*\bfirst\b|\bfirst\b.*\blast\b/, 'name'], [/\b(first|given)\b.*\bname\b/, 'first'], [/\b(last|family)\b.*\bname\b/, 'last'], [/\b(site|location)\b/, 'site'],
+  [/\bname\b/, 'name'], [/\be ?mail\b/, 'email'], [/\b(ext|extn|extension)\b/, 'extension'], [/\bdid\b|\bdirect (number|line|dial|phone)\b/, 'direct'],
+  [/^(user|staff|contact|(staff |team )?member)$/, 'name']]
+/** Headings with such a word that are about something else. */
+const ELSE = /\b(company|business|customer|department|dept|group|team name|job|middle|nick|domain|host|computer|device|manager|supervisor|emergency|street|city)\b/
+const roughly = (cell: string): Column | undefined => {
+  const words = cell.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  return ELSE.test(words) ? undefined : WORDS.find(([re]) => re.test(words))?.[1]
+}
+const headerOf = (cell: string): Column | undefined => exactly(cell) ?? roughly(cell)
+/** The columns a header line names: what a heading says exactly goes before what another one says roughly. */
+function named(line: string[], width: number): (Column | null)[] {
+  const out: (Column | null)[] = Array.from({ length: width }, (_, i) => exactly(line[i] ?? '') ?? null)
+  line.forEach((cell, i) => { const c = roughly(cell); if (!out[i] && c && !out.includes(c)) out[i] = c })
+  return out
+}
 
 const isExtension = (s: string) => /^(?:ext\.? ?|x ?)?\d{2,5}$/i.test(s)
 const isEmail = (s: string) => /^[^@\s]+@[^@\s]+$/.test(s)
@@ -196,13 +213,16 @@ export function readPaste(text: string, at: Field, shown: Field[]): Pasted | nul
   const lines = tabs ? cells(text, '\t') : commas ? byComma : text.split(/\r\n?|\n/).map((l) => [tidy(l)]).filter((l) => l[0])
   if (!lines.length || (lines.length === 1 && lines[0].length === 1)) return null
   const width = Math.max(...lines.map((l) => l.length))
-  const named = lines[0].map(headerOf)
-  const header = isHeader(lines[0], at)
-  const body = header ? lines.slice(1) : lines
-  const columns: (Column | null)[] = header ? Array.from({ length: width }, (_, i) => named[i] ?? null) : guess(body, width, at, shown)
+  // A sheet may have its title above the column names. Those lines are passed over (and said), unless one of them reads like a person's.
+  const top = isHeader(lines[0], at) ? 0 : lines.slice(0, 6).findIndex((l) => l.map(headerOf).includes('name') && isHeader(l, at) && l.filter(Boolean).length > 1)
+  const header = top === 0 || (top > 0 && !lines.slice(0, top).some((l) => l.some(kindOf)))
+  const heads = header ? lines[top] : []
+  const body = header ? lines.slice(top + 1) : lines
+  const columns: (Column | null)[] = header ? named(heads, width) : guess(body, width, at, shown)
   const placed = (c: Column | null, i: number) => c !== null && (c === 'first' || c === 'last' || shown.includes(c)) && columns.indexOf(c) === i
-  const heading = (c: Column | null, i: number) => (header && lines[0][i]) || (c && c !== 'first' && c !== 'last' ? LABEL[c] : `column ${i + 1}`)
-  const left = columns.flatMap((c, i) => (placed(c, i) || !body.some((l) => l[i]) ? [] : [heading(c, i)]))
+  const heading = (c: Column | null, i: number) => heads[i] || (c && c !== 'first' && c !== 'last' ? LABEL[c] : `column ${i + 1}`)
+  const left = header && top > 0 ? [`the ${top === 1 ? 'line' : 'lines'} above the column names`] : []
+  left.push(...columns.flatMap((c, i) => (placed(c, i) || !body.some((l) => l[i]) ? [] : [heading(c, i)])))
   return {
     left, noDirect: !shown.includes('direct') && columns.some((c, i) => c === 'direct' && body.some((l) => l[i])),
     lines: body.map((l) => {
@@ -216,10 +236,13 @@ export function readPaste(text: string, at: Field, shown: Field[]): Pasted | nul
   }
 }
 
-/** Whether the first line of a paste names the columns. One word alone must name the column it was pasted in (a phone called "Location" is a person's name here). */
+/** Whether a line of a paste names the columns. One cell alone must name the column it was pasted in (a phone called "Location" is a person's name here), and
+ *  "Staff" alone may be a phone's name too: beside another heading it is a heading. */
 function isHeader(line: string[], at: Field): boolean {
   const known = line.map(headerOf).filter(Boolean)
-  return line.length === 1 ? known[0] === at : !line.some(kindOf) && (known.length > 1 || known.includes('name'))
+  const name = line.some((c) => exactly(c) === 'name' || (roughly(c) === 'name' && /name|first/i.test(c)))
+  if (line.some(kindOf)) return false                      // "ext. 101" is somebody's
+  return line.length === 1 ? (at === 'name' ? name : known[0] === at) : new Set(known).size > 1 || name
 }
 
 /** The columns of a paste without a header line. */
@@ -227,14 +250,15 @@ function guess(lines: string[][], width: number, at: Field, shown: Field[]): (Fi
   const order = at === 'name' ? FIELDS : shown.slice(shown.indexOf(at))
   const inOrder = Array.from({ length: width }, (_, i) => order[i] ?? null)
   if (width === 1) return inOrder
-  const kinds = inOrder.map((_, i) => {
+  const kinds = inOrder.map((_, i): Field | 'count' | null => {
+    if (lines.length > 1 && lines.every((l, n) => l[i] === String(n + 1))) return 'count'          // 1, 2, 3...: the sheet's own row numbers, nobody's extension
     const filled = lines.map((l) => l[i]).filter(Boolean)
     const kind = (['email', 'direct', 'extension'] as const).find((k) => filled.length > 0 && filled.filter((c) => kindOf(c) === k).length * 2 > filled.length)
     return kind ?? null
   })
   if (kinds.every((k, i) => !k || k === inOrder[i])) return inOrder
   const text = at === 'name' ? kinds.findIndex((k, i) => !k && lines.some((l) => l[i])) : -1
-  return kinds.map((k, i) => (k ? (kinds.indexOf(k) === i ? k : null) : i === text ? 'name' : inOrder[i] === 'site' ? 'site' : null))
+  return kinds.map((k, i) => (k ? (k !== 'count' && kinds.indexOf(k) === i ? k : null) : i === text ? 'name' : inOrder[i] === 'site' ? 'site' : null))
 }
 
 /** A pasted number in + form ("(724) 555-0100" is +17245550100), or as it came when it is not one. */
@@ -267,6 +291,12 @@ export function toText(rows: Row[]): { text: string; ids: number[] } {
   const people = rows.filter((r) => !isBlank(r))
   const lines = people.map((r) => [r.name, r.extension, r.email, r.direct, r.site].map((c) => quoted(tidy(c))).join(','))
   return { text: ['name,extension,email,direct_number,site', ...lines].join('\n'), ids: people.map((r) => r.id) }
+}
+
+/** Whether everybody in the rows is in the phone system, with the extension that was sent. */
+export function allIn(rows: Row[], d: Draft): boolean {
+  const there = new Set(Object.values(d.users ?? {}).map((u) => `${u.extension} ${u.name}`))
+  return rows.every((r) => isBlank(r) || there.has(`${r.extension} ${tidy(r.name)}`))
 }
 
 /** The API's errors by row and field. A row of its answer is the line it was sent on. */

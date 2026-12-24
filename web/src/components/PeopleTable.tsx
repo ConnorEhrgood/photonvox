@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent } from 'react'
-import type { ImportRow, Site } from '../api/types'
+import type { Draft, ImportRow, Site } from '../api/types'
 import { phone, plural } from '../lib/format'
 import { forgetKept, keep, readKept } from '../lib/kept'
-import { applyPaste, check, FIELDS, fill, isBlank, LABEL, newRow, readPaste, serverFindings, toText, type Around, type Field, type Findings, type Row } from '../lib/people'
+import { allIn, applyPaste, check, FIELDS, fill, isBlank, LABEL, newRow, readPaste, serverFindings, toText, type Around, type Field, type Findings, type Row } from '../lib/people'
 import { ErrorText } from './ui'
 
 // Entering many people at once: a table with a row each, checked while it is typed. The wizard (pages/Setup.tsx) and Import users (pages/Users.tsx) use it:
@@ -11,8 +11,9 @@ import { ErrorText } from './ui'
 /** How long after the last key a field is checked while the person is still in it. */
 const PAUSE_MS = 900
 
-type Undo = { say: string } & ({ row: Row; at: number } | { rows: Row[] })
-interface State { rows: Row[]; undo: Undo[]; news: string }
+type Undo = { say: string } & ({ row: Row; at: number } | { rows: Row[]; over: number })
+/** `over`: how many rows of the last paste did not fit. It is said until they are dealt with: nobody may think they are in. */
+interface State { rows: Row[]; undo: Undo[]; news: string; over: number }
 /** What to put the keyboard on next: a field of a row, or its Remove button. */
 type Place = { id: number; field: Field | 'remove' }
 
@@ -31,7 +32,7 @@ export type People = ReturnType<typeof usePeople>
 export function usePeople(key: string, around: Around, max: number) {
   const [state, setState] = useState<State>(() => {
     const rows = restored(key)
-    return { rows: fill(rows.length ? rows : blanks(), around), undo: [], news: '' }
+    return { rows: fill(rows.length ? rows : blanks(), around), undo: [], news: '', over: 0 }
   })
   const { rows } = state
   // The fields whose finding may be shown: the ones the person has left, or stopped typing in. A field that is right leaves the list when it is typed in again.
@@ -142,7 +143,7 @@ export function usePeople(key: string, around: Around, max: number) {
         const fresh = blanks()
         const n = latest.current.rows.filter((r) => !isBlank(r)).length
         const say = `${plural(n, 'person', 'people')} removed.`
-        change((s) => ({ rows: fresh, undo: n ? [{ rows: s.rows, say }] : [], news: n ? say : '' }))
+        change((s) => ({ rows: fresh, undo: n ? [{ rows: s.rows, over: s.over, say }] : [], news: n ? say : '', over: 0 }))
         setPlace({ id: fresh[0].id, field: 'name' })
       },
       undo() {
@@ -150,7 +151,7 @@ export function usePeople(key: string, around: Around, max: number) {
           const u = s.undo[s.undo.length - 1]
           const undo = s.undo.slice(0, -1)
           const back = 'row' in u ? [...s.rows.slice(0, u.at), u.row, ...s.rows.slice(u.at)] : u.rows
-          return { rows: back, undo, news: undo[undo.length - 1]?.say ?? ('row' in u ? `${whose(u.row, u.at)} is back.` : 'That was undone.') }
+          return { rows: back, undo, ...('row' in u ? {} : { over: u.over }), news: undo[undo.length - 1]?.say ?? ('row' in u ? `${whose(u.row, u.at)} is back.` : 'That was undone.') }
         })
       },
       /** A paste into a field: true when it filled the table, false when it is one value for this field. */
@@ -160,9 +161,9 @@ export function usePeople(key: string, around: Around, max: number) {
         if (!p) return false
         if (!p.lines.length) { setState((s) => ({ ...s, news: 'Only the column names were pasted. Copy the rows under them too.' })); return true }
         const { rows: next, over } = applyPaste(now, now.findIndex((r) => r.id === id), p, a.sites, max)
-        const say = [`${plural(p.lines.length - over, 'row')} pasted.`, over && `${plural(over, 'more row')} didn’t fit: the table holds ${max}.`, p.left.length && `Not used: ${p.left.join(', ')}.`,
+        const say = [`${plural(p.lines.length - over, 'row')} pasted.`, p.left.length && `Not used: ${p.left.join(', ')}.`,
           p.noDirect && 'Give people their direct numbers under Users, once the phone system is set up.'].filter(Boolean).join(' ')
-        change(() => ({ rows: next, undo: [{ rows: now, say }], news: say }))
+        change((s) => ({ rows: next, undo: [{ rows: now, over: s.over, say }], news: say, over }))
         forgive(null)
         setOpen(new Set(next.flatMap((r) => FIELDS.map((f) => spot(r.id, f)))))
         return true
@@ -190,7 +191,14 @@ export function usePeople(key: string, around: Around, max: number) {
       setPlace({ id: rows[0].id, field: 'name' })
       return false
     },
-    text: () => toText(rows),
+    /** The people as the API reads them. What is sent keeps its extension from here on: if the answer is lost on its way back they may be in already, and after a
+     *  reload a suggestion that moved on would add them a second time. */
+    text() {
+      setState((s) => (s.rows.some((r) => r.auto && !isBlank(r)) ? { ...s, rows: s.rows.map((r) => (r.auto && !isBlank(r) ? { ...r, auto: false } : r)) } : s))
+      return toText(rows)
+    },
+    /** Whether they are all in this phone system: a save whose answer was lost got through after all. */
+    allIn: (d: Draft) => allIn(rows, d),
     /** The API refused rows (`strict`): each error beside its field. */
     refuse(answer: Pick<ImportRow, 'errors' | 'problems'>[], ids: number[]) { const f = serverFindings(answer, ids); setRefused(f); go(f) },
     forget: () => forgetKept(key),
@@ -207,10 +215,11 @@ export function PeopleButton({ people, busy, words, onSend }: { people: People; 
   )
 }
 
-/** `error`: why sending them failed, when no row is to blame; it stands with the buttons, which stay in sight in a long table. */
-export function PeopleTable({ people, error, label = 'People' }: { people: People; error?: string | null; label?: string }) {
+/** `error`: why sending them failed, when no row is to blame; it stands with the buttons, which stay in sight in a long table. `busy`: they are being sent, and what
+ *  was typed meanwhile would not be among them, so nothing can be. */
+export function PeopleTable({ people, busy = false, error, label = 'People' }: { people: People; busy?: boolean; error?: string | null; label?: string }) {
   const uid = useId()
-  const { rows, around, open, findings, act, undo, news, count, empty, place, max } = people
+  const { rows, around, open, findings, act, undo, news, over, count, empty, place, max } = people
   const { sites, numbers } = around
   // A direct number and a site are asked for only where there is a choice, or where a paste brought one that has to be put right.
   const direct = numbers !== null && (numbers.length > 0 || rows.some((r) => r.direct))
@@ -229,15 +238,15 @@ export function PeopleTable({ people, error, label = 'People' }: { people: Peopl
   }, [])
   const seen = useRef(place)          // where the keyboard was sent before this table was shown is old news
   useLayoutEffect(() => {
-    if (!place || place === seen.current) return
+    if (busy || !place || place === seen.current) return
     seen.current = place
     const el = document.getElementById(`${uid}-${place.id}-${place.field}`)
     el?.focus()
     if (el instanceof HTMLInputElement) el.select()
-  }, [place, uid])
+  }, [place, uid, busy])
 
   return (
-    <div className="pv-people">
+    <fieldset className="pv-people-entry" disabled={busy}>
       <p className="ph-hint" id={`${uid}-how`}><span className="pv-people-keys">Press Enter to go to the next person. </span>You can paste rows from Excel or Google Sheets into the table.</p>
       <table role="table" className={`ph-table pv-people-table${fields.length > 3 ? ' pv-people-wide' : ''}`} aria-label={label} aria-describedby={`${uid}-how`}>
         <thead role="rowgroup">
@@ -256,10 +265,12 @@ export function PeopleTable({ people, error, label = 'People' }: { people: Peopl
         {count > 1 && <button type="button" className="ph-btn ph-btn-ghost ph-btn-sm" onClick={act.clear}>Clear the table</button>}
         <span className="pv-people-news"><span role="status">{news}</span>
           {undo.length > 0 && <> <button type="button" className="ph-link-button" onClick={act.undo}>Undo</button></>}</span>
+        {over > 0 && <p className="pv-people-note" role="status">{`${over === 1 ? 'The last row you pasted is' : `The last ${over} rows you pasted are`} not in the table: it holds ${max}. ` +
+          'Add these first, then the rest under Users, Import users.'}</p>}
         <ErrorText>{empty ? 'Add at least one person.' : error}</ErrorText>
       </div>
       <Spoken rows={rows} shown={shown} />
-    </div>
+    </fieldset>
   )
 }
 const NOTHING: Findings = {}
