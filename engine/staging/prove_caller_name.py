@@ -18,6 +18,8 @@ P = "photon_probe"
 ATTACKS = [                                                # name, number
     (f"x',{P}='yes", "anonymous"), (f"x'],{P}=yes,a='", "anonymous"), (f"x',{P}=yes}}null/x:_:{{a='", "anonymous"), (f"x\\',{P}=yes,b=\\'", "anonymous"),
     ("Jo Fox", f"5,{P}=yes"), ("Jo Fox", f"a]null/x,[{P}=yes"), (f"^^:{P}=yes:a=b", "anonymous"), (f"x\n',{P}='yes", "anonymous")]
+ALERTS = [f"<http://x/',{P}='yes>", f"<http://x>;info=\"',{P}='yes\"", f"x',{P}=yes}}null/x:_:{{a='"]            # the header of the phone that pages: FreeSWITCH puts it into `alert_info`
+ALERT = "<http://x>;info=alert-autoanswer"
 ORDINARY = [("Jo Fox", "anonymous"), ("FOX, JO", "anonymous"), ("José Núñez & Söhne (Büro) #2", "anonymous"), ("Fox-Reed Co. 2", "+17245550142"), ("+17245550142", "+17245550142"),
             ("WIRELESS_CALLER", "7245550142"), ("Ana Ruiz", "301")]
 
@@ -93,16 +95,16 @@ def channels():
         return []
 
 
-def ours(c, u, number):
+def ours(c, u, number, alert=None):
     """Whether a channel is a leg of this proof's own call: other people's calls (the demo's simulators call all day) are never read or ended."""
     if c.get("call_uuid") == u or c["name"].startswith("loopback/394-"):
         return True
     # page.lua places each call by itself, so its leg does not name the caller's
-    return number == "393" and re.match(rf"sofia/internal/(sip:)?{EXT}@", c["name"]) is not None and fs(f"uuid_getvar {c['uuid']} sip_h_Alert-Info") == "Ring Answer" \
+    return number == "393" and re.match(rf"sofia/internal/(sip:)?{EXT}@", c["name"]) is not None and (alert or fs(f"uuid_getvar {c['uuid']} sip_h_Alert-Info") == "Ring Answer") \
         and fs(f"uuid_getvar {c['uuid']} dialed_domain") == DOM
 
 
-def call(number, name, num, outbound=None):
+def call(number, name, num, outbound=None, alert=None):
     """One call to `number` from a caller with this name and number. Returns the dial strings and what the called legs were given."""
     before, old = open(LOG, "rb").seek(0, 2), {c["uuid"] for c in channels()}
     u = fs("create_uuid")
@@ -113,6 +115,9 @@ def call(number, name, num, outbound=None):
     for k, v in (("caller_id_name", name), ("caller_id_number", num)):
         fs(f"uuid_broadcast {u} lua::~session:execute({byte('set_profile_var')},{byte(k + '=' + v)}) aleg")
         time.sleep(0.15)
+    if alert:
+        fs(f"uuid_broadcast {u} lua::~session:setVariable({byte('alert_info')},{byte(alert)}) aleg")
+        time.sleep(0.15)
     if outbound:
         fs(f"uuid_setvar {u} outbound_caller_id_name {outbound}")
         fs(f"uuid_setvar {u} outbound_caller_id_number +17245550142")
@@ -122,9 +127,9 @@ def call(number, name, num, outbound=None):
     for _ in range(12):
         time.sleep(0.2)
         for c in channels():
-            if c["uuid"] not in old and c["uuid"] != u and c["uuid"] not in legs and ours(c, u, number):
+            if c["uuid"] not in old and c["uuid"] != u and c["uuid"] not in legs and ours(c, u, number, alert):
                 legs[c["uuid"]] = (re.sub(r"[;@].*", "", c["name"]), *[fs(f"uuid_getvar {c['uuid']} {v}") for v in ("origination_caller_id_name", "origination_caller_id_number", P)],
-                                   c["cid_name"], c["cid_num"])
+                                   c["cid_name"], c["cid_num"], *([fs(f"uuid_getvar {c['uuid']} sip_h_Alert-Info")] if alert else []))
     for x in [u, *legs]:
         fs(f"uuid_kill {x}")
     time.sleep(0.4)
@@ -186,6 +191,13 @@ def main(phase):
                     print(f"      e.g. {name!r} {num!r}: {r['dial']} {r['legs']}")
             print(f"{'ok  ' if (opened > 0) == (phase == 'before') or (number == '391' and not opened) else 'FAIL'}  {what}: {opened} of {len(ATTACKS)} attacks set a variable")
             bad += phase == "before" and opened == 0 and number != "391"
+            if number == "393":
+                hits = sum(set_anywhere(call(number, "Jo Fox", "301", alert=a)) for a in ALERTS)
+                print(f"{'ok  ' if (hits > 0) == (phase == 'before') else 'FAIL'}  {what}, by the paging phone's Alert-Info header: {hits} of {len(ALERTS)} attacks set a variable")
+                bad += (hits > 0) != (phase == "before")
+                rang = [leg[-1] for leg in call(number, "Jo Fox", "301", alert=ALERT)["legs"]]
+                print(f"{'ok  ' if rang == [ALERT] else 'FAIL'}  {what}, an ordinary Alert-Info header reaches the paged phone: {rang}")
+                bad += rang != [ALERT]
             for name, num in ORDINARY:
                 r = call(number, name, num, outbound=name if number == "392" else None)
                 results.append((what, name, num, r["caller"], r["dial"], r["legs"]))

@@ -13,7 +13,7 @@ CMD=${1:-}; [[ "$CMD" =~ ^(check|apply|back)$ ]] && [ $# = 1 ] || { echo "usage:
 RUNS=${SWITCH_SCRIPTS:-/usr/share/freeswitch/scripts} COPY=${FUSIONPBX:-/var/www/fusionpbx}/app/switch/resources/scripts KEEP=${PHOTON_CHANGES:-/root/photon-changes}
 FILES="page.lua app/follow_me/index.lua app/ring_groups/index.lua"
 # <file> <its sum in FusionPBX 5.5.12> <its sum with the fix>. Ring groups twice: the live engine's of 2026-04-08, and staging's of 2026-07-14.
-KNOWN="page.lua dc785d2cea5708b3535f51012077b86aaa0056b2341ced85108f997dd8b0b562 a47a190cd7fb09f9b77596cff7bfe4515f5e5d740d250b5d6e773c0060f0d9a9
+KNOWN="page.lua dc785d2cea5708b3535f51012077b86aaa0056b2341ced85108f997dd8b0b562 0c38d41796831a45b250e83d5772c58a9d3a976e5f74805047724a093cb96936
 app/follow_me/index.lua 11c7207e17c5b621b05813da17791495777cad7ae25c505b4cf4727315dc09f4 78da8ed09caf86e6136f7ca69fae838044d9055a33cac9479e102fac236a4aa7
 app/ring_groups/index.lua e6679877d630afebc902765e9f613ef3e6091479e18e654cb40cd5be530f2d9d 194c67bf2476b3f82fb803280bfeba38c229b64ca957abd0fdd36c9ed836a08a
 app/ring_groups/index.lua 8eb9d115654b942e93afdb0ba9a7665d4d42baeb7cef48ce4ada0f0e1a83d1a3 bc83005124eec95031e1a856ea59747b414a3c74cdf99b428f99071100d8c2aa"
@@ -41,6 +41,7 @@ put() {         # <new file> <the file it replaces> <the sum it must have> <whos
   [ "$(sum "$beside")" = "$3" ] || { echo "FAIL  the copy beside $2 is not what it should be" >&2; return 1; }
   sync "$beside"; mv -f "$beside" "$2"
 }
+loads() { [ "$(fs_cli -x "lua ~stream:write(type((loadfile('$1'))))" 2> /dev/null | tr -d '\n')" = function ]; }
 fix() {         # <original> <out>: the fix, as exact replacements; the sum afterward says whether it is right
   python3 -I - "$1" "$2" <<'PY'
 import sys
@@ -70,6 +71,8 @@ if sys.argv[1].endswith("page.lua"):
     once(a, FUNCS + a)
     a = "\t\t\t\tcaller_id_number = effective_caller_id_number;\n\t\t\tend\n"
     once(a, a + "\n\t\t\tcaller_id_name = clean_name(caller_id_name);\n\t\t\tcaller_id_number = clean_number(caller_id_number);\n")
+    a = '\t\t\talert_info = session:getVariable("alert_info");\n'                                  # FreeSWITCH fills it from the Alert-Info header of the phone that pages
+    once(a, a + '\t\t\tif (alert_info) then alert_info = alert_info:gsub("[^0-9A-Za-z ._&#()<>;:/=@?%-]", ""):gsub(":_:", " "); end\n')
 else:
     a = "--get the variables\n\tif (session:ready()) then\n"
     once(a, FUNCS + a)
@@ -92,7 +95,7 @@ case "$CMD" in
     in=$(fs_cli -x 'global_getvar script_dir' 2> /dev/null | tr -d '\n' || true)
     [ "$in" = "$RUNS" ] && echo "ok    FreeSWITCH runs the scripts in $RUNS" || { echo "FAIL  FreeSWITCH says its scripts are in '${in:-no answer}', not in $RUNS"; exit 1; }
     for f in $FILES; do                                                                          # it reads the file as a script and does not run it
-      [ "$(fs_cli -x "lua ~stream:write(type((loadfile('$RUNS/$f'))))" 2> /dev/null | tr -d '\n')" = function ] || { echo "FAIL  FreeSWITCH can't load $f"; exit 1; }
+      loads "$RUNS/$f" || { echo "FAIL  FreeSWITCH can't load $f"; exit 1; }
     done; echo "ok    FreeSWITCH can load all three" ;;
   apply)
     say || { echo "STOP  a file that is not known: nothing was changed" >&2; exit 1; }
@@ -108,6 +111,11 @@ case "$CMD" in
       [ -n "$want" ] && [ "$(sum "$B/new/$p/$f")" = "$want" ] || { echo "STOP  the fix does not come out as it should for $f: nothing was changed" >&2; exit 1; }
       [ -z "$LUAC" ] || "$LUAC" -p "$B/new/$p/$f" || { echo "STOP  $f would not load: nothing was changed" >&2; exit 1; }
     done; done
+    for f in $FILES; do                                                                           # FreeSWITCH's own Lua reads each new file (a copy beside the old one) before any is used
+      N="$RUNS/$f.photon-new"; cp --remove-destination "$B/new/runs/$f" "$N"; chown --reference="$RUNS/$f" "$N"; chmod --reference="$RUNS/$f" "$N"
+      loads "$N" || { rm -f "$N"; echo "STOP  FreeSWITCH can't load the new $f, or did not answer: nothing was changed" >&2; exit 1; }
+      rm -f "$N"
+    done; echo "ok    FreeSWITCH can load the new files"
     sync; touch "$B/complete"; echo "backup: $B"
     undo() {
       echo "FAIL  stopped in the middle: the originals are put back" >&2

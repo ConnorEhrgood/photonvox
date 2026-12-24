@@ -726,26 +726,28 @@ Undo: none that is worth having; a new login with a new password if container 60
 ## A caller's own name in FusionPBX's call scripts (attack test 2026-12-23; run on staging that night, NOT on the live engine). Connor's go per command.
 
 Follow-me, paging and ring groups put what the caller sends as name and number into a dial string as it is, so a name like `x',something='yes` adds a setting to the call
-that goes out, and FreeSWITCH has settings that run a command. `engine/live/gate-caller-name.sh` cleans these texts where the three scripts read them (the change to read:
+that goes out, and FreeSWITCH has settings that run a command. Paging does the same with the `Alert-Info` header of the phone that pages. `engine/live/gate-caller-name.sh` cleans these texts where the three scripts read them (the change to read:
 `engine/live/caller-name/*.patch`). It stops unless every file is exactly the known one, keeps a backup, replaces each file in one step and restarts nothing; calls may be up.
 
 ```
 scp engine/live/gate-caller-name.sh py:/tmp/
 ssh py 'pct exec 600 -- install -d -m 700 /root/photon-changes && pct push 600 /tmp/gate-caller-name.sh /root/photon-changes/gate-caller-name.sh --perms 0700 && rm /tmp/gate-caller-name.sh'
 ssh py 'pct exec 600 -- bash /root/photon-changes/gate-caller-name.sh check'      # six lines `ok    original`, NOT FIXED, two lines `ok    FreeSWITCH …`
-ssh py 'pct exec 600 -- bash /root/photon-changes/gate-caller-name.sh apply'      # `backup: …`, then six lines `ok    fixed`, FIXED in both places
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-caller-name.sh apply'      # `ok    FreeSWITCH can load the new files`, `backup: …`, then six lines `ok    fixed`, FIXED in both places
 ssh py 'pct exec 600 -- bash /root/photon-changes/gate-caller-name.sh check'      # six lines `ok    fixed`, FIXED in both places, two lines `ok    FreeSWITCH …`
 ```
 `FAIL` or `STOP` in any of them: nothing was changed (or, in the middle of `apply`, the originals are back). Way back: `… gate-caller-name.sh back` → `the originals are back in both places`.
 After an upgrade of FusionPBX, or its "update the scripts", run `check`: it brings the originals back.
 
 **What a caller's name keeps:** letters (accented ones too), digits, spaces and `. , + _ * & # ( ) -`. An apostrophe is left out (O'Brien becomes OBrien: until now it broke the call to the outside number),
-anything else becomes a space, and 80 bytes are the most. A number keeps letters, digits and `+ * # . _ -` ("anonymous" stays).
+anything else becomes a space, and 80 bytes are the most. A number keeps letters, digits and `+ * # . _ -` ("anonymous" stays). In a ring group this shows only where the group puts a prefix before
+the name, forwards to a number, or mails a missed call: otherwise the phones get the name from the call itself, as it came.
 
 **The same kind of fault elsewhere in FusionPBX's scripts, by reading, not changed:** a call center queue puts the number the caller dialed into its agents' dial string
 (`callcenter.conf.lua`, `${caller_destination}`), and voicemail to SMS puts the caller's name between quotes on a command line (`send_sms.lua`). PhotonVox writes neither; whether somebody built one by
 hand on the live engine was not read. Others only set the caller's name as a value (`disa.lua`, `is_local`, `caller_id`, `park_monitor.lua`, `ivr_menu.lua`) or write it into an email; that adds no setting.
-What a registered phone gives as its own address (`sofia_contact`) goes into every dial string of FusionPBX; it needs that extension's password, and was not looked into.
+**Still open:** what a registered phone gives as its own address (`sofia_contact`) goes into every dial string of FusionPBX, and FreeSWITCH keeps it as the phone sent it (`sofia_reg.c`, by reading, not
+tried). Whoever has one extension's SIP password may be able to add a setting that way. This fix does not touch it.
 
 ## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
 

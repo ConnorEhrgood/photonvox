@@ -122,6 +122,16 @@ def test_when_it_fails_in_the_middle_the_originals_are_put_back(engine, at):
     assert e.run("apply")[0] == 0 and not [k for k in e.now() if k.endswith(".photon-new")]
 
 
+@pytest.mark.parametrize("answer", ["echo -n nil", "exit 1", 'case "$2" in *ring_groups*) echo -n nil ;; *) echo -n function ;; esac'])
+def test_a_new_file_that_freeswitch_cannot_load_is_never_put_in_place(engine, answer):
+    e = engine
+    was = e.now()
+    e.tool("fs_cli", answer)
+    code, out = e.run("apply")
+    assert code == 1 and "can't load the new" in out and "nothing was changed" in out and e.now() == was, out        # no file beside them either
+    assert not list(e.keep.glob("*/complete"))
+
+
 def test_check_says_when_freeswitch_runs_other_scripts_or_cannot_load_these(engine):
     e = engine
     e.tool("fs_cli", "echo /somewhere/else")
@@ -151,13 +161,31 @@ def test_what_the_cleaning_keeps_and_what_it_drops(engine, file):
         assert not set(got) & set("'\"\\={}[]<>|:;^$%`~\r\n/")
 
 
+ALERTS = {"auto_answer": "auto_answer", "ring_answer": "ring_answer", "<http://10.2.1.5>;info=alert-autoanswer;delay=0": "<http://10.2.1.5>;info=alert-autoanswer;delay=0", "Ring Answer": "Ring Answer",
+          "<http://x/',a='yes>": "<http://x/a=yes>", '<x>;b="\',a=yes}null/x"': "<x>;b=a=yesnull/x", "a:_:_:b": "a _:b", "a:_::_:b": "a  b", "a\r\n|b,c{d}[e]^^\\$": "abcde"}
+
+
+@pytest.mark.skipif(LUA is None, reason="no Lua here")
+def test_what_a_paging_phones_alert_header_keeps(engine):
+    """FreeSWITCH puts the Alert-Info header of the phone that pages into the variable page.lua reads its ring tone from."""
+    assert engine.run("apply")[0] == 0
+    [line] = [x.strip() for x in (engine.places[0] / "page.lua").read_text().splitlines() if x.strip().startswith("if (alert_info) then alert_info =")]
+    quoted = lambda t: "'" + "".join(f"\\{b:03d}" for b in t.encode()) + "'"                       # noqa: E731
+    program = "".join(f"alert_info = {quoted(a)}\n{line}\nio.write(alert_info, '\\0')\n" for a in ALERTS) + f"alert_info = nil\n{line}\nassert(alert_info == nil)\n"
+    out = subprocess.run([LUA, "-"], input=program.encode(), capture_output=True, check=True).stdout.decode().split("\0")[:-1]
+    assert out == list(ALERTS.values())
+    for got in out:
+        assert not set(got) & set("'\"\\{}[]|,^$%`~\r\n") and ":_:" not in got
+
+
 def test_no_script_reads_a_callers_text_past_the_cleaning(engine):
     """Every place where the three scripts read the caller's name or number, or the called user, from the call goes through the cleaning."""
     assert engine.run("apply")[0] == 0
-    theirs = re.compile(r'session:getVariable\("(\w*caller_id_n\w+|sip_(?:to|from)_user|sip_h_\w+)"\)')
+    theirs = re.compile(r'session:getVariable\("(\w*caller_id_n\w+|sip_(?:to|from)_user|sip_h_\w+|alert_info)"\)')
     raw = [(f, n, x.strip()) for f in FILES for n, x in enumerate((engine.places[0] / f).read_text().splitlines(), 1) if theirs.search(x) and "clean_" not in x and not x.strip().startswith("--")]
     assert [(f, re.search(r'"(\w[\w-]*)"', x).group(1)) for f, _, x in raw] == [
-        # page.lua cleans both together, after its own fallback; whom it compares with, and only the digits of whom it goes back to
-        ("page.lua", "caller_id_name"), ("page.lua", "caller_id_number"), ("page.lua", "sip_from_user"), ("page.lua", "effective_caller_id_name"), ("page.lua", "effective_caller_id_number")]
+        # page.lua cleans both together, after its own fallback, and the ring tone the phone's own header asks for in the next line; whom it compares with
+        ("page.lua", "caller_id_name"), ("page.lua", "caller_id_number"), ("page.lua", "sip_from_user"), ("page.lua", "alert_info"), ("page.lua", "effective_caller_id_name"), ("page.lua", "effective_caller_id_number")]
     page = (engine.places[0] / "page.lua").read_text()
+    assert re.search(r'alert_info = session:getVariable\("alert_info"\);\n\t+if \(alert_info\) then alert_info = alert_info:gsub', page)
     assert page.index("clean_name(caller_id_name)") < page.index("clean_number(caller_id_number)") < page.index("originate {")

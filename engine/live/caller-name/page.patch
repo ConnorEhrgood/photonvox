@@ -17,7 +17,15 @@
  --make sure the session is ready
  if ( session:ready() ) then
  	--answer the call
-@@ -190,6 +200,9 @@
+@@ -133,6 +143,7 @@
+ 
+ 		--set sip header Alert-Info
+ 			alert_info = session:getVariable("alert_info");
++			if (alert_info) then alert_info = alert_info:gsub("[^0-9A-Za-z ._&#()<>;:/=@?%-]", ""):gsub(":_:", " "); end
+ 			if (not alert_info) then alert_info = 'ring_answer'; end
+ 			if (alert_info == 'auto_answer') then
+ 				alert_info = "sip_h_Alert-Info='Auto Answer'";
+@@ -190,6 +201,9 @@
  				caller_id_number = effective_caller_id_number;
  			end
  
