@@ -6,14 +6,17 @@ takes, called by a SIPp phone, with SIPp playing both carriers.
 one in which any of them is left. Every other character of the route is the publish's own, so what is proved is what runs.
 
   second_way.py stand-in <route.xml>          the copy, on standard output (nothing else happens)
-  second_way.py staging <domain> <extension> [case ...]
-        on CT 610: reads the route `photonvox.emergency-<number>` of that extension from the engine, puts the copy beside it in the same domain (one row, order
-        98), makes the calls, and takes the copy away again whatever happened. The two carriers are SIPp on LXC 800, at the ports the engine's two
-        gateways point to (first <first port>, second <second port>: --first 5071 --second 5070).
+  second_way.py staging <domain> <extension> [case ...] [--route <route.xml>]
+        on CT 610: takes the route `photonvox.emergency-<number>` of that extension from the engine (or from the file: one that no publish wrote there), puts the
+        copy beside it in the same domain (one row, order 98), makes the calls, and takes the copy away again whatever happened. The two carriers are SIPp on LXC
+        800, behind two gateways of this proof's own (ports --first 5085 and --second 5086): the engine's own point to 5071, where the demo's carrier
+        answers all day. They are in the copy in place of the route's, are made at the start and are gone at the end; no other gateway is touched. The phone
+        calls from the demo's phone network: a call from LXC 800's own address counts as a carrier's (docs/SPIKES.md §1c).
 Exit 0: every case did what CASES says."""
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -28,10 +31,15 @@ REAL, STAND_IN, NAME, ORDER = "(911|933)", "(75501|75502)", "photonvox-standin-9
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 FORBIDDEN = re.compile(r"(?<!\d)[89]?(911|933|988|112|[2-8]11)(?!\d)")
 LIMIT_S = 6
+# The proof's own gateways on staging: the first as HTC's row there and on the live engine, the second as Telnyx's (engine/live/telnyx-gateway.sh)
+OURS = ("0f0f0f0f-0000-4000-8000-0000000075a1", "0f0f0f0f-0000-4000-8000-0000000075b1")
+PHONE_NET, PHONE_IP = "vox-demo-sim-phones", "172.31.61.5"              # (.2 is the demo's phones, .6 prove-apps.sh's)
 
 
-def stand_in(xml: str, uid: str) -> str:
-    """The route with stand-ins for its numbers, under a name and an id of its own."""
+def stand_in(xml: str, uid: str, gateways: Optional[Dict[str, str]] = None) -> str:
+    """The route with stand-ins for its numbers, under a name and an id of its own; `gateways`: others in place of its own."""
+    for old, new in (gateways or {}).items():
+        xml = xml.replace(f"sofia/gateway/{old}/", f"sofia/gateway/{new}/")
     if xml.count(REAL) != 1:
         raise SystemExit("this is not one 911 route of PhotonVox's: its pattern is not there exactly once")
     out = re.sub(r'^<extension name="[^"]*" continue="false" uuid="[^"]*">', f'<extension name="{NAME}" continue="false" uuid="{uid}">', xml.replace(REAL, STAND_IN))
@@ -214,6 +222,7 @@ def run(cases: Sequence[Case], a: Way, b: Way, start: Callable[[str, Says], None
 
 LOGS = "/root/vox-test/sipp/logs"                           # scripts/sipp.sh's
 
+
 def sh(*cmd: str, stdin: Optional[str] = None, ok: bool = True) -> str:
     r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, cwd=REPO, timeout=120)
     if ok and r.returncode:
@@ -221,7 +230,7 @@ def sh(*cmd: str, stdin: Optional[str] = None, ok: bool = True) -> str:
     return r.stdout
 
 
-def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, second_port: int) -> int:
+def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, second_port: int, route: Optional[str] = None) -> int:
     if not re.fullmatch(r"[a-z0-9.-]+\.vox\.test", domain) or not re.fullmatch(r"[1-8][0-9]{1,4}", ext):
         raise SystemExit("a test domain (….vox.test) and an extension")
     host = ("ssh", "-i", str(Path.home() / ".ssh/vox_staging"), "root@10.10.0.60")
@@ -232,17 +241,37 @@ def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, secon
         raise SystemExit("this is not vox-staging")
     here = f"(select domain_uuid from v_domains where domain_name = '{domain}')"
     shows = psql(f"select emergency_caller_id_number from v_extensions where extension = '{ext}' and domain_uuid = {here}")
-    xml = psql(f"select dialplan_xml from v_dialplans where dialplan_name = 'photonvox.emergency-{shows.lstrip('+')}' and dialplan_enabled and domain_uuid = {here}")
+    xml = route or psql(f"select dialplan_xml from v_dialplans where dialplan_name = 'photonvox.emergency-{shows.lstrip('+')}' and dialplan_enabled and domain_uuid = {here}")
     if not xml:
-        raise SystemExit(f"extension {ext} has no second way out on the engine: publish it first")
+        raise SystemExit(f"extension {ext} has no second way out on the engine: publish it first, or give the route's file (--route)")
     a, b = ways(xml)
-    proxies = dict(line.split("|") for line in psql(f"select gateway_uuid || '|' || proxy from v_gateways where gateway_uuid in ('{a.gateway}', '{b.gateway}')").splitlines())
-    if (proxies.get(a.gateway), proxies.get(b.gateway)) != (f"10.10.0.80:{first_port}", f"10.10.0.80:{second_port}"):
-        raise SystemExit(f"the two gateways must be the stand-ins on LXC 800, first and second: {proxies}")
+    if shows not in (a.number, b.number):
+        raise SystemExit(f"this route is not extension {ext}'s: it shows {shows or 'no 911 number'}")
     password = psql(f"select password from v_extensions where extension = '{ext}' and domain_uuid = {here}")
     uid, clear = str(uuid.uuid4()), f"rm -f /var/cache/fusionpbx/dialplan.{domain}"
-    copy = stand_in(xml, uid)
+    copy = stand_in(xml, uid, {a.gateway: OURS[0], b.gateway: OURS[1]})
+    a, b = Way(OURS[0], a.number), Way(OURS[1], b.number)
     sipp, ip = "scripts/sipp.sh", "10.10.0.80"
+    taken = sh("ssh", "lxc800", "ss -ulnH", ok=False)
+    if f":{first_port} " in taken or f":{second_port} " in taken:
+        raise SystemExit(f"port {first_port} or {second_port} of LXC 800 is in use: another carrier would answer")
+
+    def gateways(there: bool) -> None:
+        """The proof's own two gateways made, or taken away; the other gateways stay as they are (a rescan only looks for new ones)."""
+        ids = "', '".join(OURS)
+        for g in OURS:
+            sh(*host, f"fs_cli -x 'sofia profile external killgw {g}'", ok=False)
+        psql(f"delete from v_gateways where gateway_uuid in ('{ids}')")
+        if there:
+            psql("insert into v_gateways (gateway_uuid, gateway, username, password, proxy, register, expire_seconds, retry_seconds, distinct_to, caller_id_in_from, sip_cid_type, supress_cng, "
+                 "contact_in_ping, channels, context, profile, enabled, description) values " + ", ".join(
+                     f"('{g}', '{NAME}-{i}', 'stand-in', '', '{ip}:{port}', false, 800, 30, false, {'true' if i else 'false'}, {chr(39) + 'pid' + chr(39) if i else 'null'}, false, false, 0, 'public', 'external', true, "
+                     "'a proof, removed at its end')" for i, (g, port) in enumerate(zip(OURS, (first_port, second_port)))))
+        sh(*host, "rm -f /var/cache/fusionpbx/vox-staging.configuration.sofia.conf; sleep 3; fs_cli -x 'sofia profile external rescan'")
+        time.sleep(3)
+        up = sum(g in sh(*host, "fs_cli -x 'sofia status gateway'") for g in OURS)
+        if up != (2 if there else 0):
+            raise SystemExit(f"{up} of the proof's gateways are on the engine")
 
     def start(who: str, says: Says) -> None:                 # (the scenario goes beside SIPp's logs: that folder is all its container shares)
         sh("ssh", "lxc800", f"mkdir -p {LOGS} && cat > {LOGS}/way-{who}.xml", stdin=scenario(says))
@@ -250,9 +279,11 @@ def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, secon
 
     def call() -> bool:
         r = subprocess.run([sipp, "run", "way-phone", "-sf", "/scenarios/call.xml", "-s", "75501", "-set", "from", ext, "-set", "domain", domain, "-au", ext, "-ap", password,
-                            "-i", ip, "-p", "5094", "-m", "1", "-d", "1000", "-timeout", "100s", "10.10.0.60:5060"], cwd=REPO, capture_output=True, timeout=150)
+                            "-i", PHONE_IP, "-mi", PHONE_IP, "-p", "5094", "-m", "1", "-d", "1000", "-timeout", "100s", "10.10.0.60:5060"], cwd=REPO, capture_output=True, timeout=150,
+                           env={**os.environ, "SIPP_IP": PHONE_IP, "SIPP_NET": PHONE_NET})
         return r.returncode == 0
     try:
+        gateways(True)
         psql(f"insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name, dialplan_continue, dialplan_xml, dialplan_order, dialplan_enabled, dialplan_description) "
              f"values ('{uid}', {here}, '{domain}', '{NAME}', false, $standin${copy}$standin$, {ORDER}, true, 'a proof, removed at its end')")
         sh(*host, clear)
@@ -260,8 +291,9 @@ def staging(domain: str, ext: str, cases: Sequence[Case], first_port: int, secon
     finally:
         psql(f"delete from v_dialplans where dialplan_name = '{NAME}' and domain_uuid = {here}")
         sh(*host, clear)
-        left = psql(f"select count(*) from v_dialplans where dialplan_name = '{NAME}'")
-        print("the stand-in route is gone" if left == "0" else "THE STAND-IN ROUTE IS STILL THERE: delete it by hand", flush=True)
+        gateways(False)
+        left = psql(f"select (select count(*) from v_dialplans where dialplan_name = '{NAME}') + (select count(*) from v_gateways where gateway like '{NAME}%')")
+        print("the stand-in route and its gateways are gone" if left == "0" else "THE STAND-IN ROUTE OR A GATEWAY IS STILL THERE: delete it by hand", flush=True)
 
 
 def main(argv: Sequence[str]) -> int:
@@ -273,8 +305,9 @@ def main(argv: Sequence[str]) -> int:
     s.add_argument("domain")
     s.add_argument("extension")
     s.add_argument("cases", nargs="*", metavar="case", help=", ".join(c.name for c in CASES))
-    s.add_argument("--first", type=int, default=5071)
-    s.add_argument("--second", type=int, default=5070)
+    s.add_argument("--route", help="the route's XML in a file, when no publish wrote it on the engine")
+    s.add_argument("--first", type=int, default=5085)
+    s.add_argument("--second", type=int, default=5086)
     o = p.parse_args(argv)
     if o.cmd == "stand-in":
         print(stand_in(Path(o.route).read_text(), str(uuid.uuid4())))
@@ -282,7 +315,7 @@ def main(argv: Sequence[str]) -> int:
     names = {c.name: c for c in CASES}
     if set(o.cases) - set(names):
         raise SystemExit(f"no such case: {', '.join(sorted(set(o.cases) - set(names)))}")
-    return staging(o.domain, o.extension, [names[n] for n in o.cases] or CASES, o.first, o.second)
+    return staging(o.domain, o.extension, [names[n] for n in o.cases] or CASES, o.first, o.second, Path(o.route).read_text() if o.route else None)
 
 
 if __name__ == "__main__":

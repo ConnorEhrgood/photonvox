@@ -153,11 +153,18 @@ while it moves.** The site already has a second number at the new carrier; for t
    carrier, or take the second way out. Publish, test (933).
 5. Keep the old second number for a month: a 911 center may still call it back. It rings the site as long as it is on the Numbers page.
 
+**After step 4 there is one way out again.** The first way is then Telnyx, and Hickory Telephone can't be the second: PhotonVox can't read whether a number is still registered there. A second way after the move needs a
+third carrier with an adapter, or a decision that Hickory Telephone may be it for a building in its own area, on its word. That belongs into the decision to move the numbers.
+
 **Missing for step 3:** Number stock says that a number's carrier never changes. "This number was ported" has to be built before Hickory's numbers move.
 **Without step 2,** from the moment of the port until step 4, 911 goes out through the old carrier with a number it no longer has. It may refuse the call (then the second way takes it), or
 send it to a center with no address.
 
-### The staging plan (stand-ins only; not run yet)
+### The staging plan (stand-ins only)
+
+**The calls (step 4) passed on staging on 2026-12-24:** 21 of 21 cases, with FreeSWITCH 1.11.5, FusionPBX's own dial plans and directory, and the route as the builder writes it (`--route`), called by extension 201 of a1.vox.test.
+Besides them: `*67` before the number (neither carrier told to hide it), an 8 or a 9 before it, and the phone's own call transferred to it: both carriers, each with its own number. The call records name the carrier tried
+last and how the call ended, as the monitor reads them. Staging was as before afterward, row for row. **Still to do there:** the rows as a publish writes them, the emails, the app (steps 1 to 3 and 5 to 7).
 
 SIPp plays the phone and both carriers. 911, 933 and the N11 numbers are never dialed, not even there: `engine/staging/second_way.py` calls a copy of the published route in which 75501 stands
 where 911 stood, and refuses to start when any 911 number is left in it.
@@ -165,10 +172,10 @@ where 911 stood, and refuses to start when any 911 number is left in it.
 1. LXC 800 with at least 5 GB free; `scripts/sipp.sh build` is not needed. Staging as `docs/ENGINE.md` says, vox-agent 0.7.0. Run `engine/staging/dashboard-grants.sql` (two more columns of the
    call records).
 2. The dev stack from this branch. In its database, by hand: a Telnyx number for the test organization, `active` and `registered` with the hash of the test site's address
-   (no Telnyx connection there, so nobody asks Telnyx anything), and `manage set-own-gateway <staging> telnyx <the id of sipp-upstream>`.
+   (no Telnyx connection there, so nobody asks Telnyx anything), and `manage set-own-gateway <staging> telnyx <the id of a gateway other than the first>`: the `sipp-upstream` on port 5070.
 3. Platform, 911: set it, publish. Expect: every check ok, `manage drift` empty, `manage check-911` empty.
 4. `engine/staging/second_way.py staging a1.vox.test 101`: 21 cases (answers, rings 9 and 70 seconds, silent, "100 Trying" only, 503, 500, 404, 480, 488, busy, declined, forbidden, 503 with a reason of its own, a
-   redirect, rang then 503 or 480, progress then 503, sound then 503, sound then hung up, both fail). It checks which carrier got the call, after how many seconds, with which number, and takes its route away again.
+   redirect, rang then 503 or 480, progress then 503, sound then 503, sound then hung up, both fail). It makes two gateways of its own for them on ports 5085 and 5086 (on 5071 the demo's carrier answers all day) and calls from the demo's phone network. It checks which carrier got the call, after how many seconds, with which number, and takes its route away again.
 5. By hand: the first gateway stopped (`sofia profile external killgw <id>`), then case `answers` with the roles seen the other way around; the PhotonVox app as the caller; a transfer
    to 75501; `*67` before it.
 6. A call record with the second gateway written as a row (never a call) for extension 101: staff's email within a minute, the Dashboard, the pane.

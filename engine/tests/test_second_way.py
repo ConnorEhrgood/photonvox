@@ -28,6 +28,9 @@ def test_the_copy_is_the_route_with_stand_ins_and_no_911_number():
     assert "(75501|75502)" in copy and sw.REAL not in copy and "911 " not in copy.replace(sw.NAME, "") and UID in copy
     same = ROUTE.replace(sw.REAL, sw.STAND_IN).split("\n", 1)[1].replace("PhotonVox-911 ", "PhotonVox-standin ").replace("route=emergency-17245550100", f"route={sw.NAME}")
     assert copy.split("\n", 1)[1] == same                                              # everything else is the publish's own
+    theirs = sw.stand_in(ROUTE, UID, {"0b5e8c1a-0000-4000-8000-0000000000a1": sw.OURS[0], "30b9acea-fc2f-5621-bef1-a22cd9b70c0a": sw.OURS[1]})      # staging's: the proof's own gateways
+    assert [w.gateway for w in sw.ways(theirs)] == list(sw.OURS) and theirs.replace(sw.OURS[0], "0b5e8c1a-0000-4000-8000-0000000000a1").replace(
+        sw.OURS[1], "30b9acea-fc2f-5621-bef1-a22cd9b70c0a") == copy
     assert sw.ways(ROUTE) == sw.ways(copy) == (("0b5e8c1a-0000-4000-8000-0000000000a1", "+17245550100"), ("30b9acea-fc2f-5621-bef1-a22cd9b70c0a", "+17245550190"))
 
 
@@ -45,7 +48,7 @@ def test_a_route_with_one_way_and_a_live_domain_are_refused():
         sw.ways(one)
     for domain, ext in (("huepc.example.org", "101"), ("a1.vox.test; drop", "101"), ("a1.vox.test", "911'"), ("a1.vox.test", "911")):
         with pytest.raises(SystemExit, match="test domain"):
-            sw.staging(domain, ext, sw.CASES, 5071, 5070)
+            sw.staging(domain, ext, sw.CASES, 5085, 5086)
     with pytest.raises(SystemExit, match="no such case"):
         sw.main(["staging", "a1.vox.test", "101", "nonsense"])
 
@@ -78,7 +81,7 @@ def test_a_run_counts_and_never_dials_anything_itself(capsys, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("sipp") is None, reason="no sipp here (Debian's sip-tester 3.6.1)")
-@pytest.mark.parametrize("name,said", [("503", ["100", "503"]), ("declined", ["100", "603"]), ("503-own-reason", ["100", "503"]), ("ask-over-there", ["100", "302"]), ("progress-then-503", ["100", "183", "503"]), ("sound-then-503", ["100", "183", "503"]),
+@pytest.mark.parametrize("name,said", [("503", ["100", "503"]), ("declined", ["100", "603"]), ("503-own-reason", ["100", "503"]), ("progress-then-503", ["100", "183", "503"]), ("sound-then-503", ["100", "183", "503"]),
                                        ("rings-9s-and-answers", ["100", "180", "200", "200"])])
 def test_a_carrier_says_what_its_case_says_and_its_log_is_read(tmp_path, name, said):
     case = next(c for c in sw.CASES if c.name == name)

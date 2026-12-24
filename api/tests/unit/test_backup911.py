@@ -364,6 +364,18 @@ def test_every_form_people_dial_goes_both_ways_and_none_can_hide_the_number(dial
     assert not call((), number="9" + dialed).legs or dialed in ("911", "933")
 
 
+def test_a_door_station_and_the_elevator_have_their_two_ways():
+    """A door's own dial plan sends whatever it dials to its flow, but 911; the elevator shows a number of its own, over both carriers."""
+    d = raw()
+    d["doors"] = {"gate": {"name": "Gate", "site": S1, "extension": "300", "open": {"user": "u-ada"}}}
+    b = fusionpbx.build(compile_plan(PhoneSystem.model_validate(d), g.SECOND_CTX), TARGET)
+    rows = {r["extension"]: r for r in b.rows["v_extensions"]}
+    for ext, shown in (("300", [MAIN, g.SECOND]), ("701", [g.LIFT, g.SECOND_LIFT])):
+        user = {k: rows[ext][k] for k in ("emergency_caller_id_number", "toll_allow")}
+        c = fs.dial(b.rows["v_dialplans"], "911", user, {HTC: [(1, 403)], TELNYX: [(1, 180), (4, 200)]})
+        assert [x.shown for x in c.legs] == shown and c.answered_by == TELNYX, ext
+
+
 def test_a_ringing_that_crosses_with_giving_up_never_ends_the_call_with_neither():
     """The hook answers silence with silence: after "nothing said in time", a late ring may set it, and the call still goes on."""
     assert "PROGRESS_TIMEOUT" in fusionpbx.AFTER_SOUND and fusionpbx.HEARD_DATA == "uuid_setvar ${uuid} continue_on_fail " + ",".join(fusionpbx.AFTER_SOUND)
