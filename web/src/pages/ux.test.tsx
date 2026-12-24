@@ -45,8 +45,10 @@ describe('office hours', () => {
   it.each([
     ['8am-5pm', ['08:00-17:00']], ['8:00 AM - 5:00 PM', ['08:00-17:00']], ['08:00-17:00', ['08:00-17:00']], ['8:30 a.m. to noon, 1pm – 5:15pm', ['08:30-12:00', '13:00-17:15']],
     ['12am-6am', ['00:00-06:00']], ['12pm-12am', ['12:00-24:00']], ['midnight - midnight', ['00:00-24:00']], ['22:00-24:00', ['22:00-24:00']], ['', []],
+    ['08:00-noon, 13:00-17:00', ['08:00-12:00', '13:00-17:00']], ['noon to 5 PM', ['12:00-17:00']],
   ])('reads %j', (text, spans) => { expect(readSpans(text)).toEqual({ spans, bad: false }) })
-  it.each(['8-5', '8am', 'closed', '18:00-02:00', '5pm-8am', '13pm-2pm', '25:00-26:00', '8am-5pm-6pm', '8:75am-9am', '24:00-24:00', '9am-9am'])('does not guess at %j', (text) => { expect(readSpans(text).bad).toBe(true) })
+  it.each(['8-5', '8am', 'closed', '18:00-02:00', '5pm-8am', '13pm-2pm', '25:00-26:00', '8am-5pm-6pm', '8:75am-9am', '24:00-24:00', '9am-9am',
+    '1:00-5:00', '8:00-12:00', '1:00 - 5:00 PM', '08:00-5pm', '8:00 AM - 17:00'])('does not guess at %j', (text) => { expect(readSpans(text).bad).toBe(true) })
   it('says a kept span in words it can read back', () => {
     for (const span of ['08:00-17:00', '00:00-24:00', '12:00-12:30', '09:05-23:59', '00:30-01:00']) expect(readSpans(saySpan(span))).toEqual({ spans: [span], bad: false })
     expect(saySpan('08:00-17:00')).toBe('8:00 AM - 5:00 PM')

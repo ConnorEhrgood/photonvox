@@ -36,7 +36,7 @@ export function SettingsHub() {
 export function SettingsIndex() {
   const { can } = useTenant()
   const tabs = settingsTabs(can)
-  return tabs.length ? <Navigate to={tabs[0].to} replace /> : <NotForYou />
+  return tabs.length ? <Navigate to={tabs[0].to} replace /> : <NotForYou as="h2" />
 }
 
 export const PlatformHub = () => (
@@ -51,11 +51,12 @@ export const PlatformHub = () => (
   ]} />
 )
 
-/** The API says no (404/403) for anything outside a person's role; this is what they see if they follow a link there anyway. */
-export function NotForYou() {
+/** The API says no (404/403) for anything outside a person's role; this is what they see if they follow a link there anyway. `as`: under a tab, whose
+ *  page has its h1 already. */
+export function NotForYou({ as }: { as?: 'h2' }) {
   return (
     <>
-      <PageHeader title="Not in your role" />
+      <PageHeader title="Not in your role" as={as} />
       <div className="ph-empty"><p>Your role doesn’t include this page.</p><p className="ph-hint">If you need it, ask an owner or admin of your organization.</p></div>
     </>
   )
