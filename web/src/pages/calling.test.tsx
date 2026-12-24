@@ -1043,7 +1043,7 @@ describe('People and presence (P11)', () => {
   const T = '2026-12-15T14:00:00.000Z'
   const PRESENCE = {
     states: [{ extension: '100', state: 'on_call' as const, since: T }, { extension: '201', state: 'available' as const, since: T }],
-    parked: [{ slot: '5901', since: new Date(Date.now() - 3 * 60_000).toISOString() }],
+    get parked() { return [{ slot: '5901', since: new Date(Date.now() - 3 * 60_000).toISOString() }] },      // three minutes before the test, not before the file: a minute into it that was four
   }
   const people = () => screen.findByRole('region', { name: 'People' }, { timeout: 3000 })
   const row = (list: HTMLElement, name: string) => within(list).getByText(name).closest('li') as HTMLElement
