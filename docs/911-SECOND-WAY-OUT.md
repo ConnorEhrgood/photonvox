@@ -167,7 +167,16 @@ where 911 stood, and refuses to start when any 911 number is left in it.
 6. A call record with the second gateway written as a row (never a call) for extension 101: staff's email within a minute, the Dashboard, the pane.
 7. The order turned around, published, cases `answers` and `503` again. Then the second way taken out, published: `manage drift` empty, the route gone.
 
-The same 16 cases passed on 2026-12-23 against FreeSWITCH LABVERSION on the runner, everything on 127.0.0.1. LABNOTES
+**Done already, on the runner:** the same 16 cases passed on 2026-12-24 against the engines' FreeSWITCH (1.11.5, the pinned build), with the published route's own text, both carriers played
+by SIPp, everything on 127.0.0.1. Seen there besides:
+- A carrier that says nothing is given up on after 6.3 seconds; "100 Trying" makes no difference. A 503 moves the call on within 0.04 seconds.
+- Ringing after 5.6 seconds and an answer 3 seconds later: the call stays with the first carrier.
+- The caller hangs up while the first carrier is silent: it gets a CANCEL, and the second hears nothing of the call.
+- `*67` first: neither carrier is told to hide the number.
+- The first gateway deleted, or its whole SIP profile stopped: straight out the second way.
+- A carrier that was silent and wakes up later gets the call once more and, right after its first answer, the CANCEL.
+
+What the runner can't show, and staging must: FusionPBX's own dial plans and directory around the route, the rows as `publish` writes them, the call records and the emails.
 
 ### The evening at Hickory (with Connor; each step needs his go)
 

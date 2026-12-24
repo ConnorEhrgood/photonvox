@@ -150,7 +150,7 @@ def invites(log: str) -> List[Dict[str, str]]:
     out: Dict[str, Dict[str, str]] = {}
     for m in re.finditer(r"-{10,} (\S+ [\d:.]+)[^\n]*\n[^\n]*message received[^\n]*\n\n(INVITE sip:([^@\s]+)@.*?)(?=\n-{10,}|\Z)", log, re.S):
         head = dict(re.findall(r"^([\w-]+): *(.*?)\r?$", m.group(2), re.M))
-        out.setdefault(head.get("Call-ID", ""), {"at": m.group(1), "dialed": m.group(3), **{k: head.get(k, "") for k in ("From", "P-Asserted-Identity", "Remote-Party-ID", "Privacy")}})
+        out.setdefault(head.get("Call-ID", ""), {"id": head.get("Call-ID", ""), "at": m.group(1), "dialed": m.group(3), **{k: head.get(k, "") for k in ("From", "P-Asserted-Identity", "Remote-Party-ID", "Privacy")}})
     return list(out.values())
 
 
@@ -187,14 +187,15 @@ def judge(case: Case, first: Sequence[Dict[str, str]], second: Sequence[Dict[str
 
 
 def run(cases: Sequence[Case], a: Way, b: Way, start: Callable[[str, Says], None], call: Callable[[], bool], log: Callable[[str], str], stop: Callable[[], None]) -> int:
-    failed = 0
+    failed, before = 0, set()                               # (a carrier that said nothing is sent the same call again for up to 32 s: into the next case)
     for case in cases:
         start("first", case.first)
         start("second", case.second or ANSWERS)
         time.sleep(1)
         answered = call()
         time.sleep(1.5)                                     # SIPp writes its log a moment later
-        got = [invites(log(who)) for who in ("first", "second")]
+        got = [[x for x in invites(log(who)) if x["id"] not in before] for who in ("first", "second")]
+        before |= {x["id"] for calls in got for x in calls}
         stop()
         bad = judge(case, got[0], got[1], answered, a, b)
         failed += bool(bad)
