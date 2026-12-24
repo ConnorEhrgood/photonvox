@@ -1,7 +1,7 @@
 """The buttons on desk phones (docs/PHONE-BUTTONS.md): the layouts people make, two choices of the organization about them, and what each phone was given.
 
-Its number: 0032 is held by feature/911-backup and 0033 by feature/yealink, written beside this one. Whoever merges later sets `down_revision` to the head they
-find.
+Its number: 0032 is feature/911-backup's and 0033 feature/yealink's, written beside this one. They are merged in that order, 0032, 0033, 0034: whoever merges
+this one then sets `down_revision` to "0033" (to the head they find).
 
 Expand only, three new tables; no existing table, row or phone changes, and nothing writes them while PHONE_BUTTONS is off.
   button_layout   one row per saved version of one layout (everybody's, a site's, a phone model's, a person's); a version is never changed, the newest counts

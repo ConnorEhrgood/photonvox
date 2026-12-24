@@ -251,6 +251,15 @@ def test_a_name_with_911_in_it_is_not_a_label():
     assert [(k.kind, k.value, k.label) for k in r.keys[1:3]] == [("watch", "120", "120"), ("watch", "120", "Desk")] and [(p.place, p.code) for p in r.problems] == [("2", "emergency_label")]
 
 
+def test_a_label_holds_nothing_the_engine_would_run():
+    """A phone may say a button's label in the call it makes (VOX-ATK-2, app/document/names.py). An ordinary `$`, `&` or `#` stays."""
+    who = Directory(people={"bad": Person("Ann ${lua ~x()}", "101"), "fine": Person("Bolt & Co #1 $", "102"), "hidden": Person("Desk 9${11}", "120")})
+    r = resolve(("org", lay(b2={"kind": "watch", "person": "bad"}, b3={"kind": "watch", "person": "fine"}, b4={"kind": "watch", "person": "fine", "label": "&#36;{hostname}"},
+                            b5={"kind": "watch", "person": "hidden"})), who=who)
+    assert [k.label for k in r.keys[1:5]] == ["Ann lua ~x()", "Bolt & Co #1 $", "#36;hostname", "120"]
+    assert [(p.place, p.code) for p in r.problems] == [("5", "emergency_label")]          # looked at as it would be on the phone
+
+
 def test_intercom_only_where_the_phone_system_can():
     layout = lay(b2={"kind": "intercom", "person": "ada"})
     assert check(layout, engine=ALL)[1] == [] and [(k.kind, k.value) for k in resolve(("org", layout), engine=ALL).keys[1:2]] == [("intercom", "101")]

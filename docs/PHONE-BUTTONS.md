@@ -125,9 +125,12 @@ Refused, with a sentence: phones PhotonVox hasn't taken over yet, safety lines, 
 
 **An organization that never opens the page** has no rows, and nothing looks at its phones. With the setting off the worker doesn't even ask.
 
-**Yealink (feature/yealink).** The same layouts and rules. Its phones fetch their settings, so nothing is sent: when both are merged, its `buttons_of(db, phone)` returns `service.keys_for(db, phone)`, which is what somebody confirmed and
-nothing newer. A `Key` from here fits its writer as it is (`yealink/buttons.py` `lines`), so its provisional `Button` goes. Still to write then: a `Shape` for each model from its catalog (until then the page says that it doesn't know the
-buttons of that phone), and "done" from the phone's next fetch.
+**Yealink (feature/yealink, docs/YEALINK.md section 5).** The same layouts and rules. Its phones fetch their settings, so nothing is sent. Tried on 2026-12-24 with that branch at b9ef154: a list of `Key` from here goes through its writer
+(`yealink/buttons.py` `lines`) as it is, side modules too. When both are merged:
+1. `buttons_of(db, phone)` in `phones/yealink.py` returns `service.keys_for(db, phone)`: what somebody confirmed for that phone, nothing newer. The provisional `Button` goes. A phone nobody confirmed anything for gets its own line, as now.
+2. A `Shape` for each model from its catalog (T46S: `Block(5, 4, 3)` and `Block(10, 10, 2)` for an EXP40; T42S: `Block(3, 2, 3)`). Until then the page says that it doesn't know the buttons of that phone, and nothing can be put on it.
+3. `run_one` for such a phone: no writer; "sent" when it is confirmed, "done" when the phone has fetched its file since.
+4. The page says for a Yealink that a key somebody changed on the phone itself wins over ours until it is cleared there. Its writer leaves out the label of the line on key 1.
 
 ## 4. The engine
 
@@ -198,7 +201,7 @@ Write the answers here and in `shapes.py`, and the fake GDMS (`_configure`, `con
 
 ## 8. Deploying, and the way back
 
-Migration 0034: three new tables, nothing else. **Order:** migration, API and worker, web; the setting last, for one test organization. Older code beside it never looks at the tables. An older web app doesn't show the page. **Back:** empty `PHONE_BUTTONS`: nothing more is sent, what waits stays
+Migration 0034: three new tables, nothing else. It follows 0031 here; merged after 0032 (feature/911-backup) and 0033 (feature/yealink), its `down_revision` becomes `0033`. **Order:** migration, API and worker, web; the setting last, for one test organization. Older code beside it never looks at the tables. An older web app doesn't show the page. **Back:** empty `PHONE_BUTTONS`: nothing more is sent, what waits stays
 waiting, the phones keep their buttons. `downgrade 0031` drops the layouts. No button on a phone goes back by itself: put an earlier version on it.
 
 ## 9. Not built

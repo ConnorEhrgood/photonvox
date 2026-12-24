@@ -22,6 +22,7 @@ from app.buttons import model as m
 from app.buttons.shapes import Shape
 from app.compiler import blocking, classes
 from app.document.model import Calling
+from app.document.names import plain
 
 VOICEMAIL_CODE = "*97"              # the caller's own box, on every phone system PhotonVox built (docs/GDMS.md, "The voicemail code")
 FIRST_PARK = 5900                   # the parking places are 5901-5999 on the engine (FusionPBX's own); here they are 1-99
@@ -296,7 +297,7 @@ def resolve(shape: Shape, layers: Sequence[Layer], who: Directory, engine: Engin
             problems.append(why)
             keys.append(Key(area, module, n, "none", scope=scope))
             continue
-        label = (b.label or name)[:m.MAX_LABEL].strip()
+        label = plain(b.label or name)[:m.MAX_LABEL].strip()        # a phone may say its label in a call: nothing the engine would run
         if CALLS_911.search(label):                     # a colleague or a group whose name has 911 in it
             label = value
             problems.append(Problem(at, "label", "emergency_label", NOT_ON_A_LABEL))
