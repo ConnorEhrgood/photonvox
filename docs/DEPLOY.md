@@ -754,7 +754,7 @@ PG 'begin; drop owned by kamailio_ro; drop role kamailio_ro; commit;'           
 `drop owned` also deletes tables the role owns: look first (`PG "select tablename from pg_tables where tableowner = 'kamailio_ro'"` → none).
 Undo: none that is worth having; a new login with a new password if container 601 is ever used.
 
-## A caller's own name in FusionPBX's call scripts (attack test 2026-12-23; run on staging that night, NOT on the live engine). Connor's go per command.
+## A caller's own name in FusionPBX's call scripts (attack test 2026-12-23; on staging that night, on the live engine since 2026-12-24 04:33 UTC). Connor's go per command.
 
 Follow-me, paging and ring groups put what the caller sends as name and number into a dial string as it is, so a name like `x',something='yes` adds a setting to the call
 that goes out, and FreeSWITCH has settings that run a command. Paging does the same with the `Alert-Info` header of the phone that pages. `engine/live/gate-caller-name.sh` cleans these texts where the three scripts read them (the change to read:
