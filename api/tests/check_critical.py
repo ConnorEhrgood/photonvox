@@ -38,6 +38,10 @@ CRITICAL = [
     "app/gdms/signing.py",      # GDMS request signing (docs/GDMS.md §2)
     "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
     "app/phones/paging.py",     # a paging speaker's allow list: who counts as a speaker, what a list may hold, and that everyone not on it is always blocked (P22209 = 0)
+    "app/buttons/rules.py",     # what may be on a phone's button: never 911 or a number like it, who may be watched, the phone's own line first
+    "app/buttons/grandstream.py",   # the buttons as a Grandstream takes them: every key, the four settings they need, and nothing about dialing
+    "app/buttons/service.py",   # a phone gets what somebody confirmed for it and nothing else; never while it is on a call
+    "app/routes/buttons.py",    # who sees and changes which layout, and who puts buttons on which phone
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone; what a removal may take
     "app/phones/enroll.py",     # adding and removing a phone: the steps, the SIP passwords it reads and sends, what it may delete
     "app/engine/passwords.py",  # one extension's SIP password on the engine: read through the one function, changed only from the value seen, never in an error

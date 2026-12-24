@@ -146,3 +146,17 @@ def test_a_slip_in_how_long_records_are_kept_stops_the_start(name, value, proble
 
 def test_retention_deletes_names_the_kinds():
     assert Settings(**GOOD, retention_delete=" 911-mail,alert-mail  911-calls").retention_deletes == {"911-calls", "911-mail", "alert-mail"}
+
+
+def test_the_phone_buttons_page_is_for_nobody_until_it_names_organizations():
+    a, b = str(uuid.uuid4()), uuid.uuid4()
+    assert not Settings(**GOOD).phone_buttons_for(b) and Settings(**GOOD).phone_buttons_problem() is None
+    s = Settings(**GOOD, phone_buttons=f" {a.upper()}, {uuid.uuid4()} ")
+    assert s.phone_buttons_for(uuid.UUID(a)) and not s.phone_buttons_for(b) and s.phone_buttons_problem() is None and s.production_safe() is None
+    assert Settings(**GOOD, phone_buttons="All").phone_buttons_for(b) and Settings(**GOOD, phone_buttons="all").production_safe() is None
+    assert "'hickory' is neither" in Settings(**GOOD, phone_buttons=f"{a} hickory").production_safe()
+
+
+def test_what_the_engine_can_do_for_buttons_is_named_word_by_word():
+    assert Settings().button_engine == frozenset() and Settings(phone_buttons_engine="Pickup, intercom").button_engine == {"pickup", "intercom"}
+    assert "'eavesdrop' is neither" in Settings(**GOOD, phone_buttons_engine="pickup eavesdrop").production_safe()

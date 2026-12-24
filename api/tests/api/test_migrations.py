@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0034": ({"button_layout", "button_setting", "phone_buttons"}, set(), set()),
     "0031": (set(), set(), set()),
     "0030": (set(), {("integration_token", "expires_at"), ("integration_token", "staff_told")}, set()),
     "0029": (set(), {("app_device_event", "line_ended_at")}, set()),
@@ -70,7 +71,8 @@ CHANGED = {# 0031 allows emergency_read_differs and carrier_balance_low.
            "0024": {("held_number", "ck_held_number_state"), ("held_number", "ck_held_number_e911_status"), ("held_number", "ck_held_number_e911_provider")}}
 # Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
 # merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
-HELD_ELSEWHERE = {"0012", "0013", "0014"}
+# 0032 is feature/911-backup's, 0033 feature/yealink's.
+HELD_ELSEWHERE = {"0012", "0013", "0014", "0032", "0033"}
 # Every revision merged on main, and the one it follows: never changed again. A merge adds its own line.
 MERGED = {"0002": "0001", "0003": "0002", "0004": "0003", "0005": "0004", "0006": "0005", "0007": "0006", "0008": "0007", "0009": "0008",
           "0010": "0009", "0011": "0010", "0017": "0011", "0015": "0017", "0016": "0015"}
@@ -171,7 +173,7 @@ def test_a_downgrade_never_deletes_the_kept_911_confirmations():
             c.execute(text("delete from app_device_event"))
 
 
-@pytest.mark.parametrize("undo", ["0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0034", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite

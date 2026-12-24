@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from app import emergency, sync
+from app.buttons import service as buttons
 from app.carrier import sweep as carrier_sweep
 from app.phones import enroll
 from app.config import settings
@@ -85,6 +86,7 @@ def engine_jobs(state: dict, now: float, connect: service.Connect = service.conn
     # Phones (Step 4): enrollments whose time has come (a new user's publish, just above, lets its phone go on at once), then status.
     run_job("enrollment", lambda db: enroll.run_due(db, connect=connect))
     run_job("phone status", lambda db: enroll.refresh_status(db, connect=connect))
+    run_job("phone buttons", buttons.run_due)          # only what somebody confirmed for a phone, and nothing while PHONE_BUTTONS is empty
     if now - state.get("drift", float("-inf")) >= DRIFT_EVERY_S:
         state["drift"] = now
         run_job("drift", lambda db: service.check_all_drift(db, connect))

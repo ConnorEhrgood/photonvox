@@ -33,6 +33,8 @@ def spki_pin_ok(pin: str) -> bool:
 
 # The kinds of records RETENTION_DELETE may name (app/retention.py).
 RETENTION_KINDS = frozenset({"911-calls", "911-confirmations", "911-mail", "alert-mail"})
+# What PHONE_BUTTONS_ENGINE may name (app/buttons/rules.py `Engine`).
+BUTTON_ENGINE = frozenset({"pickup", "intercom"})
 
 
 class Settings(BaseSettings):
@@ -100,6 +102,12 @@ class Settings(BaseSettings):
     # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
     # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.
     publish_hold: str = ""
+    # The page for desk phones' buttons (docs/PHONE-BUTTONS.md): for nobody (empty, the default), for `all`, or for the organizations listed (ids, separated by commas or
+    # spaces). Where it is off its routes are 404s, the web app shows nothing of it and nothing is ever sent to a phone.
+    phone_buttons: str = ""
+    # What the engine can do for buttons that FusionPBX's standard dial plans can't (docs/PHONE-BUTTONS.md, section 4): `pickup` and `intercom`, once Photon has added each
+    # to every engine. Words separated by commas or spaces.
+    phone_buttons_engine: str = ""
     # Photon staff are told when the balance at Telnyx is under this many dollars (docs/TELNYX.md, "The balance"; December audit OPS-10). Telnyx refills it by
     # itself before that, so it means that the refill failed: keep it under the point where Telnyx refills. 0: never told, and not read by itself.
     carrier_low_balance: float = 15.0
@@ -217,6 +225,25 @@ class Settings(BaseSettings):
                 return f"PUBLISH_HOLD lists organization ids, separated by commas or spaces: {entry[:60]!r} is not one"
         return "PUBLISH_HOLD holds nobody: write whom, or take it out" if self.publish_hold.strip() and not entries else None
 
+    def phone_buttons_for(self, tenant_id: uuid.UUID) -> bool:
+        """Whether an organization has the page for phone buttons."""
+        words = self.phone_buttons.lower().replace(",", " ").split()
+        return "all" in words or str(tenant_id) in words
+
+    @property
+    def button_engine(self) -> FrozenSet[str]:
+        return frozenset(self.phone_buttons_engine.lower().replace(",", " ").split()) & BUTTON_ENGINE
+
+    def phone_buttons_problem(self) -> Optional[str]:
+        """A reason the PHONE_BUTTONS settings cannot be used, or None: a slip would leave an organization without its page and say nothing."""
+        for entry in self.phone_buttons.lower().replace(",", " ").split():
+            try:
+                uuid.UUID(entry if entry != "all" else "0" * 32)
+            except ValueError:
+                return f"PHONE_BUTTONS is `all`, or lists organization ids, separated by commas or spaces: {entry[:60]!r} is neither"
+        wrong = sorted(set(self.phone_buttons_engine.lower().replace(",", " ").split()) - BUTTON_ENGINE)
+        return f"PHONE_BUTTONS_ENGINE knows {' and '.join(sorted(BUTTON_ENGINE))}: {wrong[0][:40]!r} is neither" if wrong else None
+
     @property
     def retention_deletes(self) -> FrozenSet[str]:
         """RETENTION_DELETE's kinds; a word that is none is left out (`retention_problem` names it)."""
@@ -257,7 +284,7 @@ class Settings(BaseSettings):
             return "CORS_ORIGINS must contain only https:// origins in production"
         if self.mail_sink:
             return "MAIL_SINK must be empty in production (it writes email to files instead of sending it)"
-        problem = self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem() or self.retention_problem()
+        problem = self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem() or self.retention_problem() or self.phone_buttons_problem()
         if problem:
             return problem
         if self.api_url and not self.api_url.startswith("https://"):
