@@ -337,6 +337,10 @@ phones.vox.photonind.com {
 }
 ```
 
+**The chain matters** ([Let's Encrypt](https://letsencrypt.org/certificates/), read 2026-12-24): its RSA certificates now go over "Root YR" to ISRG Root X1, which the phones know, as long as the server sends all of the chain; its
+elliptic-curve ones, Caddy's own default, end at X2, which they don't. Look at what is served before the first phone (`openssl s_client -showcerts`), and once more whenever Let's Encrypt changes its roots: a phone that doesn't trust
+the server any more keeps its settings and gets no new ones.
+
 **The account:** `manage yealink set < key-file` with `YEALINK_API_HOST` (`us-api.ymcs.yealink.com`), `YEALINK_CLIENT_ID` and `YEALINK_CLIENT_SECRET`. It makes one read-only call, then seals the secret.
 Phones work without it; they only have to be told their address in another way. `yealink check`, `yealink off`; `GET /platform/yealink` for staff.
 

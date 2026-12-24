@@ -148,3 +148,13 @@ def test_the_limit_holds_exactly_under_concurrent_use():
                 allowed[n] += t.allow("same")
         assert hammer(8, work) == []
         assert sum(allowed) == 40
+
+
+def test_asking_whether_a_key_is_full_counts_nothing_and_forgets_with_the_window():
+    clock = [0.0]
+    t = Throttle(2, 10.0, clock=lambda: clock[0])
+    assert not t.full("k") and "k" not in t.hits
+    assert t.allow("k") and not t.full("k") and t.allow("k")
+    assert t.full("k") and t.full("k") and not t.full("other") and len(t.hits["k"]) == 2
+    clock[0] = 10.5
+    assert not t.full("k")
