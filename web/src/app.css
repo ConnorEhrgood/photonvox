@@ -38,6 +38,11 @@
 /* A list without bullets (numbers with their 911 state). */
 .pv-plain { list-style: none; padding: 0; margin: 0.25rem 0 1rem; display: grid; gap: 0.35rem; }
 
+/* The template's files (pages/MoveOver.tsx): a table's columns open under its name, the download beside it. */
+.pv-mo-files li { display: grid; grid-template-columns: 1fr auto; gap: 0 1rem; align-items: start; }
+.pv-mo-files summary { cursor: pointer; }
+.pv-mo-files dl { margin: 0.5rem 0 0.75rem 1.1rem; }
+
 /* A connection token or address shown whole (Settings → PhotonEntry and PhotonConsole connection, components/TokenPanel.tsx): it wraps
    anywhere rather than push the page sideways on a phone. */
 .pv-secret { display: inline-block; max-width: 100%; overflow-wrap: anywhere; word-break: break-all; }

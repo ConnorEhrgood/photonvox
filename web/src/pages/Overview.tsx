@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { useTenant } from '../auth/TenantContext'
+import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
 import type { EmergencyState, PhoneSystemStatus, PhoneSystemSummary, Version } from '../api/types'
 import { usePublish } from '../components/publish'
@@ -23,6 +24,7 @@ const NUMBER_STATUS = { confirmed: ['ok', '911 address confirmed'], requested: [
 export function OverviewPage() {
   const { api } = useAuth()
   const { current, can } = useTenant()
+  const at = useOrgPath()
   const base = `/tenants/${current!.id}`
   const ps = useLoad(async () => {
     try { return await api.get<PhoneSystemSummary>(`${base}/phone-system`) } catch (e) {
@@ -68,6 +70,7 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader title={current!.name}>
+        {build && p.move_over && <Link className="ph-btn ph-btn-secondary" to={at('/move-over')}>Read from a spreadsheet</Link>}
         {build && !p.adopted && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
         {build && !empty && (
           <button className="ph-btn" disabled={busy || pub.busy || !!p.held || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
