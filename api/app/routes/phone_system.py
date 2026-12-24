@@ -173,9 +173,10 @@ def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "not_allowed_change", "detail": reason})
 
 
-def _kept(doc: Document, stored: Optional[Dict[str, Any]]) -> Document:
+def _kept(doc: Document, *, stored: Optional[Dict[str, Any]]) -> Document:
     """The document with what is Photon staff's as stored, never a customer route's, whatever the document sent says or leaves out: `protections` (audit
-    VOX-A-1: `manage protect-apply`, `manage republish`), and the second ways out for 911 (app/routes/backup911.py; policy.keep_backups)."""
+    VOX-A-1: `manage protect-apply`, `manage republish`), and the second ways out for 911 (app/routes/backup911.py; policy.keep_backups).
+    `stored`: the whole stored document, by its name, so nobody hands over its `protections` alone as before 2026-12-23."""
     value = _stored(stored)
     doc = doc if doc.protections == value else doc.model_copy(update={"protections": value})
     return policy.keep_backups(doc, Document.model_validate(stored or {"version": 1}))
@@ -201,7 +202,7 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
                             "Nothing was saved: the page now shows their version. Make your change again."})
     served = service.numbered(db, ps, ps.draft)          # what the page was shown: its boxes' numbers are kept where it sends none back
-    doc = _kept(_document(keep_box_numbers(body.document, served)), ps.draft)
+    doc = _kept(_document(keep_box_numbers(body.document, served)), stored=ps.draft)
     _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.draft_saved", target_type="phone_system", target_id=ps.id)
@@ -356,7 +357,7 @@ def save_organization_call_rules(body: OrganizationCallRulesIn, ctx: Ctx = Depen
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
                             "Nothing was saved: the page now shows their version. Make your change again."})
     served = service.numbered(db, ps, ps.draft)
-    doc = _kept(_document({**served, "call_rules": body.call_rules}), ps.draft)
+    doc = _kept(_document({**served, "call_rules": body.call_rules}), stored=ps.draft)
     _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.call_rules_saved", target_type="phone_system", target_id=ps.id)
@@ -516,7 +517,7 @@ def _removal(db: Session, ps: PhoneSystem, key: str, user: Any, connect: service
 
 def _removed(ctx: Ctx, ps: PhoneSystem, key: str, db: Session) -> Document:
     """The document without the user, as this person may save it (a ring group's members are the whole organization's, not a site's)."""
-    doc = _kept(_document(_without(db, ps, key)), ps.draft)
+    doc = _kept(_document(_without(db, ps, key)), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     return doc
 
@@ -597,7 +598,7 @@ def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=Tru
     users = {r["id"]: r["user"] for r in rows if not r["problems"]}
     if not users:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_users", "detail": "Add at least one user (one per line).", "rows": rows})
-    doc = _kept(_document(service.numbered(db, ps, templates.build(body.template, body.site_id, body.location, number, users))), ps.draft)
+    doc = _kept(_document(service.numbered(db, ps, templates.build(body.template, body.site_id, body.location, number, users))), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.template_applied", target_type="phone_system", target_id=ps.id, template=body.template,
@@ -618,7 +619,7 @@ def clone_draft(body: CloneIn, ctx: Ctx = Depends(require(BUILD, sites=True)), d
     source = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == body.from_tenant_id)).scalar_one_or_none() if other else None
     if other is None or not other.can(VIEW) or source is None or body.from_tenant_id == ctx.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_source", "detail": "There is no such phone system to copy from."})
-    doc = _kept(_document(service.numbered(db, ps, cloning.clone(source.draft, ps.draft))), ps.draft)
+    doc = _kept(_document(service.numbered(db, ps, cloning.clone(source.draft, ps.draft))), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.cloned", target_type="phone_system", target_id=ps.id, source=str(body.from_tenant_id))
@@ -644,7 +645,7 @@ def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)),
     rows = importer.preview(body.text, ps.draft, body.site_id, sites)
     out: Dict[str, Any] = {"rows": rows, "ready": sum(1 for r in rows if not r["problems"])}
     if body.apply:
-        doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), ps.draft)
+        doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), stored=ps.draft)
         _allowed(ctx, ps.draft, doc)
         ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
         audit.record(db, **_who(ctx), action="phone_system.users_imported", target_type="phone_system", target_id=ps.id, users=out["ready"])
