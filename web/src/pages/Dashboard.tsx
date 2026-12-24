@@ -134,7 +134,7 @@ function Emergency({ data }: { data: Dashboard }) {
           <li key={e.at + e.dialed}>
             <strong>{timeIn(e.at, data.timezone)}</strong>: {e.who ? `${e.who}${e.extension ? ` (${e.extension})` : ''}` : 'a phone'} dialed {e.dialed}
             {e.site && <> at {e.site}</>}. {e.answered ? `Connected for ${length(e.seconds)}.` : 'It did not connect.'}
-            {e.address && <><br /><span className="ph-hint">The location given to 911: {e.address}</span></>}
+            {e.answered && e.address && <><br /><span className="ph-hint">This site’s 911 address in PhotonVox: {e.address}</span></>}
           </li>
         ))}
       </ul>

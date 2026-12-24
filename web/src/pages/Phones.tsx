@@ -425,7 +425,8 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
             ? (
               <div className="ph-banner ph-banner-warning pv-location" role="note" data-testid="location-warning">
                 <strong>The phone must be at this site’s address.</strong>{' '}
-                A 911 call from any phone added here sends {!fresh ? 'this site’s validated address (loading it…)' : address ? <>this address: <strong>{address}</strong></> : 'this site’s validated address'}, wherever the phone really is.
+                A 911 call from a phone added here sends {!fresh ? 'this site’s validated address (loading it…)' : address ? <>this address: <strong>{address}</strong></> : 'this site’s validated address'}, wherever the phone really is.
+                One exception: for a user with a number of their own, the address of that number is sent. It shows below when you choose them.{' '}
                 Add a phone only if it will be plugged in there; a phone that sits anywhere else would send emergency crews to the wrong place.
                 <span className="ph-hint pv-block"> Its other calls follow the organization’s calling settings, like every phone here. Limiting one phone’s calling is not available.</span>
               </div>)

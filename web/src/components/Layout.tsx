@@ -122,7 +122,7 @@ export function Layout() {
         {signOutHeld && <div className="ph-banner ph-banner-warning" role="alert">{SIGN_OUT_AFTER_911}</div>}
         {current?.status === 'suspended' ? (
           <div className="ph-banner ph-banner-warning" role="alert">
-            This organization’s PhotonVox plan needs attention: new numbers and outside calling beyond the usual are paused. Phones, incoming calls and 911 keep working.
+            This organization’s PhotonVox plan needs attention. Until that is settled, nothing can be changed here. Contact Photon. Your phones and 911 are not affected by this.
           </div>
         ) : ends && (
           <div className="ph-banner ph-banner-info" role="status">Your access to {current?.name} ends {ends.toLocaleString()}.</div>

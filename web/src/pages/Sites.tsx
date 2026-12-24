@@ -145,7 +145,7 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
     <Modal title={`${site.name}: phones`} onClose={onClose}>
       {needAddress ? (
         <>
-          <p className="ph-hint">The address 911 calls from {site.name} are sent to. Photon checks it before the site can have phones.</p>
+          <p className="ph-hint">Where help should go when someone calls 911 from {site.name}: the street address, not a mailing address. Photon checks it before the site can have phones.</p>
           <div className="pv-row">
             <div className="ph-field"><label htmlFor="pv-s-street">Street</label><input id="pv-s-street" className="ph-input" value={address.street} onChange={set('street')} /></div>
             <div className="ph-field"><label htmlFor="pv-s-unit">Suite or floor</label><input id="pv-s-unit" className="ph-input" value={address.unit} onChange={set('unit')} /></div>

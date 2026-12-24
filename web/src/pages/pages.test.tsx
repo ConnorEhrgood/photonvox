@@ -53,9 +53,9 @@ describe('the sidebar', () => {
     await screen.findByText('page')
     expect(screen.getByRole('link', { name: /Platform/ })).toBeInTheDocument()
   })
-  it('a restricted organization is told that phones and 911 keep working', async () => {
+  it('a restricted organization is told that nothing can be changed, and that its phones and 911 are not affected', async () => {
     withShell('/overview', meWith({ ...OWNER, status: 'suspended' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('911 keep working')
+    expect(await screen.findByRole('alert')).toHaveTextContent('nothing can be changed here. Contact Photon. Your phones and 911 are not affected by this.')
   })
   it('access that ends says when', async () => {
     withShell('/overview', meWith({ ...OWNER, expires_at: '2099-01-01T00:00:00Z' }))

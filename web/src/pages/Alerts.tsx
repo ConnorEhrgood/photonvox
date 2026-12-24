@@ -10,14 +10,14 @@ import { useLoad } from '../lib/useLoad'
 export const ALERTS = 'vox.phone_system.build'
 
 /** The fixed set of alerts (ARCHITECTURE §14: not a rule engine), when each is emailed and who hears of it (STEP5-PLAN §3.7). */
-export const FIXED: { what: string; when: string; who: string }[] = [
+export const FIXED: { what: string; when: string; who: string; about911?: boolean }[] = [
   { what: 'A site’s phones all go offline', when: 'After the site’s confirm time', who: 'Your contacts' },
   { what: 'One phone is offline', when: 'Only where a site switches it on below', who: 'Your contacts' },
   { what: 'Photon’s phone engine isn’t working right', when: 'After 5 minutes', who: 'Your contacts and Photon' },
   { what: 'Outside calls are not getting through', when: 'After 5 minutes', who: 'Your contacts and Photon' },
-  { what: '911 calls cannot go through', when: 'At once, always', who: 'Your contacts and Photon' },
-  { what: 'Someone called 911', when: 'At once, always', who: 'Your contacts and Photon' },
-  { what: 'A 911 address was rejected', when: 'At once, always', who: 'Your contacts and Photon' },
+  { what: '911 calls cannot go through', when: 'At once', who: 'Your contacts and Photon', about911: true },
+  { what: 'Someone called 911', when: 'At once', who: 'Your contacts and Photon', about911: true },
+  { what: 'A 911 address was rejected', when: 'At once', who: 'Your contacts and Photon', about911: true },
   { what: 'Back to normal', when: 'After 5 minutes back, if the start was emailed', who: 'Whoever was told it started' },
 ]
 
@@ -25,6 +25,14 @@ const MODE: Record<AlertSettings['mode'], { tone: 'info' | 'warning'; words: str
   off: { tone: 'warning', words: 'Alert email is off on this server: PhotonVox records what it would send and sends nothing, not even for a 911 call. Problems still show on the Dashboard.' },
   staff: { tone: 'info', words: 'Alert email is in its trial week: every email goes to Photon staff only, so they can check the wording. 911 email also goes to the extra addresses this organization has set. Problems still show on the Dashboard.' },
   on: null,
+}
+
+/** When and to whom one of them goes on this server now (api/app/alerts.py `mails`): with alert email off nothing goes; in the trial week everything goes to Photon, and email about 911 also to
+ *  the extra addresses. */
+export function goes(f: (typeof FIXED)[number], d: AlertSettings): string {
+  if (d.mode === 'off') return 'Not emailed: alert email is off'
+  if (d.mode === 'staff') return `${f.when} · ${f.about911 && d.who.extra > 0 ? 'Photon and your extra addresses, for now' : 'Photon only, for now'}`
+  return `${f.when} · ${f.who}`
 }
 
 const STATUS: Record<Notice['status'], { tone: 'ok' | 'info' | 'warning' | 'error'; label: string }> = {
@@ -84,9 +92,10 @@ export function AlertsPage() {
 
       <h3>What is emailed</h3>
       <ul className="pv-plain pv-alerts-fixed">
-        {FIXED.map((f) => <li key={f.what} className="ph-card"><strong>{f.what}</strong><span className="ph-hint">{f.when} · {f.who}</span></li>)}
+        {FIXED.map((f) => <li key={f.what} className="ph-card"><strong>{f.what}</strong><span className="ph-hint">{goes(f, data)}</span></li>)}
       </ul>
-      <p><strong>Who is told:</strong> {whoIsTold(data.who)} A person limited to some sites hears only of theirs. 911 alerts are never held back.</p>
+      <p><strong>{data.mode === 'on' ? 'Who is told:' : 'Who will be told once alert email is on:'}</strong> {whoIsTold(data.who)} A person limited to some sites hears only of theirs.
+        {data.mode === 'on' && ' Alerts about 911 are sent at once, also while other alerts are snoozed or acknowledged.'}</p>
 
       {/* the form starts from what was read, afresh after each save */}
       <SettingsForm key={JSON.stringify(data)} data={data} base={base} reload={settings.reload} saved={saved} setSaved={setSaved} />
