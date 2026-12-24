@@ -273,6 +273,49 @@ def test_an_undo_brings_back_the_phone_system_and_leaves_911_as_staff_have_it(cl
     assert line["live"]["leads"] is False and line["second"]["leads"] is True and line["waiting"]
 
 
+def test_an_undo_is_never_refused_for_an_old_name_and_keeps_the_second_way(client, world, ready, connect):
+    """Two rules meet in the undo: an old version's names always go back (app/document/names.py), and 911's second way out stays as staff have it."""
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        ps.draft = {**ps.draft, "users": {**ps.draft["users"], "u-ben-office": {**ps.draft["users"]["u-ben-office"], "name": "Ben &#36;{hostname}"}}}
+        s.commit()
+    live(client, ready, connect)                                               # version 1: a name stored before such names were refused
+    d = draft(client, ready)
+    d["users"]["u-ben-office"]["name"] = "Ben Office"
+    assert client.put(f"{ready}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    put(client, world)
+    live(client, ready, connect)
+    r = client.post(f"{ready}/phone-system/versions/1/restore", headers=auth("tech"))
+    assert r.status_code == 202 and run(connect) == 1, r.text
+    got = draft(client, ready)
+    assert got["users"]["u-ben-office"]["name"] == "Ben &#36;{hostname}" and got["sites"][world.a1]["emergency_backup"]["number"] == SECOND
+
+
+def test_the_runbooks_way_back_leaves_documents_the_version_before_can_read(client, world, ready, connect):
+    import json
+    import re
+    from pathlib import Path
+    runbook = Path(__file__).resolve().parents[3] / "docs/DEPLOY.md"
+    if not runbook.exists():
+        pytest.skip("the documents are not beside the tests here")
+    put(client, world)
+    live(client, ready, connect)
+    with SystemSession() as s:
+        before = {str(v.id): v.document for v in s.execute(select(PhoneSystemVersion)).scalars()}
+        [block] = re.findall(r"\*\*If this version can't publish any more\*\*.*?```sql\n(.*?)```", runbook.read_text(), re.S)
+        for statement in filter(str.strip, block.split(";")):
+            s.execute(text(statement))
+        s.commit()
+        s.expire_all()
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        after = {str(v.id): v.document for v in s.execute(select(PhoneSystemVersion)).scalars()}
+        assert "emergency_backup" not in json.dumps([ps.draft, *after.values()])
+
+        def without(d):
+            return {k: {i: {a: b for a, b in x.items() if a != "emergency_backup"} for i, x in v.items()} if k in ("sites", "users") else v for k, v in d.items()}
+        assert after == {k: without(d) for k, d in before.items()}             # nothing else changed: the number stays, and rings as it did
+
+
 def test_a_document_without_one_is_restored_as_it_was_stored(client, world, ready, connect):
     live(client, ready, connect)
     d = draft(client, ready)

@@ -380,6 +380,20 @@ The version before does not know the setting: it can't read such a document, so 
 That is true of **any version kept before 0032, Hickory's `before-911` images too**: put them away once the second way is set. Kept old versions of the document may still name it; a restore of one gives nobody a second way back. Then stop the
 monitor and the worker, delete the new kind of problem (`delete from problem where kind = 'emergency_second_way'`), and start the images before. Never `alembic downgrade`.
 
+**If this version can't publish any more** and must go: stop the API, the worker and the monitor, then take the setting out of what is stored, so the version before can read it again. The engine keeps both
+ways out until that version publishes, which takes the extra route away; its drift check shows the route as changed until then.
+```sql
+update phone_system set draft = draft
+  || jsonb_build_object('sites', (select coalesce(jsonb_object_agg(k, x - 'emergency_backup'), '{}') from jsonb_each(coalesce(draft -> 'sites', '{}')) e (k, x)),
+                        'users', (select coalesce(jsonb_object_agg(k, x - 'emergency_backup'), '{}') from jsonb_each(coalesce(draft -> 'users', '{}')) e (k, x)))
+  where draft::text like '%"emergency_backup"%';
+update phone_system_version set document = document
+  || jsonb_build_object('sites', (select coalesce(jsonb_object_agg(k, x - 'emergency_backup'), '{}') from jsonb_each(coalesce(document -> 'sites', '{}')) e (k, x)),
+                        'users', (select coalesce(jsonb_object_agg(k, x - 'emergency_backup'), '{}') from jsonb_each(coalesce(document -> 'users', '{}')) e (k, x)))
+  where document::text like '%"emergency_backup"%';
+delete from problem where kind = 'emergency_second_way';
+```
+
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
 
 For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and
