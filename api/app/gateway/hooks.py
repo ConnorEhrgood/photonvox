@@ -4,7 +4,7 @@ call, and marks their phone systems due for their gateway (sync.bump).
 | Cause | Called from | Reason |
 |---|---|---|
 | A person removed, or made inactive | the directory projection (`remove("person")`, `upsert_person`) | `person_removed` |
-| A person signed out everywhere (a lost phone, a stolen account: photonid docs/DIRECTORY.md, 6a) | the projection (`upsert_person`, when the moment moves) | `signed_out`; only their own devices: their links stay, and so do devices paired with an admin's code |
+| A person signed out everywhere (a lost phone, a stolen account: photonid docs/DIRECTORY.md, 6a) | the projection (`upsert_person`, when the moment moves) | `signed_out`; only their own devices, enrolled with a sign-in from before it: their links stay, and so do devices paired with an admin's code |
 | A person's access to an organization removed (also a role this build does not know, which is no access) | the projection | `access_removed` |
 | An organization removed (no longer entitled, or archived) | the projection | `org_removed`; its waiting pairing codes canceled |
 | A user gone from the newly published version | `engine/service._publish` (after_publish) | `user_removed`; their waiting codes canceled |
@@ -20,9 +20,10 @@ brings a device back: revocation lives on the device's row, not in the document.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Iterable, List, Mapping, Optional, Set, Tuple
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import audit
@@ -82,10 +83,14 @@ def person_removed(s: Session, person_id: uuid.UUID) -> None:
     _person_ended(s, person_id, "person_removed", None)
 
 
-def person_signed_out(s: Session, person_id: uuid.UUID) -> None:
-    """The person was signed out everywhere: their own devices, browsers and phones alike, are signed out as if they had done it themselves. Their links stay, so they
-    enroll again as soon as they have signed in. A device enrolled since, before we heard of it, goes too: it may be the thief's."""
-    sync.bump_all(s, _own_devices_ended(s, [AppDevice.person_id == person_id], "signed_out"))
+def person_signed_out(s: Session, person_id: uuid.UUID, before: datetime) -> None:
+    """The person was signed out everywhere at `before`: their own devices enrolled with a sign-in from before it, browsers and phones alike, are signed out as if they
+    had done it themselves. Their links stay, so they enroll again as soon as they have signed in.
+
+    One enrolled with an old sign-in after `before`, while we had not heard of it, goes too: it may be the thief's. One enrolled after signing in anew stays, however late
+    we hear of it (a copy that stood still, the first pull of the release that knows the moments): it is somebody's phone, 911 included. A device from before migration 0035
+    does not say which sign-in it came from, so there the time it was enrolled counts."""
+    sync.bump_all(s, _own_devices_ended(s, [AppDevice.person_id == person_id, func.coalesce(AppDevice.signed_in_at, AppDevice.created_at) < before], "signed_out"))
 
 
 def access_removed(s: Session, person_id: uuid.UUID, tenant_id: uuid.UUID) -> None:

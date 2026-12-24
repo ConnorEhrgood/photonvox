@@ -11,7 +11,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 
 from app.db import SystemSession
@@ -214,3 +214,20 @@ def test_somebody_signed_out_everywhere_loses_their_own_devices_and_nothing_else
     assert pull(fake).ok and state(again) == "active"
     fake.ref.sign_out(fake.people[world.people["a-user"]])
     assert pull(fake).ok and state(again) == "signed_out"
+
+
+def test_a_phone_enrolled_after_signing_in_anew_stays_however_late_we_hear_of_the_sign_out(client, world, fake, ready, gateways):
+    """The copy may have stood still, or the release that knows the moments came later: the phone the person has signed in on since then goes on ringing, and can call
+    911. One enrolled since then with a sign-in from before it is the thief's."""
+    link(client, world, "u-ada-front", "a-user")
+    moment = now() - timedelta(hours=3)
+    enroll_with = lambda signed: client.post(f"/tenants/{world.a}/me/devices", headers=signed_in("a-user", signed, renewed=now()),      # noqa: E731
+                                             json=Dev().enroll(world.a, "u-ada-front")).json()["device_id"]
+    thiefs, mine, lost, since = enroll_with(moment - timedelta(days=9)), enroll_with(moment + timedelta(seconds=1)), enroll_with(moment), enroll_with(moment)
+    with SystemSession() as s:                       # two from before migration 0035, which do not say which sign-in they came from: the time they were enrolled counts
+        for device_id, at in ((lost, moment - timedelta(days=20)), (since, moment + timedelta(hours=1))):
+            s.execute(update(AppDevice).where(AppDevice.id == uuid.UUID(device_id)).values(signed_in_at=None, created_at=at))
+        s.commit()
+    fake.ref.sign_out(fake.people[world.people["a-user"]], moment)
+    assert pull(fake).ok
+    assert [state(d) for d in (thiefs, mine, lost, since)] == ["signed_out", "active", "signed_out", "active"]

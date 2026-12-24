@@ -28,7 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
-    "0035": (set(), {("person", "signed_out_before")}, set()),
+    "0035": (set(), {("person", "signed_out_before"), ("app_device", "signed_in_at"), ("sync_state", "keeps_sign_outs")}, set()),
     "0034": ({"button_layout", "button_setting", "phone_buttons"}, set(), set()),
     "0033": ({"yealink_connection", "yealink_device", "yealink_move"}, {("phone", "vendor"), ("phone", "provision")}, set()),
     "0032": (set(), set(), set()),

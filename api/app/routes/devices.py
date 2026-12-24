@@ -399,7 +399,7 @@ def enroll_device(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depend
     if refusal:
         raise _refusal(refusal)
     d = AppDevice(id=uuid.uuid4(), tenant_id=ctx.tenant_id, phone_system_id=pub.ps.id, user_key=body.user_key, site_id=uuid.UUID(user.site),
-                  person_id=ctx.who.id, enrolled_via="photonid", public_key=body.public_key, key_sha256=sha, key_alg=body.key_alg,
+                  person_id=ctx.who.id, enrolled_via="photonid", signed_in_at=ctx.who.signed_in_at, public_key=body.public_key, key_sha256=sha, key_alg=body.key_alg,
                   platform=body.platform, model=body.model, app_version=body.app_version, label=body.label)
     _wake(d, body.push)
     db.add(d)

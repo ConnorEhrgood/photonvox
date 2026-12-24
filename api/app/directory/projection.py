@@ -94,10 +94,12 @@ class DbProjection(Projection):
         return state
 
     def get_cursor(self) -> int:
-        return int(self._state().cursor)
+        state = self._state()
+        return int(state.cursor) if state.keeps_sign_outs else 0        # (models.py: 0 is "from the beginning")
 
     def set_cursor(self, cursor: int) -> None:
-        self._state().cursor = cursor
+        state = self._state()
+        state.cursor, state.keeps_sign_outs = cursor, True
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -158,7 +160,7 @@ class DbProjection(Projection):
         if not row.active:
             hooks.person_removed(self.db, pid)        # their links end and their devices are signed out (idempotent)
         elif row.signed_out_before != before:
-            hooks.person_signed_out(self.db, pid)     # a lost phone stops ringing, and can call nobody
+            hooks.person_signed_out(self.db, pid, row.signed_out_before)     # a lost phone stops ringing, and can call nobody
 
     def _set_flags(self, row: Person, is_staff: bool, is_platform_admin: bool) -> None:
         """Staff and platform admin come from the directory only. A change is audited: it widens or narrows what someone may do across every

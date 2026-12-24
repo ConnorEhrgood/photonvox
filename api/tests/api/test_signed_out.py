@@ -3,10 +3,10 @@ renewing the tokens of a browser or phone that was signed in, whatever is done t
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db import SystemSession
-from app.models import Person
+from app.models import Person, SyncState
 from photonid_directory_client.testing import sign_in_claims
 from tests.api.conftest import pull, token_for
 
@@ -72,3 +72,27 @@ def test_whoever_was_also_disabled_reads_that(client, world, fake):
     fake.remove_person(world.people[WHO])
     assert pull(fake).ok
     assert client.get("/me", headers=signed_in(WHO, now() - timedelta(minutes=5))).status_code == 403
+
+
+def test_a_copy_pulled_by_the_release_before_this_one_gets_the_moments(client, world, fake):
+    """The release before this one pulled the person and dropped the moment, and the directory does not send them again: the first pull of this release starts from the
+    beginning. Without that, whoever was signed out before a product was updated stayed signed in there."""
+    fake.ref.sign_out(fake.people[world.people[WHO]])
+    assert pull(fake).ok
+    with SystemSession() as s:
+        s.execute(update(Person).values(signed_out_before=None))
+        s.execute(update(SyncState).values(keeps_sign_outs=False))
+        s.commit()
+    old, last = signed_in(WHO, now() - timedelta(hours=1), renewed=now()), sync_state()[0]
+    assert client.get("/me", headers=old).status_code == 200
+    assert pull(fake).ok and held(WHO) is not None and client.get("/me", headers=old).status_code == 401
+    assert sync_state() == (last, True) and last > 0                               # once, and from then on only what is new
+    with SystemSession() as s:
+        s.execute(update(Person).values(signed_out_before=None))
+        s.commit()
+    assert pull(fake).ok and held(WHO) is None
+
+
+def sync_state() -> tuple:
+    with SystemSession() as s:
+        return tuple(s.execute(select(SyncState.cursor, SyncState.keeps_sign_outs)).one())

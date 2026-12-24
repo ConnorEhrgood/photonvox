@@ -112,6 +112,9 @@ class SyncState(Base):
     __tablename__ = "sync_state"
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     cursor: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Whether the whole copy was pulled by a release that keeps `signed_out_before`. An older one dropped it, and the directory sends a person again only when something about
+    # them changes: so until this is true the copy is pulled from the beginning (get_cursor).
+    keeps_sign_outs: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     last_pull_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[Optional[str]] = mapped_column(Text)
@@ -459,6 +462,8 @@ class AppDevice(Base):
     ring_problems: Mapped[List[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     ring_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # When the sign-in it was enrolled with was made ("signed out everywhere" ends the ones from before the moment); None: paired, or enrolled before migration 0035.
+    signed_in_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revoked_reason: Mapped[str] = mapped_column(String(20), default="")          # '' while active, else one of REVOKED_REASONS

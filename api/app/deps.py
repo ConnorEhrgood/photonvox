@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -16,7 +17,7 @@ from app.models import Access, Person, Tenant, utcnow
 from app.oidc import TokenError, TokenVerifier, default_verifier
 from app.sync import DirectoryFactory, resolve
 from app.throttle import Throttle
-from photonid_directory_client import DirectoryClient, DirectoryError, is_signed_out
+from photonid_directory_client import DirectoryClient, DirectoryError, is_signed_out, signed_in_at
 from photonid_directory_client.projection import Projection
 
 
@@ -50,6 +51,7 @@ class Who:
     email: str
     is_staff: bool              # Photon staff: the platform pages, and seeing across organizations
     is_platform_admin: bool     # the directory's platform administrator: Photon staff who may also spend its money and take a 911 registration away
+    signed_in_at: Optional[datetime] = None     # when the sign-in behind their token was made (not the token: that one is renewed)
 
     @property
     def label(self) -> str:
@@ -153,7 +155,8 @@ def _person(claims: Dict[str, Any], db: Session, directory: Optional[DirectoryFa
         raise _unauthorized("You were signed out. Sign in again.")
     staff = bool(person.is_staff)          # from the directory only (decided 2026-11-13; the PLATFORM_ADMIN_SUBS fallback was removed 2026-11-14)
     rls.as_person(db, person.id, staff)
-    return Who(person.id, sub, person.name, person.email, staff, bool(person.is_platform_admin))
+    made = signed_in_at(claims)
+    return Who(person.id, sub, person.name, person.email, staff, bool(person.is_platform_admin), datetime.fromtimestamp(made, timezone.utc) if made is not None else None)
 
 
 def platform_admin(who: Who = Depends(current_person)) -> Who:
