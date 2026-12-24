@@ -345,6 +345,14 @@ describe('users', () => {
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2)
   })
 
+  it('an import starts at a site the phone system has, whatever the alphabet says', async () => {
+    const main = { emergency_location: 'main', emergency_number: '+17245550100', caller_id: '+17245550100' }
+    renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: PS({ draft: { ...PS().draft, sites: { s1: main } } }), [`GET ${B}/sites`]: [SITES[1], SITES[0]] } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Import users' }))
+    expect(await screen.findByLabelText('Default site')).toHaveValue('s1')
+    expect(screen.getByLabelText('Site, row 1')).toHaveValue('s1')
+  })
+
   it('someone limited to some sites imports at theirs, and is not offered a ring group', async () => {
     const { calls } = renderApp(<UsersPage />, { me: meWith({ ...OWNER, role: 'admin', scope: { sites: ['s2'] } }), routes: { [`GET ${B}/phone-system`]: PS(), [`GET ${B}/sites`]: SITES,
       [`POST ${B}/phone-system/import`]: { rows: [], ready: 1 } } })

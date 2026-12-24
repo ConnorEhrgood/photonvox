@@ -216,7 +216,7 @@ function ImportModal({ draft, all, read, onClose, onDone }: { draft: Draft; all:
   const groups = 'all' in scope ? Object.keys(draft.groups ?? {}) : []          // a ring group is the whole organization's (as in Add user)
   const sites = useMemo(() => all.filter((x) => reaches(scope, x.id)), [all, scope])
   const [picked, setPicked] = useState('')
-  const site = picked || (sites[0]?.id ?? '')
+  const site = picked || ((sites.find((x) => draft.sites?.[x.id]) ?? sites[0])?.id ?? '')          // one the phone system has: people at another stop the publish
   const [chosen, setGroup] = useState(groups.includes('everyone') ? 'everyone' : '')
   const group = groups.includes(chosen) ? chosen : ''
   const [busy, setBusy] = useState(false)
