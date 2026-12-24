@@ -10,8 +10,12 @@ from fastapi import HTTPException, Request, status
 
 
 def client_key(request: Request) -> str:
-    """Who a request counts against. An IPv6 address is a whole /64 (a home or a carrier hands one person 2^64 of them), so group by prefix."""
-    host = request.client.host if request.client else "unknown"
+    """Who a request counts against."""
+    return near(request.client.host if request.client else "unknown")
+
+
+def near(host: str) -> str:
+    """An address as one place: an IPv6 address is a whole /64 (a home or a carrier hands one person 2^64 of them), so group by prefix."""
     try:
         ip = ipaddress.ip_address(host.split("%")[0])
     except ValueError:
@@ -57,6 +61,12 @@ class Throttle:
                 return False
             q.append(now)
             return True
+
+    def full(self, key: str) -> bool:
+        """Whether the key has used up its limit, without counting this look."""
+        with self._lock:
+            now = self.clock()
+            return sum(now - t <= self.window_s for t in self.hits.get(key, ())) >= self.limit
 
     def check(self, request: Request) -> None:
         if not self.allow(client_key(request)):

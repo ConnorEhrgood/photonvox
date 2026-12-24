@@ -30,8 +30,8 @@ from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, platform_admin, require, tenant_ctx
 from app.engine import service
 from app.gdms.client import colon
-from app.models import Phone, YealinkConnection, YealinkDevice, utcnow
-from app.phones import rules, yealink
+from app.models import Phone, PhoneSystem, YealinkConnection, YealinkDevice, utcnow
+from app.phones import enroll, rules, yealink
 from app.phones.provider import YEALINK
 from app.routes import phones as shared
 from app.routes.phones import ENROLL, Assign, EnrollIn
@@ -42,7 +42,9 @@ from app.yealink import access, catalog, deliver
 PHONES_MAX = 200                # in one list
 SERIAL = re.compile(r"^[0-9A-Z]{8,24}$")          # Yealink's may be digits only (1106312113402006 in its own reference), unlike Grandstream's
 SPACES = re.compile(r"[\s -]")
-# Addresses nobody has, per caller: finding one by trying is hopeless, this only keeps somebody who tries from filling the log and the database's time.
+# What isn't here for a caller, per place: after so many a minute the answer says "too many". It guards nothing by itself (an address can't be found by trying, and
+# MAC addresses at a move address are limited where they are looked up: deliver.guesses), and it never stands before a phone's own file: a whole building of
+# phones is one caller.
 unknown = Throttle(limit=60, window_s=60)
 CONFIRM_REDIRECT = ("Confirm that these phones are new, or that their owner and the provider they come from agree to the move: Yealink takes a phone away from "
                     "the provider that has it when it is entered here.")
@@ -101,6 +103,9 @@ class PhonesIn(BaseModel):
     phones: List[PhoneIn] = Field(min_length=1, max_length=PHONES_MAX)
     location_confirmed: bool = False    # as for every phone: it will be at the site's validated 911 address
     redirect_confirmed: bool = False    # new phones, or the owner and the previous provider agree: they may be entered at Yealink's redirect service
+    # A phone that was removed here lately may come over from its old address by itself. Not for one that was lost, or whose address somebody else may know: that
+    # person would be told the new one.
+    follow_confirmed: bool = False
     check: bool = False                 # only say what is wrong
 
 
@@ -114,6 +119,7 @@ class Row:
         self.model = catalog.clean_model(given.model)
         self.assign, self.name, self.extension = given.assign or Assign(kind="none"), "", ""
         self.address = ""               # where a 911 call from it would send help: what the person confirms
+        self.was_here = False           # removed here lately, and still looking at its old address
         self.refusal: Optional[rules.Refusal] = None
 
     def refuse(self, code: str, detail: str, http: int = 422) -> None:
@@ -122,13 +128,16 @@ class Row:
     def json(self) -> Dict[str, Any]:
         _http, code, detail = self.refusal or (0, "", "")
         return {"mac": colon(self.mac) if self.mac else self.given.mac.strip(), "serial": self.serial, "model": self.model, "name": self.name, "extension": self.extension,
-                "address": self.address, "ok": not code, "code": code, "detail": detail, "warnings": shared._warnings(self.mac, YEALINK) if self.mac else []}
+                "address": self.address, "was_here": self.was_here, "ok": not code, "code": code, "detail": detail, "warnings": shared._warnings(self.mac, YEALINK) if self.mac else []}
 
 
 def _read(db: Session, ctx: Ctx, f: Any, body: PhonesIn) -> List[Row]:
     """Every row of the list judged by the same rules as one phone added alone, and by what only a list can get wrong."""
     people = {u.extension: k for k, u in f.doc.users.items()} if f.doc is not None else {}
     rows, seen = [Row(p) for p in body.phones], set()
+    with SystemSession() as s:
+        for r in rows:
+            r.was_here = bool(r.mac) and deliver.was_here(s, ctx.tenant_id, r.mac, utcnow())
     for r in rows:
         if not r.mac:
             r.refuse("bad_mac", "That is not a MAC address (12 letters A–F and digits).")
@@ -181,7 +190,8 @@ def add_phones(body: PhonesIn, background: BackgroundTasks, ctx: Ctx = Depends(r
     placed = []
     for r in rows:
         one = EnrollIn(site_id=body.site_id, mac=r.mac, serial=r.serial, assign=r.assign, location_confirmed=body.location_confirmed)
-        placed.append(shared.place(db, ctx, f, one, r.mac, r.serial, YEALINK, r.model, {"rps_ok": body.redirect_confirmed}))
+        placed.append(shared.place(db, ctx, f, one, r.mac, r.serial, YEALINK, r.model,
+                                   {"rps_ok": body.redirect_confirmed, "follows": r.was_here and body.follow_confirmed}))
     db.commit()
     background.add_task(_run_all, [e.id for _p, e in placed if e.wait_version is None], None, connect)
     return {**out, "phones": [shared._view(p, f.doc, e) for p, e in placed]}
@@ -193,8 +203,17 @@ class UserIn(BaseModel):
     location_confirmed: bool = False
 
 
+def _open_device(s: Session, p: Phone) -> YealinkDevice:
+    """The phone's own address, while it has one: not before it is added, and not once its removal began (one that stopped halfway included)."""
+    device = s.get(YealinkDevice, p.id)
+    if device is None or device.closed_at is not None or p.state != "ready":
+        raise _bad("no_address", "This phone has no address now: it is still being added, or its removal has begun.", status.HTTP_409_CONFLICT)
+    return device
+
+
 @router.put("/phones/{phone_id}/user")
-def set_user(phone_id: uuid.UUID, body: UserIn, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def set_user(phone_id: uuid.UUID, body: UserIn, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
+             connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """The person of a phone that has none yet. Its file holds their line from now on, so the phone has it the next time it looks for settings."""
     p = _phone(db, ctx, phone_id)
     db.refresh(p, with_for_update=True)
@@ -204,7 +223,14 @@ def set_user(phone_id: uuid.UUID, body: UserIn, ctx: Ctx = Depends(require(ENROL
     f = shared._Site(db, ctx, p.site_id, YEALINK)
     choice, address, own = shared.choice_of(db, ctx, f, p.site_id, Assign(kind="user", user=body.user))
     shared._refuse(rules.enroll_refusal(f.facts, False, choice, body.location_confirmed))
-    p.user_key, p.extension, p.status_due_at = body.user, f.doc.users[body.user].extension, utcnow()
+    extension = f.doc.users[body.user].extension
+    with SystemSession() as s:
+        _open_device(s, p)
+        try:                                        # asked now, while somebody is looking: in the night the phone would only be told "later"
+            yealink.password_of(s, s.get(PhoneSystem, p.phone_system_id), extension, connect)
+        except enroll.StepFailed as err:
+            raise _bad(err.code, err.message, status.HTTP_409_CONFLICT) from None
+    p.user_key, p.extension, p.status_due_at = body.user, extension, utcnow()
     audit.record(db, **shared._who(ctx), action="phone.user_set", target_type="phone", target_id=p.id, mac=p.mac, user=body.user, location_confirmed=True,
                  address=address, own_number=own or None)
     db.commit()
@@ -219,9 +245,7 @@ def show_address(phone_id: uuid.UUID, ctx: Ctx = Depends(require(ENROLL, sites=T
     the audit log, and a removal ends them."""
     p = _phone(db, ctx, phone_id)
     with SystemSession() as s:
-        device = s.get(YealinkDevice, p.id)
-        if device is None or device.closed_at is not None or p.state != "ready":
-            raise _bad("no_address", "This phone has no address to show: it is still being added, or it is being removed.", status.HTTP_409_CONFLICT)
+        device = _open_device(s, p)
         home, admin = access.home(device), crypto.unseal(device.admin_password_sealed)
     audit.record(db, **shared._who(ctx), action="phone.address_shown", target_type="phone", target_id=p.id, mac=p.mac)
     db.commit()
@@ -252,6 +276,8 @@ def redirect(phone_id: uuid.UUID, body: RedirectIn, background: BackgroundTasks,
         raise _bad("bad_serial", "Yealink's redirect service needs the phone's serial number: the S/N on its label.")
     if p.state != "ready":
         raise _bad("busy", "This phone is still being added or removed.", status.HTTP_409_CONFLICT)
+    with SystemSession() as s:
+        _open_device(s, p)
     p.serial = serial
     yealink.note(p, rps_ok=True)
     audit.record(db, **shared._who(ctx), action="phone.redirect_confirmed", target_type="phone", target_id=p.id, mac=p.mac)
@@ -266,6 +292,7 @@ class MoveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     site_id: uuid.UUID
     days: int = Field(7, ge=1, le=access.MOVE_DAYS_MAX)
+    networks: str = Field("", max_length=400)       # the site's internet address, or several: phones are answered there only. "": the first phone's is taken
 
 
 def _site(db: Session, ctx: Ctx, site_id: uuid.UUID) -> uuid.UUID:
@@ -287,7 +314,8 @@ def _move_view(db: Session, ctx: Ctx, site_id: uuid.UUID) -> Dict[str, Any]:
         user = shared._user_view(doc, p.user_key)
         state = "working" if p.registered else "here" if p.online_at is not None else "told" if p.id in handed else "waiting"
         out.append({"id": str(p.id), "mac": colon(p.mac), "model": p.model, "name": user["name"] if user else "", "extension": user["extension"] if user else "", "state": state})
-    return {"open": move is not None, "until": move.expires_at.isoformat() if move is not None else None, "phones": out}
+    return {"open": move is not None, "until": move.expires_at.isoformat() if move is not None else None,
+            "networks": [n.removesuffix("/32") for n in move.networks] if move is not None else [], "phones": out}
 
 
 @router.get("/move")
@@ -299,10 +327,14 @@ def get_move(site_id: uuid.UUID = Query(), ctx: Ctx = Depends(require(ENROLL, si
 def open_move(body: MoveIn, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Opens it (and closes the one that was open). The address, name and password are shown this once."""
     site_id = _site(db, ctx, body.site_id)
+    try:
+        networks = access.read_networks(body.networks)
+    except ValueError as err:
+        raise _bad("bad_network", str(err)) from None
     with SystemSession() as s:
-        _row, home = access.open_move(s, ctx.tenant_id, site_id, body.days, ctx.who.id, ctx.who.label)
+        _row, home = access.open_move(s, ctx.tenant_id, site_id, body.days, ctx.who.id, ctx.who.label, networks)
         s.commit()
-    audit.record(db, **shared._who(ctx), action="yealink.move_opened", target_type="site", target_id=site_id, days=body.days)
+    audit.record(db, **shared._who(ctx), action="yealink.move_opened", target_type="site", target_id=site_id, days=body.days, one_place=bool(networks))
     db.commit()
     return {**_move_view(db, ctx, site_id), "url": home.url, "username": home.username, "password": home.password}
 

@@ -22,6 +22,7 @@ Nothing here can reset the phone itself: it clears its own line when it next loo
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
@@ -43,7 +44,8 @@ NIGHT = range(1, 5)             # the hours, at the phone's site, in which it ma
 OFF = "Yealink phones are not switched on here yet. Ask Photon."
 # What the page says of the redirect service (`phone.provision.rps`).
 RPS_WORDS = {
-    "registered": "Yealink's redirect service sends this phone here when it is new, or after a factory reset.",
+    "registered": "Yealink's redirect service sends this phone here when it is new, or after a factory reset. Some older phones then ask for a PIN on their screen: ask "
+                  "Photon for it.",
     "waiting": "Yealink's redirect service did not answer. PhotonVox tries again by itself.",
     "no_account": "Photon has no account at Yealink's redirect service yet, so the phone has to be told its address.",
     "no_serial": "Add its serial number to enter it at Yealink's redirect service. Until then the phone has to be told its address.",
@@ -89,6 +91,19 @@ def _published_user(db: Session, ps: PhoneSystem, phone: Phone) -> Any:
     return user
 
 
+def nobodys(db: Session, phone: Phone) -> bool:
+    """Whether the phone would have no line now: nobody was chosen for it, or its person is not in the published phone system."""
+    return _published_user(db, db.get(PhoneSystem, phone.phone_system_id), phone) is None
+
+
+def password_of(db: Session, ps: PhoneSystem, extension: str, connect: service.Connect) -> str:
+    """The extension's password, as for a Grandstream phone. StepFailed when it can't be read, in words of this phone and not of GDMS."""
+    try:
+        return enroll.sip_password(db, ps, extension, connect)
+    except enroll.StepFailed as err:
+        raise enroll.StepFailed(err.code, err.message.replace("set up a GDMS account for it", "set up a phone on it"), err.retry) from None
+
+
 def facts(db: Session, phone: Phone, device: YealinkDevice, agent: catalog.Agent, connect: service.Connect, now: datetime) -> files.Phone:
     """Everything the phone's own file says, as it is now. A phone without a user, or whose user left the phone system, gets no line. StepFailed when the
     extension's password can't be read (the engine doesn't answer): the phone then keeps the settings it has."""
@@ -98,7 +113,7 @@ def facts(db: Session, phone: Phone, device: YealinkDevice, agent: catalog.Agent
     line = None
     if user is not None:
         sip = db.get(PbxInstance, ps.instance_id).sip_access or {}
-        line = files.Line(extension=user.extension, name=user.name, password=enroll.sip_password(db, ps, user.extension, connect), server=ps.domain_name,
+        line = files.Line(extension=user.extension, name=user.name, password=password_of(db, ps, user.extension, connect), server=ps.domain_name,
                           port=int(sip.get("port") or 5060), transport=str(sip.get("transport") or "udp"), proxy=str(sip.get("outbound_proxy") or ""),
                           voicemail=user.voicemail)
     return files.Phone(mac=phone.mac, home=access.home(device), admin_password=crypto.unseal(device.admin_password_sealed), model=agent.model or phone.model,
@@ -107,22 +122,38 @@ def facts(db: Session, phone: Phone, device: YealinkDevice, agent: catalog.Agent
 
 # ---- the redirect service ----
 
+ASK_AGAIN_S = 120                       # when Yealink's service didn't answer, nobody asks it for this long: the worker has one thread, and every phone's status is on it
+_silent = {"until": 0.0}
+
+
 def register(db: Session, phone: Phone) -> None:
     """The phone entered at Yealink's redirect service, or why not, noted on the phone. Only when somebody confirmed that it may be (`rps_ok`): entering a phone
-    there can take it away from the provider that has it now (app/yealink/rps.py). Never raises: nothing depends on it."""
-    client = rps.client(db)
-    state = "no_account" if client is None else "not_confirmed" if not (phone.provision or {}).get("rps_ok") else "no_serial" if not phone.serial else ""
-    if state:
-        return note(phone, rps=state, rps_words=RPS_WORDS[state])
-    home = access.home(access.make_device(db, phone))
+    there can take it away from the provider that has it now (app/yealink/rps.py). **Never raises**, whatever that service answers: nothing depends on it, and
+    the round that calls this is the one that looks after everybody's phones, Grandstream's too."""
+    device = access.make_device(db, phone)
+    if not access.on() or device.closed_at is not None:         # no address to give, or none any more
+        return
     try:
+        client = rps.client(db)
+        state = "no_account" if client is None else "not_confirmed" if not (phone.provision or {}).get("rps_ok") else "no_serial" if not phone.serial else ""
+        if state:
+            return note(phone, rps=state, rps_words=RPS_WORDS[state])
+        if time.monotonic() < _silent["until"]:
+            return note(phone, rps="waiting", rps_words=RPS_WORDS["waiting"])
+        home = access.home(device)
         client.add(phone.mac, phone.serial, home.url, home.username, home.password, "PhotonVox")          # type: ignore[union-attr]
-        note(phone, rps="registered", rps_words=RPS_WORDS["registered"])
+        note(phone, rps="registered", rps_words=RPS_WORDS["registered"], rps_held=True)
         _answered(db, "")
     except rps.RpsError as err:
         log.warning("phone %s: Yealink %s (%s)", phone.id, err.code, "transient" if err.transient else "refused")
-        note(phone, rps="waiting" if err.transient else "refused", rps_words=RPS_WORDS["waiting"] if err.transient else err.sentence())
-        _answered(db, err.sentence() if err.transient or err.code in ("900401", "900403") else "")
+        note(phone, rps="waiting" if err.transient else "refused", rps_words=RPS_WORDS["waiting"] if err.transient else err.advice())
+        _answered(db, err.advice() if err.transient or err.code in ("900401", "900403") else "")
+    except Exception as err:  # noqa: BLE001 - an answer of a shape its reference doesn't show (never run against the real service)
+        log.warning("phone %s: Yealink's answer could not be read (%s)", phone.id, type(err).__name__)
+        note(phone, rps="waiting", rps_words=RPS_WORDS["waiting"])
+        _answered(db, "Yealink's redirect service gave an answer PhotonVox can't read.")
+    if phone.provision["rps"] == "waiting":
+        _silent["until"] = time.monotonic() + ASK_AGAIN_S
 
 
 def _answered(db: Session, problem: str) -> None:
@@ -148,7 +179,7 @@ class _Session:
         mark("published")
         user = enroll._user(db, ps, phone)
         if user is not None:
-            enroll.sip_password(db, ps, user.extension, connect)
+            password_of(db, ps, user.extension, connect)
             phone.extension = user.extension
             mark("account")
         access.make_device(db, phone)
@@ -189,7 +220,8 @@ class _Session:
         if "credential_done" not in done:
             retire.credential(db, e, ps, phone, None, connect, leave, mark, who)
         # The rest changes nothing when it is done again, so it is never skipped.
-        client = rps.client(db) if (phone.provision or {}).get("rps") in ("registered", "waiting") else None
+        entered = (phone.provision or {}).get("rps_held") or (phone.provision or {}).get("rps") == "waiting"      # held: whatever a later try came to
+        client = rps.client(db) if entered else None
         if client is not None:
             client.delete(phone.mac)                # ProviderError: tried again like any step; everything that matters is done
         mark("redirect_removed")

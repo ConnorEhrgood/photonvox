@@ -307,6 +307,21 @@ def test_an_orders_list_is_entered_before_the_phones_arrive_and_gets_its_people_
     assert put(user="u-ben-office", location_confirmed=True).json()["detail"]["code"] == "has_user"
 
 
+def test_a_phone_gets_no_person_it_could_not_get_a_line_for(client, world, published, on, monkeypatch):
+    """Said now, while somebody is looking: in the night the phone would only be told "later", and nobody would know why it has no line."""
+    pid = added(client, world, {"mac": MAC})
+    put = lambda: client.put(f"/tenants/{world.a}/yealink/phones/{pid}/user", headers=auth("tech"), json={"user": "u-ada-front", "location_confirmed": True})      # noqa: E731
+    why = "PhotonVox cannot read it, so it cannot set up a GDMS account for it. Ask Photon."
+    with monkeypatch.context() as m:
+        m.setattr(enroll, "sip_password", lambda *a: (_ for _ in ()).throw(enroll.StepFailed("no_credential", why)))
+        r = put()
+        assert (r.status_code, r.json()["detail"]) == (409, {"code": "no_credential", "detail": "PhotonVox cannot read it, so it cannot set up a phone on it. Ask Photon."})
+    change(YealinkDevice, pid, closed_at=utcnow())                  # its removal stopped halfway: it will never be given a line again
+    assert put().json()["detail"]["code"] == "no_address" and phone_row(pid).user_key is None
+    r = client.post(f"/tenants/{world.a}/yealink/phones/{pid}/redirect", headers=auth("tech"), json={"confirmed": True, "serial": SN})
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "no_address")
+
+
 # ---- the files, and who gets them ----
 
 def test_only_the_phones_own_name_and_password_open_its_address(client, world, published, on):
@@ -511,22 +526,76 @@ def test_a_removed_phone_that_never_comes_back_is_forgotten_after_a_month(client
     assert fetch(client, home).status_code == 404
 
 
-def test_a_phone_added_again_is_sent_on_from_its_old_address(client, world, published, on):
+def here_before(client, world, mac=MAC, **over):
+    return add(client, world, for_ada(mac), check=True, **over).json()["rows"][0]["was_here"]
+
+
+def test_a_phone_added_again_is_sent_on_from_its_old_address_when_somebody_says_so(client, world, published, on):
     old = added(client, world)
     was = address(client, world, old)
     fetch(client, was)
     remove(client, world, old)
-    new = added(client, world, for_ada(extension="101"))
+    assert here_before(client, world) is True and here_before(client, world, MAC2) is False
+    new = added(client, world, for_ada(extension="101"), follow_confirmed=True)
     now_at = address(client, world, new)
     assert now_at["url"] != was["url"]
     assert "overwrite_mode = 0" in fetch(client, was, "001565abcdef.boot").text
     r = fetch(client, was)
     assert value(r, "static.auto_provision.server.url") == now_at["url"] and "account.1" not in r.text and "phone.files_sent_on" in actions()
+    with SystemSession() as s:                                      # only one is told, as at a move address
+        asked = deliver.Asked(was["url"].split("/")[-2], "001565abcdef.cfg", basic(was), UA, "198.51.100.77")
+        assert deliver._leaving(s, s.get(YealinkDevice, uuid.UUID(old)), s.get(Phone, uuid.UUID(old)), "cfg", asked.address, utcnow()).body == files.cleared()
+        s.rollback()
+        s.execute(text("update phone set tenant_id = :b where id = :i"), {"b": world.b, "i": new})       # and only in the same organization
+        assert deliver._home_again(s, s.get(Phone, uuid.UUID(old)), "testclient") is None
+        s.rollback()
+        assert deliver._home_again(s, s.get(Phone, uuid.UUID(old)), "testclient") is not None
+        s.rollback()
     assert value(fetch(client, now_at), "account.1.user_name") == "101"
-    with SystemSession() as s:                                      # only in the same organization: elsewhere, the old address just clears it
-        s.execute(text("update phone set tenant_id = :b where id = :i"), {"b": world.b, "i": new})
-        s.commit()
-    assert fetch(client, was).text == files.cleared()
+    assert fetch(client, was).text == files.cleared()               # it has moved: whoever asks there now is told nothing
+
+
+def test_removing_a_phone_and_adding_it_again_shuts_out_whoever_knows_its_address(client, world, published, on):
+    """Somebody got hold of a phone's address, by asking first at a move address, say. Its removal ends the password, and adding it again must not lead them to the new one."""
+    old = added(client, world)
+    was = address(client, world, old)
+    fetch(client, was)
+    remove(client, world, old)
+    new = added(client, world)                                      # nobody said that it may come over by itself
+    assert "overwrite_mode = 1" in fetch(client, was, "001565abcdef.boot").text
+    r = fetch(client, was)
+    assert r.text == files.cleared() and address(client, world, new)["url"] not in r.text and "phone.files_sent_on" not in actions()
+    assert phone_row(new).provision["follows"] is False
+
+
+def test_a_phone_that_cleared_itself_or_was_never_here_can_not_come_over(client, world, published, on):
+    first = added(client, world)
+    remove(client, world, first)
+    assert here_before(client, world) is False                      # it never was
+    second = added(client, world)
+    home = address(client, world, second)
+    fetch(client, home)
+    remove(client, world, second)
+    fetch(client, home)
+    change(YealinkDevice, second, cleared_at=utcnow() - timedelta(minutes=11))
+    assert here_before(client, world) is False
+    new = added(client, world, follow_confirmed=True)
+    assert phone_row(new).provision["follows"] is False
+
+
+def test_a_file_that_was_being_written_when_the_removal_began_is_not_given(client, world, published, on, monkeypatch):
+    """The engine can take seconds to say a password: what it says then may be the new one, which the phone that is leaving must never have."""
+    pid = added(client, world)
+    home = address(client, world, pid)
+    real = steps.facts
+
+    def slow(*a):
+        out = real(*a)
+        change(YealinkDevice, pid, closed_at=utcnow())
+        return out
+    monkeypatch.setattr(steps, "facts", slow)
+    r = fetch(client, home)
+    assert r.status_code == 503 and sip_password_of(world) not in r.text and device(pid).first_fetch_at is None
 
 
 def test_a_shared_extension_keeps_its_password_and_the_answer_says_so(client, world, published, on):
@@ -693,6 +762,55 @@ def test_a_service_that_does_not_answer_is_asked_again_by_itself(client, world, 
     assert phone_row(pid).state == "removed"
 
 
+def test_a_silent_service_costs_one_wait_and_not_one_for_every_phone(client, world, published, on, cloud, connect):
+    """The worker has one thread, and every customer's phones are looked after on it."""
+    cloud.down = True
+    asked = []
+    real = rps.RpsClient._send
+    rps_send = lambda self, *a: (asked.append(a[1]), real(self, *a))[1]      # noqa: E731
+    import unittest.mock
+    with unittest.mock.patch.object(rps.RpsClient, "_send", rps_send):
+        added(client, world, for_ada(), for_ada(MAC2, serial="803050E072200145", extension="101"), {"mac": MAC3, "serial": SN}, redirect_confirmed=True)
+        look(connect)
+        assert asked == ["token"]
+        cloud.down, steps._silent["until"] = False, 0.0             # two minutes later
+        look(connect)
+    assert len(cloud.devices) == 3
+
+
+def test_an_answer_nobody_expected_stops_nothing(client, world, published, on, cloud, connect, monkeypatch):
+    """The client is written from a document. Whatever the real service says, the round that looks at everybody's phones goes on."""
+    monkeypatch.setattr(rps.RpsClient, "add", lambda *a: [][0])
+    pid = added(client, world, redirect_confirmed=True)
+    got = card(client, world, pid)
+    assert got["state"] == "ready" and got["yealink"]["redirect"] == "waiting"
+    steps._silent["until"] = 0.0
+    assert look(connect) == 1 and "can't read" in client.get("/platform/yealink", headers=auth("staff")).json()["last_error"]
+
+
+def test_nothing_is_entered_for_a_phone_without_an_address(client, world, published, on, cloud, connect, monkeypatch):
+    cloud.down = True
+    pid = added(client, world, redirect_confirmed=True)
+    cloud.down, steps._silent["until"] = False, 0.0
+    monkeypatch.setattr(settings, "yealink_phones", "off")          # the files' name may be gone too
+    look(connect)
+    monkeypatch.setattr(settings, "yealink_phones", "on")
+    change(YealinkDevice, pid, closed_at=utcnow())                  # its removal stopped halfway
+    look(connect)
+    assert cloud.devices == {}
+
+
+def test_what_was_entered_once_is_taken_out_whatever_a_later_try_came_to(client, world, published, on, cloud):
+    pid = added(client, world, redirect_confirmed=True)
+    cloud.forbidden = True
+    r = client.post(f"/tenants/{world.a}/yealink/phones/{pid}/redirect", headers=auth("tech"), json={"confirmed": True})
+    assert r.status_code == 202 and card(client, world, pid)["yealink"]["redirect"] == "refused"
+    assert "contact Photon" in card(client, world, pid)["yealink"]["redirect_words"]      # nobody is told of this by itself, so it doesn't say so
+    cloud.forbidden = False
+    remove(client, world, pid)
+    assert phone_row(pid).state == "removed" and cloud.devices == {}
+
+
 def test_yealink_down_for_good_stops_a_removal_with_its_reason(client, world, published, on, cloud, connect):
     pid = added(client, world, redirect_confirmed=True)
     cloud.down = True
@@ -766,6 +884,79 @@ def test_the_first_to_ask_is_the_only_one_it_tells(client, world, move):
     with SystemSession() as s:
         assert deliver.answer(s, asked, utcnow()).status == 404
     assert "phone.files_refused" in actions() and device(pid).handed_address == "testclient"
+
+
+def ask_from(where, home, name="001565abcdef.cfg", ua=UA):
+    with SystemSession() as s:
+        return deliver.answer(s, deliver.Asked(home["url"].split("/")[-2], name, basic(home), ua, where), utcnow())
+
+
+def open_move(client, world, **body):
+    return client.post(f"/tenants/{world.a}/yealink/move", headers=auth("tech"), json={"site_id": world.a1, **body})
+
+
+def test_a_move_address_answers_the_site_only(client, world, move):
+    """The previous provider's files may be read by anybody who knows a MAC address, so the move address may be too. The first phone that is told its address says
+    where the site is; whoever asks from anywhere else after it gets no other phone's."""
+    added(client, world, for_ada(), {"mac": MAC2, "extension": "101"})
+    assert client.get(f"/tenants/{world.a}/yealink/move", params={"site_id": world.a1}, headers=auth("tech")).json()["networks"] == []
+    assert ask_from("203.0.113.7", move, "001565abcdef.boot").status == 200 and move_row(world).networks == []        # asking for the first file says nothing yet
+    assert ask_from("203.0.113.7", move).status == 200
+    for name in ("805ec0a1b2c3.boot", "805ec0a1b2c3.cfg"):
+        assert ask_from("198.51.100.77", move, name, "curl").status == 404
+    assert actions().count("phone.files_refused") == 1
+    assert ask_from("203.0.113.7", move, "805ec0a1b2c3.cfg", "").status == 200
+    assert client.get(f"/tenants/{world.a}/yealink/move", params={"site_id": world.a1}, headers=auth("tech")).json()["networks"] == ["203.0.113.7"]
+
+
+def move_row(world):
+    with SystemSession() as s:
+        return s.execute(select(YealinkMove).where(YealinkMove.closed_at.is_(None))).scalar_one()
+
+
+def test_the_sites_internet_addresses_can_be_named_first(client, world, published, on):
+    added(client, world, for_ada(), {"mac": MAC2, "extension": "101"})
+    r = open_move(client, world, networks="203.0.113.7, 198.51.100.0/29 2001:db8:1:2::5")
+    assert r.status_code == 201 and r.json()["networks"] == ["203.0.113.7", "198.51.100.0/29", "2001:db8:1:2::/64"]
+    home = r.json()
+    assert ask_from("198.51.100.77", home).status == 404 and "phone.files_refused" in actions()       # not even the first
+    assert ask_from("2001:db8:1:2:aaaa::1", home).status == 200
+    assert ask_from("198.51.100.3", home, "805ec0a1b2c3.cfg", "").status == 200 and len(move_row(world).networks) == 3
+    for bad, say in (("nonsense", "not an internet address"), ("192.168.1.20", "inside a building"), ("100.64.1.1", "inside a building"), ("fe80::1", "inside a building"),
+                     ("203.0.0.0/8", "too wide"), ("2001:db8::/32", "too wide"), (" ".join(f"203.0.113.{n}" for n in range(9)), "At most 8")):
+        got = open_move(client, world, networks=bad)
+        assert got.status_code == 422 and got.json()["detail"]["code"] == "bad_network" and say in got.json()["detail"]["detail"], bad
+    assert ask_from("203.0.113.7", home, "805ec0a1b2c3.boot", "").status == 404                        # (told already, elsewhere); and the address that works stayed open
+
+
+def test_a_phone_for_nobody_stays_with_the_provider_that_gives_it_a_line(client, world, move):
+    """Our file for it has no line in it, so it would lose the one it has, and 911 with it."""
+    pid = added(client, world, {"mac": MAC, "serial": SN})
+    assert fetch(client, move, "001565abcdef.boot").status_code == 404 and fetch(client, move).status_code == 404 and device(pid).handed_at is None
+    r = client.put(f"/tenants/{world.a}/yealink/phones/{pid}/user", headers=auth("tech"), json={"user": "u-ada-front", "location_confirmed": True})
+    assert r.status_code == 200 and fetch(client, move).status_code == 200
+
+
+def test_mac_addresses_can_not_be_counted_through_at_a_move_address(client, world, move, monkeypatch):
+    added(client, world)
+    monkeypatch.setattr(deliver.guesses, "limit", 3)
+    for n in range(3):
+        assert ask_from("198.51.100.77", move, f"00156500000{n}.cfg", "").status == 404
+    assert ask_from("198.51.100.77", move, ua="").status == 404 and device_of(MAC).handed_at is None   # right this time, and still nothing
+    assert ask_from("203.0.113.7", move).status == 200                                                 # the site is another place
+
+
+def device_of(mac):
+    with SystemSession() as s:
+        return s.execute(select(YealinkDevice).join(Phone, Phone.id == YealinkDevice.phone_id).where(Phone.mac == mac.replace(":", ""))).scalar_one()
+
+
+def test_an_organization_that_left_moves_no_phones(client, world, move):
+    added(client, world)
+    with SystemSession() as s:
+        s.get(Tenant, uuid.UUID(world.a)).status = "removed"
+        s.commit()
+    assert fetch(client, move).status_code == 404
 
 
 def test_a_move_address_ends(client, world, move):

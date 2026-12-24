@@ -77,6 +77,7 @@ def upgrade() -> None:
         sa.Column("token_hash", sa.String(64), nullable=False),
         sa.Column("username", sa.String(32), nullable=False),
         sa.Column("password_hash", sa.String(64), nullable=False),
+        sa.Column("networks", pg.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
         ts("expires_at", nullable=False),
         ts("closed_at"),
         sa.Column("created_by", uuid_),

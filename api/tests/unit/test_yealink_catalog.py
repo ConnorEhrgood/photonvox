@@ -48,7 +48,7 @@ def test_only_newer_firmware_of_the_same_family(wanted, has, want):
 
 def test_which_phones_a_factory_reset_would_lose():
     assert "too old" in catalog.redirect_problem("T46S", "66.82.0.20") and catalog.redirect_problem("T46S", "66.84.0.121") == ""
-    assert "no longer answers this model" in catalog.redirect_problem("T46G", "28.83.0.120")
+    assert "no longer answers this model" in catalog.redirect_problem("T46G", "28.83.0.120") and "no longer answers" in catalog.redirect_problem("SIP-T54S", "70.84.0.70")
     assert catalog.redirect_problem("T46U", "108.83.0.1") == catalog.redirect_problem("T46S", "") == catalog.redirect_problem("T46S", "28.83.0.1") == ""
 
 

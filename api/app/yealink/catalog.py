@@ -33,7 +33,7 @@ def _table(*rows: Model) -> Dict[str, Model]:
 
 
 MODELS = _table(
-    # The T4 S series: what Citizens Fiber's customers have. Not sold since 2022-03-31.
+    # The T4 S series: what most offices with a Yealink of some years have. Not sold since 2022-03-31.
     Model("T41S", 15, 6, 5, rps_from="66.84.0.121"),
     Model("T42S", 15, 12, 5, rps_from="66.84.0.121"),
     Model("T46S", 27, 16, 9, "EXP40", 6, rps_from="66.84.0.121"),
@@ -71,6 +71,8 @@ MODELS = _table(
     Model("CP960", 0, 1, 0, rps_from="73.84.0.37", kind="conference"),
     Model("CP965", 0, 1, 0, kind="conference"),
 )
+# Older phones the redirect service doesn't answer in any version (docs/YEALINK.md, section 2.3), and that aren't in the table for another reason.
+NO_REDIRECT = ("T19P", "T20P", "T22P", "T26P", "T27P", "T28P", "T32G", "T38G", "T41P", "T49G", "T52S", "T54S", "CP860")
 DECT = re.compile(r"^(W[5-9]\d|W[5-9]\dB|W[5-9]\dDM|W[5-9]\dP|AX\d\d[A-Z]?)$")
 UNKNOWN = Model("", 1, 16, 1)
 MODEL_NAME = re.compile(r"^[A-Z]{1,3}[0-9]{2,3}[A-Z]{0,2}$")
@@ -127,7 +129,7 @@ def newer(wanted: str, has: str) -> bool:
 def redirect_problem(model: str, firmware: str) -> str:
     """Why this phone would be lost after a factory reset, in a sentence, or "": Yealink's redirect service has not answered older firmware since
     2025-10-01 (docs/YEALINK.md, section 2.3), and a phone that was reset asks nobody else where its settings are."""
-    needs = of(model).rps_from
+    needs = "none" if clean_model(model) in NO_REDIRECT else of(model).rps_from
     if needs == "none":
         return "Yealink's redirect service no longer answers this model. After a factory reset, its address has to be typed in by hand."
     has, least = version(firmware), version(needs)

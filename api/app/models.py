@@ -760,6 +760,8 @@ class YealinkMove(Base):
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)         # shown once, when it is opened: only the hashes are kept
     username: Mapped[str] = mapped_column(String(32))
     password_hash: Mapped[str] = mapped_column(String(64))
+    # The site's internet addresses, as networks: only a request from there is answered. The person who opens it names them; else the first phone told here does.
+    networks: Mapped[List[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))

@@ -61,6 +61,10 @@ class RpsError(ProviderError):
     def sentence(self) -> str:
         return UNREACHABLE if self.code is None else KNOWN.get(self.code, GENERIC).replace("Photon has been told", settings.photon_told)
 
+    def advice(self) -> str:
+        """The same where nobody is told by itself: entering a phone is not a change that opens a problem for staff (app/monitor/outbox.py)."""
+        return UNREACHABLE if self.code is None else KNOWN.get(self.code, GENERIC).replace("Photon has been told", "contact Photon")
+
     def gave_up(self) -> Tuple[str, str]:
         return "yealink_unreachable", "PhotonVox could not reach Yealink's redirect service after several tries. Try again in a few minutes."
 

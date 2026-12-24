@@ -3,7 +3,8 @@ give it the fake (tests/fake_telnyx.py) fails here instead of reaching api.telny
 import pytest
 
 from app.carrier import telnyx
-from app.yealink import rps
+from app.phones import yealink as yealink_steps
+from app.yealink import deliver, rps
 
 
 @pytest.fixture(autouse=True)
@@ -28,3 +29,5 @@ def no_real_yealink(monkeypatch):
     def refuse(*_a, **_k):
         raise AssertionError("a test reached the real Yealink network function; give the client tests/fake_yealink.py's transport")
     monkeypatch.setattr(rps, "httpx_transport", refuse)
+    yealink_steps._silent["until"] = 0.0            # (module state, like the worker's process: each test starts without it)
+    deliver.guesses.hits.clear()
