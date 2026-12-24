@@ -20,7 +20,7 @@ from app.db import engine, system_engine
 from app.carrier.service import CarrierError
 from app.models import utcnow
 from app.routes import (alerts, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones,
-                        platform, summary, tenants)
+                        platform, summary, tenants, yealink)
 
 problem = settings.production_safe()
 if problem:
@@ -49,6 +49,9 @@ app.include_router(extensions.router)     # before phones.router: its /phones/{p
 app.include_router(phones.router)
 app.include_router(phones.notify)
 app.include_router(phones.platform)
+app.include_router(yealink.router)
+app.include_router(yealink.files)
+app.include_router(yealink.platform)
 
 # Every verb the web app uses; a verb missing here fails in the browser only, as a preflight the API never answers.
 CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]

@@ -26,6 +26,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, Callable, ContextManager, Dict, List, Literal, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -82,8 +83,14 @@ def _desk_phones(db: Session, ps: PhoneSystem, sites: Set[str]) -> List[phone_le
     rows = db.execute(select(Phone).where(Phone.tenant_id == ps.tenant_id, Phone.phone_system_id == ps.id, Phone.state != "removed")
                       .order_by(Phone.created_at)).scalars()
     return [phone_level.DeskPhone(str(p.id), p.user_key, str(p.site_id), colon(p.mac), p.model or (p.gdms or {}).get("model") or "", p.state,
-                                  (p.gdms or {}).get("status") or "unknown", (p.gdms or {}).get("firmware") or "", p.gdms_checked_at,
-                                  bool(p.adopted), p.error or "") for p in rows if str(p.site_id) in sites]
+                                  (p.gdms or {}).get("status") or "unknown", (p.gdms or p.provision or {}).get("firmware") or "", p.gdms_checked_at,
+                                  bool(p.adopted), p.error or "", p.vendor, _seen(p)) for p in rows if str(p.site_id) in sites]
+
+
+def _seen(p: Phone) -> Optional[datetime]:
+    """When a Yealink phone last fetched its settings (app/yealink/deliver.py)."""
+    at = (p.provision or {}).get("last_at")
+    return datetime.fromisoformat(at) if at else None
 
 
 def _settings(db: Session, ps: PhoneSystem) -> Dict[str, EndpointSetting]:

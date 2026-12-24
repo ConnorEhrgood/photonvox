@@ -485,3 +485,17 @@
 .pv-cr-people p { margin: 0.35rem 0; }
 .pv-cr { grid-template-columns: minmax(0, 1fr); }
 .pv-cr .ph-field, .pv-cr select { min-width: 0; max-width: 100%; }
+
+/* Yealink phones (pages/Yealink.tsx): a list to add, how a phone is told its address, a site's move */
+.pv-yl { display: grid; gap: 0.6rem; }
+.pv-yl, .pv-yl-add { min-width: 0; }
+.pv-yl-add td .ph-input { width: 100%; min-width: 0; }
+.pv-yl h3 { font-size: 0.95rem; margin: 0.6rem 0 0; }
+.pv-yl p { margin: 0; }
+.pv-yl-form { display: grid; gap: 0.5rem; justify-items: start; }
+.pv-yl-form .ph-field, .pv-yl-form .ph-input { width: 100%; }
+.pv-yl-list { display: grid; gap: 0.4rem; margin: 0; }
+.pv-yl-copy dt { font-size: var(--fs-xs); color: var(--text-dim); }
+.pv-yl-copy dd { margin: 0; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.pv-yl-copy code { overflow-wrap: anywhere; }
+.pv-yl-phones { display: grid; gap: 0.35rem; }
