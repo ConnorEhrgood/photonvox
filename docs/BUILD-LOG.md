@@ -1523,10 +1523,19 @@ Connor: the process for moving a business phone customer from another provider o
 - **The importer** (`api/app/moveover/`, `api/app/routes/move_over.py`, `web/src/pages/MoveOver.tsx`), off unless `MOVE_OVER_IMPORT=true`: eight CSV tables of our own template, checked line by line, into the
   draft whole or not at all. It never publishes and never touches a phone, a carrier or GDMS. It adds only: what is in the draft stays, so the same files are read again on the day the numbers move.
 - **911**: a site goes in only with a 911 number Photon holds for this organization, that rings somebody; an address that differs from PhotonVox's is an error; a new one waits for Photon staff.
-- **People** go through the people table's importer (`app/document/importer.py`). On main it can still give somebody extension 900 to 999, or one a door has: `feature/people-table` fixes that, and the
-  checker refuses such a draft until then. It takes the column of each problem from that branch when it is there.
+- **People** go through the people table's importer (`app/document/importer.py`): one set of headings, rules and words, `contract/people/headings.json` for both sides.
 - **No export of Metaswitch is read**: no public document shows one. `sources.py` says where it goes when somebody has seen a real file.
 - **Not workbooks**: the API has no library that reads them.
+- **Review (2026-12-24)**, merged with the people table (b8a0555) and main (8fa15f3). Put right:
+  - *One set of rules.* The checker had its own words for names, extensions, outside-line digits and direct numbers, and two tests broke at the merge. They are the people table's now; a test sends thousands of lines through both. Both say who
+    has an extension or a number already, and neither guesses between two sites with one name (a person's site is where 911 sends help).
+  - *The same files a second time.* Two people with one name and no extension were added again, up to twice as many each time. A 911 number, hours or an outside-line digit that the file says otherwise were passed over in silence. What is new is
+    listed by name, since a file from weeks ago brings back whoever was taken out meanwhile.
+  - *911.* A site's 911 number could be one that goes to voicemail. Now an error; a menu, or voicemail after hours, is said.
+  - *Names the engine would run* (VOX-ATK-2) in the mailboxes and paging groups of a file: refused on their line. A 911 address added at the same moment: refused in words (was a 500). A malformed request with half a character: a 422 on every
+    route (was a 500). The button is no longer offered to somebody limited to some sites, whom the API refuses.
+  - *The plan:* old phones are unplugged the evening the numbers are forwarded (a dispatcher could not call them back), a temporary number for each number that rings something of its own, Hickory's 911 area asked before anything, what to do when
+    the old provider doesn't help, letters good for 60 days and kept for two years, and build plans for G1 and G2 (parts 14 and 15).
 
 ## 2026-12-23 - People are entered in a table, not typed as a list (branch `feature/people-table`, from main at 7ea1891; not merged, not deployed)
 

@@ -364,7 +364,7 @@ voice and text (the same words in the same voice are paid for once, and survive 
 the domain's recordings on the engine before the menu that names it is written; the engine plays a file and never calls Google. A new greeting
 is spoken when the version is queued: if Google does not answer, the publish is refused in words, with nothing queued and the engine untouched
 (December audit VOX-A-14). Without a
-key configured, menus publish without a spoken greeting. A recorded greeting (when recordings arrive) is played instead. Built and proven on
+key configured, menus publish without a spoken greeting. A recorded greeting (when recordings arrive: the build plan is [MOVE-OVER.md, part 15](MOVE-OVER.md#15-build-plan-recorded-greetings-g2)) is played instead. Built and proven on
 staging with a stand-in provider (2026-11-13); Google itself waits for the key below.
 
 **Voices proposed for the listening test** (Google's Chirp 3 HD names; `scripts/tts-samples.py` makes the same greeting in each, about 1,000
