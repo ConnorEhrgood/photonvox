@@ -90,11 +90,8 @@ class RpsClient:
         self._token, self._until = "", 0.0
 
     def _send(self, method: str, path: str, authorization: str, body: Any) -> Tuple[int, Any]:
-        headers = {"Authorization": authorization, "timestamp": str(int(self.clock() * 1000)), "nonce": secrets.token_hex(16)}
-        data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        return self.transport(method, f"https://{self.creds.host}/v2/{path}", headers, data, self.timeout_s)
+        headers = {"Authorization": authorization, "timestamp": str(int(self.clock() * 1000)), "nonce": secrets.token_hex(16), "Content-Type": "application/json"}
+        return self.transport(method, f"https://{self.creds.host}/v2/{path}", headers, json.dumps(body, separators=(",", ":")).encode(), self.timeout_s)
 
     def _bearer(self) -> str:
         if not self._token or self.clock() > self._until:
@@ -105,7 +102,7 @@ class RpsClient:
             self._token, self._until = str(got["access_token"]), self.clock() + float(got.get("expires_in") or 3600) - RENEW_EARLY_S
         return f"Bearer {self._token}"
 
-    def _call(self, method: str, path: str, body: Any = None) -> Any:
+    def _call(self, method: str, path: str, body: Any) -> Any:
         status, got = self._send(method, path, self._bearer(), body)
         if status == 401:                                   # the token ended early: once more with a new one
             self._token = ""

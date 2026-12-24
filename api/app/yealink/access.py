@@ -70,8 +70,7 @@ def make_device(db: Session, phone: Phone) -> YealinkDevice:
 
 def close_device(row: YealinkDevice) -> None:
     """From now on this address answers with nothing but the file that clears the phone. Never undone."""
-    if row.closed_at is None:
-        row.closed_at = utcnow()
+    row.closed_at = row.closed_at or utcnow()
 
 
 def open_move(db: Session, tenant_id: uuid.UUID, site_id: uuid.UUID, days: int, by: uuid.UUID, label: str) -> Tuple[YealinkMove, Home]:

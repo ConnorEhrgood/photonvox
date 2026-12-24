@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.db import SystemSession, get_db
-from app.deps import Ctx, Who, platform_admin, require
+from app.deps import Ctx, Who, platform_admin, require, tenant_ctx
 from app.engine import service
 from app.gdms.client import colon
 from app.models import Phone, YealinkConnection, YealinkDevice, utcnow
@@ -61,7 +61,8 @@ class WithoutTokens(logging.Filter):
 logging.getLogger("uvicorn.access").addFilter(WithoutTokens())
 
 
-def switched_on() -> None:
+def switched_on(ctx: Ctx = Depends(tenant_ctx)) -> None:
+    """After who is asking (401) and whether the organization is theirs (404), as on every route: a stranger learns nothing of the setting."""
     if not access.on():
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "yealink_off", "detail": yealink.OFF})
 

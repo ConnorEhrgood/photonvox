@@ -139,13 +139,10 @@ class _Session:
         if not access.on():
             raise enroll.StepFailed("yealink_off", OFF)
         ps = db.get(PhoneSystem, phone.phone_system_id)
-        done: List[str] = list(e.steps or [])
 
         def mark(step: str) -> None:
-            if step not in done:
-                done.append(step)
-                e.steps = list(done)
-                db.commit()
+            e.steps = [*(s for s in e.steps or [] if s != step), step]
+            db.commit()
 
         enroll._published(db, e, ps)
         mark("published")
@@ -191,12 +188,12 @@ class _Session:
             mark("user_unpublished")
         if "credential_done" not in done:
             retire.credential(db, e, ps, phone, None, connect, leave, mark, who)
-        if "redirect_removed" not in done:
-            client = rps.client(db) if (phone.provision or {}).get("rps") in ("registered", "waiting") else None
-            if client is not None:
-                client.delete(phone.mac)            # ProviderError: tried again like any step; everything that matters is done
-            mark("redirect_removed")
-        if e.with_user and "records" not in done:
+        # The rest changes nothing when it is done again, so it is never skipped.
+        client = rps.client(db) if (phone.provision or {}).get("rps") in ("registered", "waiting") else None
+        if client is not None:
+            client.delete(phone.mac)                # ProviderError: tried again like any step; everything that matters is done
+        mark("redirect_removed")
+        if e.with_user:
             enroll.drop_secrets(db, ps, extension)
             mark("records")
         e.state = "done"
