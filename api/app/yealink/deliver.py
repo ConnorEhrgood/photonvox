@@ -10,8 +10,9 @@ An answer is a file, or one of these, and the phone goes on with the settings it
 Which file a phone's own address gives:
 - its settings, while the phone is in use;
 - the file that clears it, from the moment its removal begins, until it has fetched it once (30 days at most); then the address is gone;
-- for a removed phone that was added again in the same organization, **when the person who added it said so**: where its new files are, once. Never by itself:
-  removing a phone and adding it again is also how somebody who got hold of its address is shut out.
+- for a removed phone that was added again at the same site, **when the person who added it said so**: where its new files are, once. Never by itself:
+  removing a phone and adding it again is also how somebody who got hold of its address is shut out. And never for another site: the phone would come over
+  before somebody carried it there, and its 911 calls would send that site's address from the old desk.
 A site's move address gives one thing only, once: where a phone's own files are, to a phone that was added at that site for somebody and has not been here yet, and
 only at the site's own internet address (app/yealink/access.py `from_the_site`). A phone for nobody stays where it is: it would lose the line, and the 911, it has.
 
@@ -162,10 +163,10 @@ def _tell(db: Session, device: YealinkDevice, phone: Phone, action: str, address
 
 
 def _home_again(db: Session, phone: Phone, address: str) -> Optional[Tuple[Phone, YealinkDevice]]:
-    """The same phone, added again in the same organization by somebody who said that it may come over from its old address: once, as at a move address."""
+    """The same phone, added again at the same site by somebody who said that it may come over from its old address: once, as at a move address."""
     row = db.execute(select(Phone, YealinkDevice).join(YealinkDevice, Phone.id == YealinkDevice.phone_id)
-                     .where(Phone.mac == phone.mac, Phone.tenant_id == phone.tenant_id, Phone.vendor == YEALINK, Phone.id != phone.id, Phone.state == "ready",
-                            Phone.provision["follows"].astext == "true", YealinkDevice.closed_at.is_(None)).with_for_update(of=YealinkDevice)).first()
+                     .where(Phone.mac == phone.mac, Phone.tenant_id == phone.tenant_id, Phone.site_id == phone.site_id, Phone.vendor == YEALINK,
+                            Phone.id != phone.id, Phone.state == "ready", Phone.provision["follows"].astext == "true", YealinkDevice.closed_at.is_(None)).with_for_update(of=YealinkDevice)).first()
     return None if row is None or _told(row[1], address) else (row[0], row[1])
 
 
@@ -173,10 +174,10 @@ def _answers_still(device: YealinkDevice, since: datetime, now: datetime) -> boo
     return now - since <= CLEARS_FOR and (device.cleared_at is None or now - device.cleared_at <= ONCE_MORE)
 
 
-def was_here(db: Session, tenant_id: uuid.UUID, mac: str, now: datetime) -> bool:
-    """Whether this phone, added again now, could come over from its old address: it was removed here lately, and has not fetched the file that clears it."""
+def was_here(db: Session, tenant_id: uuid.UUID, site_id: uuid.UUID, mac: str, now: datetime) -> bool:
+    """Whether this phone, added again now, could come over from its old address: it was removed at this site lately, and has not fetched the file that clears it."""
     rows = db.execute(select(YealinkDevice).join(Phone, Phone.id == YealinkDevice.phone_id)
-                      .where(Phone.mac == mac, Phone.tenant_id == tenant_id, Phone.state == "removed", YealinkDevice.closed_at.is_not(None),
+                      .where(Phone.mac == mac, Phone.tenant_id == tenant_id, Phone.site_id == site_id, Phone.state == "removed", YealinkDevice.closed_at.is_not(None),
                              YealinkDevice.first_fetch_at.is_not(None))).scalars()
     return any(_answers_still(d, d.closed_at, now) for d in rows)
 

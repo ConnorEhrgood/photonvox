@@ -546,9 +546,10 @@ def test_a_phone_added_again_is_sent_on_from_its_old_address_when_somebody_says_
         asked = deliver.Asked(was["url"].split("/")[-2], "001565abcdef.cfg", basic(was), UA, "198.51.100.77")
         assert deliver._leaving(s, s.get(YealinkDevice, uuid.UUID(old)), s.get(Phone, uuid.UUID(old)), "cfg", asked.address, utcnow()).body == files.cleared()
         s.rollback()
-        s.execute(text("update phone set tenant_id = :b where id = :i"), {"b": world.b, "i": new})       # and only in the same organization
-        assert deliver._home_again(s, s.get(Phone, uuid.UUID(old)), "testclient") is None
-        s.rollback()
+        for column, other in (("tenant_id", world.b), ("site_id", world.a2)):                            # and only at the same site: elsewhere its 911 address is another
+            s.execute(text(f"update phone set {column} = :b where id = :i"), {"b": other, "i": new})
+            assert deliver._home_again(s, s.get(Phone, uuid.UUID(old)), "testclient") is None, column
+            s.rollback()
         assert deliver._home_again(s, s.get(Phone, uuid.UUID(old)), "testclient") is not None
         s.rollback()
     assert value(fetch(client, now_at), "account.1.user_name") == "101"
@@ -576,6 +577,10 @@ def test_a_phone_that_cleared_itself_or_was_never_here_can_not_come_over(client,
     home = address(client, world, second)
     fetch(client, home)
     remove(client, world, second)
+    assert here_before(client, world) is True
+    change(Phone, second, site_id=uuid.UUID(world.a2))              # it was at another site: it comes over when somebody has carried it here, not before
+    assert here_before(client, world) is False
+    change(Phone, second, site_id=uuid.UUID(world.a1))
     fetch(client, home)
     change(YealinkDevice, second, cleared_at=utcnow() - timedelta(minutes=11))
     assert here_before(client, world) is False

@@ -1,7 +1,7 @@
 // Yealink phones (docs/YEALINK.md; api/app/routes/yealink.py).
 
 /** One phone of a list, as the API judged it: `ok`, or why it can't be added. `address`: where a 911 call from it would send help. `was_here`: it was removed
- *  here lately and still looks at its old address, so it can come over by itself if somebody says that it may. */
+ *  at this site lately and still looks at its old address, so it can come over by itself if somebody says that it may. */
 export interface YealinkChecked { mac: string; serial: string; model: string; name: string; extension: string; address?: string; was_here?: boolean; ok: boolean; code: string; detail: string; warnings: string[] }
 /** POST /tenants/{id}/yealink/phones with `check`: what is wrong, and nothing is added. */
 export interface YealinkCheck { ok: boolean; rows: YealinkChecked[]; address: string }

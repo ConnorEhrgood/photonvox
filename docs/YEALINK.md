@@ -114,7 +114,7 @@ The file holds the line's SIP password. Whoever has that can make calls on the c
 3. **One phone, one file.** At its address a phone gets the file with its own MAC address in the name and no other; one that calls itself by another MAC address gets none.
 4. **It ends with the phone.** Remove closes the address before the password is changed. From then on it gives only the file that clears the phone, once, for 30 days at most. A phone that is added again gets a new address, and
    the old one doesn't lead there by itself: **removing a phone and adding it again shuts out whoever knew its address.** Only when the person adding it says that it may come over by itself (a box that is there for a phone that was
-   removed lately; right for a phone that goes to somebody else) does the old address name the new one, once, to one place.
+   removed lately; right for a phone that goes to somebody else) does the old address name the new one, once, to one place, and only at the same site.
 5. **At rest** the address is found by a hash; what the phone has to be told again (the address, its password, its admin password) is sealed with `SECRETS_KEY`, in tables the API's own
    database login can't read. The SIP password isn't copied at all: it is read from where it always was when the phone asks.
 6. **What is written down** of a fetch: the time, the address it came from (for staff only), the model and firmware the phone says it has. The audit log, which the customer's owner reads, gets:
@@ -293,8 +293,9 @@ came after that guide: their numbers are from product pages, as are the two side
 If the provider won't change its settings: it releases the phones at Yealink, we enter them, and somebody at the site holds OK for ten seconds on each phone. If a phone is locked and its provider
 doesn't help, it is that provider's phone to unlock or the customer's to replace.
 
-**A phone that goes to somebody else** in the organization: remove it, add it again for the new person, and tick that it may come over by itself. It does so at its next look (at night, or when it is restarted). **A phone that moves to
-another site** is the same; add it at the new site, whose 911 address you confirm then, and restart it there.
+**A phone that goes to somebody else** at the same site: remove it, add it again for the new person, and tick that it may come over by itself. It does so at its next look (at night, or when it is restarted). **A phone that moves to
+another site:** remove it, add it at the new site, whose 911 address you confirm then, carry it there, and there reset it (hold OK, when it is in the redirect service) or type in its address. It never comes over by itself: that would
+happen before anybody carried it, and a 911 call from the old desk would send the new site's address.
 
 **Phones that come with an order** from a distributor: paste the MAC addresses and serial numbers of the order into the same box before the phones arrive, for nobody yet or for people at once, and confirm that
 they are new. Each is entered at the redirect service, so it can go straight to the customer and finds its settings when it is plugged in. A phone that was added for nobody gets its person later

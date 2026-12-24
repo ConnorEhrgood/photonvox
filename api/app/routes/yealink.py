@@ -103,7 +103,7 @@ class PhonesIn(BaseModel):
     phones: List[PhoneIn] = Field(min_length=1, max_length=PHONES_MAX)
     location_confirmed: bool = False    # as for every phone: it will be at the site's validated 911 address
     redirect_confirmed: bool = False    # new phones, or the owner and the previous provider agree: they may be entered at Yealink's redirect service
-    # A phone that was removed here lately may come over from its old address by itself. Not for one that was lost, or whose address somebody else may know: that
+    # A phone that was removed at this site lately may come over from its old address by itself. Not for one that was lost, or whose address somebody else may know: that
     # person would be told the new one.
     follow_confirmed: bool = False
     check: bool = False                 # only say what is wrong
@@ -119,7 +119,7 @@ class Row:
         self.model = catalog.clean_model(given.model)
         self.assign, self.name, self.extension = given.assign or Assign(kind="none"), "", ""
         self.address = ""               # where a 911 call from it would send help: what the person confirms
-        self.was_here = False           # removed here lately, and still looking at its old address
+        self.was_here = False           # removed at this site lately, and still looking at its old address
         self.refusal: Optional[rules.Refusal] = None
 
     def refuse(self, code: str, detail: str, http: int = 422) -> None:
@@ -137,7 +137,7 @@ def _read(db: Session, ctx: Ctx, f: Any, body: PhonesIn) -> List[Row]:
     rows, seen = [Row(p) for p in body.phones], set()
     with SystemSession() as s:
         for r in rows:
-            r.was_here = bool(r.mac) and deliver.was_here(s, ctx.tenant_id, r.mac, utcnow())
+            r.was_here = bool(r.mac) and deliver.was_here(s, ctx.tenant_id, body.site_id, r.mac, utcnow())
     for r in rows:
         if not r.mac:
             r.refuse("bad_mac", "That is not a MAC address (12 letters A–F and digits).")
