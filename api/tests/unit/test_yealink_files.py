@@ -1,4 +1,4 @@
-"""A Yealink phone's files (app/yealink/files.py; docs/YEALINK.md section 4), and what they say for each model Citizens Fiber's customers have and the newer
+"""A Yealink phone's files (app/yealink/files.py; docs/YEALINK.md section 4), and what they say for each model many offices have already and the newer
 ones. The whole file of four models is kept in tests/golden/yealink (REGOLD=1 writes them again: look at the difference before you commit it)."""
 import os
 import pathlib
@@ -125,14 +125,34 @@ def test_firmware_only_when_one_was_chosen():
 
 
 @pytest.mark.parametrize("over", [
-    {"line": replace(LINE, name="Ada\naccount.1.password = x")}, {"line": replace(LINE, name="Ada x")}, {"line": replace(LINE, password="")},
+    {"line": replace(LINE, password="")},
     {"line": replace(LINE, password=" padded ")}, {"line": replace(LINE, password="x" * 100)}, {"line": replace(LINE, password="a\rb")}, {"line": replace(LINE, proxy="a b")},
-    {"line": replace(LINE, server="x" * 600)}, {"buttons": (Button("dial", "100", "a\nb"),)},
+    {"line": replace(LINE, server="x" * 600)}, {"line": replace(LINE, server="a\nb")},
 ])
-def test_nothing_can_write_a_second_line_into_the_file(over):
+def test_a_password_or_an_address_no_phone_could_use_is_refused(over):
     with pytest.raises(files.FileError) as e:
         settings(**over)
     assert "s3cret" not in str(e.value) and "a\rb" not in str(e.value)
+
+
+# What an admin can type as a name (document/model.py Label keeps out < > % and the plain control characters only), and what the phone has of it.
+@pytest.mark.parametrize("name, screen, calls", [
+    ("Ada = Front # 1", "Ada = Front # 1", "Ada = Front # 1"),                  # after the first equal sign it is all text, and # is a comment only at the start of a line
+    ("# Ada", "# Ada", "# Ada"), ("[T46S]Ada", "[T46S]Ada", "[T46S]Ada"),
+    ('Ada "the boss" F\\', 'Ada "the boss" F\\', "Ada 'the boss' F"),            # it stands between quotation marks in every call the phone places
+    ("Ada\naccount.1.password = x", "Ada account.1.password = x", "Ada account.1.password = x"), ("Ada\r\nx", "Ada x", "Ada x"),
+    ("Ada\u2028x", "Ada x", "Ada x"), ("Ada\x85x\x9f", "Ada x", "Ada x"), ("A\u200bda Fro\u00adnt\u200f", "Ada Front", "Ada Front"),     # what comes along when a name is pasted
+    ("Zoë Müller-Łuk 陳", "Zoë Müller-Łuk 陳", "Zoë Müller-Łuk 陳"),
+    ("%NULL%", "NULL", "NULL"), ("${lua ~x}", "lua ~x", "lua ~x"), ("$\u200b{hostname}", "hostname", "hostname"), ("&#36;{x}", "#36;x", "#36;x"),
+    ("A&B $5", "A&B $5", "A&B $5"), ("\u200b", "", "101"),
+])
+def test_a_name_is_only_ever_a_name(name, screen, calls):
+    """No name adds a setting, and none keeps a phone from its file: without it the phone would have no line and no 911."""
+    text = files.settings(replace(PHONE, line=replace(LINE, name=name), buttons=(Button("dial", "100", name),)), NOW)
+    s, usual = read(text), files.settings(replace(PHONE, buttons=(Button("dial", "100", "x"),)), NOW)
+    assert (s["account.1.label"], s["account.1.display_name"], s["linekey.2.label"]) == (f"101 {screen}".strip(), calls, screen)
+    assert [row.partition(" =")[0] for row in text.split("\n")] == [row.partition(" =")[0] for row in usual.split("\n")]
+    assert len(text.splitlines()) == len(usual.splitlines()) and s["account.1.password"] == LINE.password
 
 
 def test_a_long_name_is_cut_to_what_the_phone_holds():

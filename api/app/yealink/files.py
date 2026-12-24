@@ -22,11 +22,11 @@ from zoneinfo import ZoneInfo
 
 from app.yealink import buttons as layout
 from app.yealink import catalog
-from app.yealink.buttons import VOICEMAIL_CODE, Button, Setting
+from app.yealink.buttons import VOICEMAIL_CODE, Button, Setting, shown
 
 FIRST_LINE = "#!version:1.0.0.1"        # the phone doesn't read a file without it
 MAX_VALUE = 511                         # the longest value of any setting used here (an address)
-MAX_NAME, MAX_PASSWORD = 99, 99         # an account's names and its password
+MAX_PASSWORD = 99                       # of an account
 TRANSPORTS = {"udp": 0, "tcp": 1, "tls": 2}
 CODECS = ("g722", "pcmu", "pcma")       # what the engine offers its desk phones (global_codec_prefs), in its order; every other one is switched off
 OTHER_CODECS = ("g729", "g729ab", "g726_16", "g726_24", "g726_32", "g726_40", "g723_53", "g723_63", "opus", "ilbc_15_2kpbs", "ilbc_13_33kpbs")
@@ -87,8 +87,8 @@ class Phone:
 # ---- writing ----
 
 def _clean(name: str, value: str) -> str:
-    """One setting's value on one line. A name with a line break in it would be a second setting, so control characters are refused, never dropped: what
-    reaches here was checked before (app/document/model.py Label), and a password with one could not be typed into any phone."""
+    """One setting's value on one line: a line break in it would be a second setting. What people type is made one line before (buttons.py `shown`), so what is
+    refused here is an address or a password that no phone could use."""
     if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in value):
         raise FileError(f"{name} holds a character a phone's file can't")
     if len(value) > MAX_VALUE:
@@ -199,9 +199,11 @@ def _account(line: Optional[Line]) -> List[Setting]:
     proxy = HOST.fullmatch(line.proxy) if line.proxy else None
     if line.proxy and proxy is None:
         raise FileError("the engine's address for phones isn't a name")
-    transport = TRANSPORTS.get(line.transport.lower(), 0)
+    transport, name = TRANSPORTS.get(line.transport.lower(), 0), shown(line.name)
     out = [
-        ("account.1.enable", "1"), ("account.1.label", f"{line.extension} {line.name}"[:MAX_NAME]), ("account.1.display_name", line.name[:MAX_NAME]),
+        ("account.1.enable", "1"), ("account.1.label", shown(f"{line.extension} {name}")),
+        # This one goes into every call the phone places, 911 among them, between quotation marks: it has none of its own.
+        ("account.1.display_name", name.replace('"', "'").replace("\\", "") or line.extension),
         ("account.1.auth_name", line.extension), ("account.1.user_name", line.extension), ("account.1.password", line.password),
         ("account.1.sip_server.1.address", line.server), ("account.1.sip_server.1.port", str(line.port)),
         ("account.1.sip_server.1.transport_type", str(transport)), ("account.1.sip_server.1.expires", str(REGISTER_EVERY_S)), ("account.1.sip_server.2.address", ""),

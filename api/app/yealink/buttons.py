@@ -7,9 +7,11 @@ handed to `lines` as it is, and `Button` goes. Nothing in PhotonVox stores a `Bu
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Dict, List, Sequence, Tuple
 
+from app.document.names import plain
 from app.yealink.catalog import MODULE_KEYS, Model
 
 Setting = Tuple[str, str]
@@ -26,6 +28,15 @@ EXTENSION = re.compile(r"^[1-8][0-9]{1,4}$")
 PARK_SLOT = re.compile(r"^59(0[1-9]|[1-9][0-9])$")
 # A key is pressed by accident: a call for help is dialed on the keypad, never kept on a button.
 EMERGENCY = re.compile(r"^[89]?(911|933|988|112)$")
+MAX_TEXT = 99                           # the longest name or label a phone holds
+
+
+def shown(text: str) -> str:
+    """Somebody's name, or a label, as a phone's file has it: on one line, and without what the phone (`%NULL%` means "nothing") or the engine
+    (app/document/names.py) would read as more than text. **It never refuses**: a phone whose file can't be written has no line and no 911, so a character that
+    came along when a name was pasted (an invisible space, a line break of another kind) is taken out of the file, not a reason to write none."""
+    out = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in text if c != "%" and unicodedata.category(c) not in ("Cf", "Cs"))
+    return plain(" ".join(out.split()))[:MAX_TEXT].strip()         # (`plain` last: taking a character out can put a "$" and a "{" side by side)
 
 
 class ButtonError(ValueError):
@@ -91,6 +102,6 @@ def lines(model: Model, buttons: Sequence[Button], pickup: str = "") -> List[Set
             break
         b = taken.get((m, k), Button("none"))
         at = f"linekey.{k}" if m == 0 else f"expansion_module.{m}.key.{k}"
-        out += [(f"{at}.type", str(TYPES[b.kind])), (f"{at}.line", "1" if b.kind in ON_A_LINE else ""), (f"{at}.value", _value(b)), (f"{at}.label", b.label),
+        out += [(f"{at}.type", str(TYPES[b.kind])), (f"{at}.line", "1" if b.kind in ON_A_LINE else ""), (f"{at}.value", _value(b)), (f"{at}.label", shown(b.label)),
                 (f"{at}.extension", pickup if b.kind == "watch" else "")]
     return out
