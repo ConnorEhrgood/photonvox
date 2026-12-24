@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
+from app.document import importer
 from app.moveover.files import FORMULA, SCIENTIFIC, File, Finding, Row, Sheet, read_sheet
 
 
@@ -37,7 +38,8 @@ class Table:
 SITE = ("location", "office", "building")
 WHERE = "extension 101, group Sales, menu Main, or voicemail 101"
 
-# In the order somebody fills them in. The people's columns are the people table's own (app/document/importer.py COLUMNS), so its rules are the only ones.
+# In the order somebody fills them in. The people's columns and headings are the people table's own (app/document/importer.py COLUMNS, HEADINGS), so its rules are
+# the only ones; voicemail is the one it doesn't have.
 TABLES: Tuple[Table, ...] = (
     Table("sites", "Sites", "Every building with phones, and the address 911 sends help to. The name is the site's name in PhotonID.", (
         Column("site", "site", "The site's name, as in PhotonID", True, SITE),
@@ -50,11 +52,11 @@ TABLES: Tuple[Table, ...] = (
         Column("prefix", "outside line digit", "8 or 9, if people dial it before an outside number", also=("dial prefix",))),
         (("Main office", "100 Main St", "Suite 2", "Pittsburgh", "PA", "15222", "724-555-0190", "", "Office", "9"),)),
     Table("people", "People", "Everyone with an extension.", (
-        Column("name", "name", "", True, ("full name", "display name")),
-        Column("extension", "extension", "Two to five digits. Empty: the next free one", True, ("ext",)),
-        Column("email", "email", "Where voicemail is sent", also=("e mail", "email address")),
-        Column("direct_number", "direct number", "Their own number, if they have one", also=("direct", "did", "direct line")),
-        Column("site", "site", "Empty when there is only one site", also=SITE),
+        Column("name", "name", "", True, importer.HEADINGS["name"]),
+        Column("extension", "extension", "Two to five digits. Empty: the next free one", True, importer.HEADINGS["extension"]),
+        Column("email", "email", "Where voicemail is sent", also=importer.HEADINGS["email"]),
+        Column("direct_number", "direct number", "Their own number, if they have one", also=importer.HEADINGS["direct_number"]),
+        Column("site", "site", "Empty when there is only one site", also=importer.HEADINGS["site"]),
         Column("voicemail", "voicemail", "no: this phone has no voicemail")),
         (("Ada Front", "101", "ada@example.com", "724-555-0101", "Main office", ""), ("Ben Office", "102", "ben@example.com", "", "Main office", ""),
          ("Break room", "110", "", "", "Main office", "no"))),
@@ -118,14 +120,10 @@ class Source(Protocol):
     def read(self, files: Sequence[File]) -> Tables: ...
 
 
-def _plain(heading: str) -> str:
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", heading.lower()).split())
-
-
 def _columns(table: Table, headings: Sequence[str]) -> List[Optional[str]]:
     """The table's column under each heading, or None for one it doesn't have."""
-    names = {_plain(h): c.key for c in table.columns for h in (*c.also, c.title)}
-    return [names.get(_plain(h)) for h in headings]
+    names = {importer.heading(h): c.key for c in table.columns for h in (*c.also, c.title)}
+    return [names.get(importer.heading(h)) for h in headings]
 
 
 class Template:

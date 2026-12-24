@@ -5,7 +5,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { ErrorText, Loading, PageHeader } from '../components/ui'
 import { phone } from '../lib/format'
-import { counted, readFiles, templateCsv, type FileFinding, type FileReview, type Level, type Offered, type TemplateTable, type TextFile } from '../lib/moveover'
+import { counted, readFiles, several, templateCsv, type FileFinding, type FileReview, type Level, type Offered, type TemplateTable, type TextFile } from '../lib/moveover'
 import { useLoad } from '../lib/useLoad'
 
 const SAID: Record<Level, { title: string; hint: string }> = {
@@ -13,6 +13,9 @@ const SAID: Record<Level, { title: string; hint: string }> = {
   gap: { title: 'What PhotonVox can’t do', hint: 'Each line says what comes instead. Talk these through with the customer.' },
   note: { title: 'Good to know', hint: '' },
 }
+
+/** So many names are read at a glance; more are folded. */
+const FEW = 12
 
 /** Moving a customer over (docs/MOVE-OVER.md): the files of the template are checked, every problem with its line, and put into the draft by a person who looked at
  *  the result. Nothing here publishes. Reached from the Overview, only where the API offers it. */
@@ -138,6 +141,13 @@ function Review({ r }: { r: FileReview }) {
     <>
       {findings}
       {news && <p><strong>Goes into the draft:</strong> {news}.</p>}
+      {there && news && <p className="ph-hint">Look at the names. Somebody or something you don’t expect here was taken out of the draft, or given another name or extension, since these files were written.</p>}
+      {r.added.map((a) => (
+        <details key={a.table} open={a.names.length <= FEW}>
+          <summary>{several(a.table, a.names.length)}</summary>
+          <p className="ph-hint">{a.names.join(', ')}</p>
+        </details>
+      ))}
       {there && <p className="ph-hint">In the draft already: {there}.</p>}
       {kept && <p className="ph-hint">Different in the draft, and left as they are there: {kept}.</p>}
       {r.addresses.length > 0 && (

@@ -15,6 +15,8 @@ export interface FileReview {
   /** How many things would go into the draft. */
   new: number
   counts: Record<string, Partial<Record<'new' | 'there' | 'kept' | 'waiting' | 'out' | 'listed', number>>>
+  /** What is new, by name. */
+  added: { table: string; names: string[] }[]
   findings: FileFinding[]
   /** All of them by level: `findings` is cut off after 500. */
   found: Record<Level, number>
@@ -53,9 +55,10 @@ export const templateCsv = (t: TemplateTable): string =>
 /** "3 people, 1 group": what goes into the draft, table by table. */
 const NOUN: Record<string, [string, string]> = { sites: ['site', 'sites'], people: ['person', 'people'], numbers: ['number', 'numbers'], groups: ['group', 'groups'],
   menus: ['menu', 'menus'], hours: ['set of hours', 'sets of hours'], mailboxes: ['mailbox', 'mailboxes'] }
+export const several = (table: string, n: number): string => `${n} ${NOUN[table][n === 1 ? 0 : 1]}`
 export function counted(r: FileReview, state: 'new' | 'there' | 'kept' | 'out'): string {
-  return Object.entries(NOUN).flatMap(([k, [one, many]]) => {
+  return Object.keys(NOUN).flatMap((k) => {
     const n = r.counts[k]?.[state] ?? 0
-    return n ? [`${n} ${n === 1 ? one : many}`] : []
+    return n ? [several(k, n)] : []
   }).join(', ')
 }

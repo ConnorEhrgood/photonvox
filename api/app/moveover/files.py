@@ -79,7 +79,8 @@ def too_much(files: Sequence[File]) -> Optional[str]:
     return None
 
 
-def _cell(raw: str) -> str:
+def cell(raw: str) -> str:
+    """Text as it is compared: one space between words, and a letter with its accent one character."""
     return unicodedata.normalize("NFC", " ".join(raw.split()))
 
 
@@ -117,7 +118,7 @@ def read_sheet(f: File) -> Sheet:
             wrong(before + 1, "This line and what follows can't be read. A quotation mark at the start of a cell that is never closed does this.")
             break
         line, before = before + 1, reader.line_num
-        cells = [_cell(c) for c in raw]
+        cells = [cell(c) for c in raw]
         while cells and not cells[-1]:
             cells.pop()
         if not any(cells):

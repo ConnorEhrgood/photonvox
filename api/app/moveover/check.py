@@ -7,9 +7,10 @@ gathers the facts (`Facts`), this decides, and nothing is saved here. CRITICAL m
 - **One mistake is said once**, where it was made: a line that names a person, a number or a site whose own line is wrong is not wrong too.
 - **A number that isn't Photon's yet never gets in**: not as a number, a person's direct number or what calls show, and least of all as a site's 911
   number. It is listed as waiting. If another organization has it, nothing says so: the sentence is the same.
-- **911 is checked first**: a site goes in only with a 911 number Photon holds for this organization, that rings somebody when a dispatcher calls back and is
-  no other site's, and with an address that is the one PhotonVox has, if it has one. A new address waits for Photon staff, like any other.
-- **People** go through the people table's own importer (app/document/importer.py), so its rules are not written twice.
+- **911 is checked first**: a site goes in only with a 911 number Photon holds for this organization, that rings somebody when a dispatcher calls back (never
+  a voicemail box; a menu, or voicemail after hours, is said) and is no other site's, and with an address that is the one PhotonVox has, if it has one. A new
+  address waits for Photon staff, like any other.
+- **People** go through the people table's own importer (app/document/importer.py): its headings, its rules and its words, none of them written twice.
 - What PhotonVox can't do is said as a `gap`, with what the draft gets instead; nothing is left out in silence."""
 from __future__ import annotations
 
@@ -25,14 +26,14 @@ from typing import AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Se
 from pydantic import ValidationError
 
 from app.document import importer
-from app.document.model import DAYS, E164, PhoneSystem
+from app.document.model import DAYS, E164, GROUP_HOLDS, PhoneSystem
 from app.document.validate import RESERVED
-from app.moveover.files import Finding, Row
+from app.moveover.files import Finding, Row, cell
 from app.moveover.sources import Tables
 from app.phones import rules
 
 PARTS = ("sites", "hours", "numbers", "menus", "groups", "users", "boxes", "pages", "doors")
-LABEL = re.compile(r"[^<>%\x00-\x1f\x7f]{1,100}")
+PAGE_HOLDS = 100              # phones a paging group speaks through at once (app/document/model.py Page)
 EXTENSION = re.compile(r"[1-8][0-9]{1,4}")
 OUTSIDE = re.compile(r"\+?[0-9()\s./-]{10,22}")
 TARGET = re.compile(r"(extension|ext\.?|user|group|menu|voicemail|mailbox)\s+(\S.*)", re.I)
@@ -78,6 +79,7 @@ class Review:
     waiting: List[Dict[str, Any]] = field(default_factory=list)        # numbers still with the other provider: {file, line, number, rings, person}
     phones: List[Dict[str, Any]] = field(default_factory=list)         # for the person who adds them: {file, line, mac, serial, model, extension, name, site, keep}
     new_addresses: List[Dict[str, Any]] = field(default_factory=list)  # {site, key, address}: they go to Photon staff when the draft is saved
+    added: Dict[str, List[str]] = field(default_factory=dict)          # table -> what is new, by name: on the day the numbers move, anything but numbers is a surprise
 
     @property
     def right(self) -> bool:
@@ -97,6 +99,10 @@ def key_of(name: str) -> str:
 def too(first: Row, again: Row) -> str:
     """Where a thing stands already, for a line that says it again."""
     return f"on line {first.line}{'' if first.file == again.file else ' of ' + first.file} too"
+
+
+def sentence(words: str) -> str:
+    return words[:1].upper() + words[1:] + "."
 
 
 def shown(number: str) -> str:
@@ -137,18 +143,20 @@ class _Check:
         for part in PARTS:
             self.doc[part] = dict(self.doc.get(part) or {})
         self.findings: List[Finding] = list(tables.findings)
+        self.unread = {(f.file, f.line, f.column) for f in tables.findings if f.column}          # a cell the file's reader refused already (a formula): empty here
         self.counts: Dict[str, Counter] = defaultdict(Counter)
         self.waiting: List[Dict[str, Any]] = []
         self.phones: List[Dict[str, Any]] = []
         self.new_addresses: List[Dict[str, Any]] = []
+        self.added: Dict[str, List[str]] = defaultdict(list)
         self.called: Dict[str, List[str]] = defaultdict(list)            # a site's name -> its ids: two sites of one organization may share a name
         for sid, name in facts.sites.items():
-            self.called[name.casefold()].append(sid)
+            self.called[cell(name).casefold()].append(sid)
         self.site_rows: Dict[str, Row] = {}                              # the sites the Sites file brings: id -> its line
         self.listed: Dict[str, Row] = {}                                 # the numbers of the Numbers file: number -> its line
         self.direct: Dict[str, Tuple[Row, str]] = {}                     # direct numbers of the People file: number -> (its line, whose)
+        self.owner: Dict[str, str] = {u["direct_number"]: k for k, u in self.doc["users"].items() if u.get("direct_number")}      # and as the draft has them
         self.by_extension: Dict[str, str] = {u["extension"]: k for k, u in self.doc["users"].items()}
-        self.other_extensions: Set[str] = {x["extension"] for part in ("doors", "pages") for x in self.doc[part].values()}
         self.meant: Set[str] = {row["extension"] for row in self.rows["people"]}         # somebody's, even when that person's line is wrong
         self.known: Dict[str, Set[str]] = {}                             # what a call can go to by name: group | menu | voicemail -> keys
 
@@ -172,7 +180,7 @@ class _Check:
             self.the_documents_own_word()
         order = {"error": 0, "gap": 1, "note": 2}
         found = sorted(set(self.findings), key=lambda f: (order[f.level], f.file, f.line, f.column, f.message))
-        return Review(self.doc, found, {t: dict(c) for t, c in self.counts.items()}, self.waiting, self.phones, self.new_addresses)
+        return Review(self.doc, found, {t: dict(c) for t, c in self.counts.items()}, self.waiting, self.phones, self.new_addresses, dict(self.added))
 
     def the_documents_own_word(self) -> None:
         """What this module let through and the document (app/document/model.py) doesn't take, too many people for one, is an error here, never a failed save."""
@@ -180,23 +188,31 @@ class _Check:
             PhoneSystem.model_validate(self.doc)
         except ValidationError as e:
             for err in e.errors()[:20]:
-                self.findings.append(Finding("", 0, "", "error", f"The draft can't hold this ({'.'.join(str(x) for x in err['loc'])}): {err['msg']}."))
+                where = ".".join(str(x) for x in err["loc"])
+                self.findings.append(Finding("", 0, "", "error", f"A phone system holds {err['ctx']['max_length']} {where} at most: this would make it {err['ctx']['actual_length']}."
+                                             if err["type"] == "too_long" else f"The draft can't hold this ({where}): {err['msg']}."))
 
     # ---- saying it, and putting it in ----
 
     def say(self, row: Row, column: str, message: str, level: str = "error") -> None:
+        if (row.file, row.line, column) in self.unread:
+            return
         self.findings.append(Finding(row.file, row.line, column, level, message))
 
     def right_since(self, start: int) -> bool:
         """No error was said since there were `start` findings."""
         return all(f.level != "error" for f in self.findings[start:])
 
-    def put(self, table: str, part: str, key: str, value: Dict[str, Any], row: Row) -> None:
+    def new(self, table: str, name: str) -> None:
+        self.counts[table]["new"] += 1
+        self.added[table].append(name)
+
+    def put(self, table: str, part: str, key: str, value: Dict[str, Any], row: Row, name: str) -> None:
         """Into the draft, unless it has this one already: then it stays as it is, and a difference is said."""
         old = self.doc[part].get(key)
         if old is None:
             self.doc[part][key] = value
-            self.counts[table]["new"] += 1
+            self.new(table, name)
         else:
             self.there(table, row, all(old.get(k) == v for k, v in value.items()))
 
@@ -212,6 +228,12 @@ class _Check:
         return word in YES
 
     # ---- names ----
+
+    def label(self, row: Row, column: str) -> None:
+        """A name the phones show or the engine reads, by the people table's rule."""
+        problem = importer.name_problem(row[column])
+        if problem:
+            self.say(row, column, sentence(problem))
 
     def named(self, table: str, column: str) -> Dict[str, List[Row]]:
         """The table's lines by the key of the name in `column`. A line without a name, and two names that would be one, are said."""
@@ -322,7 +344,8 @@ class _Check:
                 else:
                     self.stretch(row, week)
             if self.right_since(start):
-                self.put("hours", "hours", key, {"week": {d: sorted(week[d]) for d in DAYS if d in week}, "holidays": "us-federal" if holidays else "none"}, rows[0])
+                self.put("hours", "hours", key, {"week": {d: sorted(week[d]) for d in DAYS if d in week}, "holidays": "us-federal" if holidays else "none"}, rows[0],
+                         rows[0]["hours"])
 
     def stretch(self, row: Row, week: Dict[str, List[str]]) -> None:
         days, opens, closes = days_of(row["days"]), time_of(row["open"]), time_of(row["close"])
@@ -347,23 +370,27 @@ class _Check:
         for key, rows in named.items():
             start = len(self.findings)
             row = self.once(rows, "mailbox")
-            if not LABEL.fullmatch(row["mailbox"]):
-                self.say(row, "mailbox", "The name has characters that can't be used (<, >, %) or is over 100 characters.")
+            self.label(row, "mailbox")
+            if key in self.doc["users"]:              # a call to a voicemail names a person or a mailbox by this one key
+                self.say(row, "mailbox", f"“{row['mailbox']}” is too much like {self.doc['users'][key]['name']}’s own voicemail. Give the mailbox another name.")
             if row["email"] and (len(row["email"]) > 320 or not importer.EMAIL.fullmatch(row["email"])):
                 self.say(row, "email", f"“{row['email']}” isn't an email address.")
             if not row["email"]:
                 self.say(row, "email", "Nobody is told when a message arrives in this mailbox.", "note")
             if self.right_since(start):
-                self.put("mailboxes", "boxes", key, {"name": row["mailbox"], "email": row["email"] or None}, row)
+                self.put("mailboxes", "boxes", key, {"name": row["mailbox"], "email": row["email"] or None}, row, row["mailbox"])
 
     # ---- people ----
 
     def people(self) -> None:
         """Through the people table's importer. An extension somebody typed is theirs before an empty one is given the next free one."""
-        there = {(u["extension"], u["name"].casefold()): k for k, u in self.doc["users"].items()}
-        alike: Dict[str, List[str]] = defaultdict(list)
-        for k, u in self.doc["users"].items():
-            alike[u["name"].casefold()].append(k)
+        name_of = {k: cell(u["name"]).casefold() for k, u in self.doc["users"].items()}
+        there = {(u["extension"], name_of[k]): k for k, u in self.doc["users"].items()}
+        typed = {there.get((row["extension"], row["name"].casefold())) for row in self.rows["people"]}
+        alike: Dict[str, List[str]] = defaultdict(list)             # whom a line without an extension may mean: given a free one when this file was read before
+        for k, name in name_of.items():
+            if k not in typed:
+                alike[name].append(k)
         todo: List[Tuple[Row, str]] = []
         for row in self.rows["people"]:
             name = row["name"].casefold()
@@ -374,8 +401,8 @@ class _Check:
             if site is None:
                 continue
             key = there.get((row["extension"], name))
-            if key is None and not row["extension"] and len(alike[name]) == 1:
-                key = alike[name][0]                                 # was given a free extension when this file was read before
+            if key is None and not row["extension"] and alike[name]:
+                key = alike[name].pop(0)
             if key is None:
                 todo.append((row, site))
                 continue
@@ -384,31 +411,38 @@ class _Check:
             if row["direct_number"]:
                 self.direct_number(row, key, self.number(row, "direct_number"))
         todo.sort(key=lambda x: not x[0]["extension"])               # (stable: each in the order of the file)
-        for (row, _site), result in zip(todo, self.as_the_people_table(todo)):
+        before = {name: self.doc["users"][k]["extension"] for k, name in name_of.items()}
+        results = self.as_the_people_table(todo)
+        full = importer.no_room(self.doc, results)
+        if full:
+            self.say(todo[0][0], "", full)
+            return
+        for (row, _site), result in zip(todo, results):
+            if row["name"].casefold() in before:
+                self.say(row, "name", f"{row['name']} is in the draft already, with extension {before[row['name'].casefold()]}. This line adds a second one. If it is the "
+                         "same person, write the extension the draft has.", "note")
             self.person(row, result)
 
     def as_the_people_table(self, todo: List[Tuple[Row, str]]) -> List[Dict[str, Any]]:
-        """The lines as the people table's importer reads them, in its own columns, against the draft and the numbers and prefixes of these files."""
+        """The lines as the people table's importer reads them, in its own columns, against the draft and what these files add to it: the numbers, the sites with
+        their outside-line digit, the paging groups' extensions, and the direct numbers that were said to be somebody's already."""
         text = io.StringIO()
         out = csv.writer(text, lineterminator="\n")
         out.writerow(importer.COLUMNS)
         out.writerows([row["name"], row["extension"], row["email"], row["direct_number"], site] for row, site in todo)
-        numbers = {n: {} for n in (*self.doc["numbers"], *self.listed, *(importer._number(row["direct_number"]) for row, _ in todo))}
-        return importer.preview(text.getvalue(), {**self.doc, "numbers": numbers}, "", self.facts.sites) if todo else []
+        sites = {sid: {"outside_prefix": row["prefix"] if row["prefix"] in ("8", "9") else None} for sid, row in self.site_rows.items()}
+        pages = {f"line {n}": {"name": row["group"], "extension": row["extension"]} for n, row in enumerate(self.rows["groups"])
+                 if row["kind"].casefold() == "page" and row["extension"] not in self.meant}          # (one somebody wrote for a person is that person's)
+        around = {**self.doc, "sites": {**sites, **self.doc["sites"]}, "pages": {**pages, **self.doc["pages"]},
+                  "numbers": {n: {} for n in (*self.doc["numbers"], *self.listed, *(importer._number(row["direct_number"]) for row, _ in todo))},
+                  "users": {**self.doc["users"], **{f"line {n}": {"name": whose, "extension": "", "direct_number": n} for n, (_row, whose) in self.direct.items()}}}
+        return importer.preview(text.getvalue(), around, "", self.facts.sites) if todo else []
 
     def person(self, row: Row, result: Dict[str, Any]) -> None:
         user = result["user"]
-        columns = {e["message"]: e["field"] for e in result.get("errors", ())}         # (an importer that says which column each problem is in)
-        for problem in result["problems"]:
-            self.say(row, columns.get(problem, ""), problem[:1].upper() + problem[1:] + ".")
-        prefix = self.site_rows[user["site"]]["prefix"] if user["site"] in self.site_rows else self.doc["sites"][user["site"]].get("outside_prefix")
+        for e in result["errors"]:
+            self.say(row, e["field"], sentence(e["message"]))
         if result["problems"]:
-            return
-        if user["extension"] in self.other_extensions:
-            self.say(row, "extension", f"Extension {user['extension']} is taken: a door station or a paging group has it.")
-            return
-        if prefix and user["extension"].startswith(prefix):
-            self.say(row, "extension", f"At this site {prefix} starts an outside call, so no extension may start with it.")
             return
         if not row["extension"]:
             self.say(row, "extension", f"{user['name']} gets extension {user['extension']}, the next free one.", "note")
@@ -417,7 +451,7 @@ class _Check:
         user["voicemail"] = self.has_voicemail(row)
         self.doc["users"][result["id"]] = user
         self.by_extension[user["extension"]] = result["id"]
-        self.counts["people"]["new"] += 1
+        self.new("people", f"{user['name']} ({user['extension']})")
         self.direct_number(row, result["id"], number)
 
     def has_voicemail(self, row: Row) -> bool:
@@ -427,8 +461,9 @@ class _Check:
         """A person's own number: theirs, and what their calls show, once it is Photon's. Until then it waits, and their calls show the site's."""
         if n is None:
             return
-        if n in self.direct:
-            self.say(row, "direct_number", f"{shown(n)} is the direct number {too(self.direct[n][0], row)}.")
+        whose = self.direct[n][1] if n in self.direct else self.doc["users"][self.owner[n]]["name"] if self.owner.get(n, key) != key else ""
+        if whose:
+            self.say(row, "direct_number", sentence(importer.direct_taken(n, whose)))
             return
         user = self.doc["users"][key]
         self.direct[n] = (row, user["name"])
@@ -441,7 +476,7 @@ class _Check:
         if n in self.listed:
             return                                                    # the Numbers file says what it rings
         if held:
-            self.put("numbers", "numbers", n, {"site": user["site"], "open": {"user": key}}, row)
+            self.put("numbers", "numbers", n, {"site": user["site"], "open": {"user": key}}, row, shown(n))
         else:
             self.wait(row, n, f"extension {user['extension']}")
 
@@ -452,6 +487,7 @@ class _Check:
     # ---- groups and menus ----
 
     def groups(self, named: Dict[str, List[Row]]) -> None:
+        taken = importer.holders(self.doc)                           # (the people are in: a paging group gives way to somebody who has its extension)
         for key, rows in named.items():
             start = len(self.findings)
             row = self.once(rows, "group")
@@ -466,7 +502,7 @@ class _Check:
                 continue
             members = self.members(row)
             if kind == "page":
-                self.page(key, row, members, start)
+                self.page(key, row, members, start, taken)
                 continue
             if kind == "queue":
                 self.say(row, "kind", "PhotonVox has no waiting line yet. This becomes a group that rings: a caller hears ringing, never a place in the line, and nobody "
@@ -483,7 +519,7 @@ class _Check:
             then = self.target(row, "then") if row["then"] else None
             if self.right_since(start):
                 self.put("groups", "groups", key, {"members": members, "strategy": "sequence" if order in IN_TURN else "simultaneous", "ring_seconds": int(seconds),
-                                                   "then": then}, row)
+                                                   "then": then}, row, row["group"])
 
     def members(self, row: Row) -> List[str]:
         out: List[str] = []
@@ -500,20 +536,22 @@ class _Check:
                 self.say(row, "members", f"Extension {x} is in the group twice.")
             else:
                 out.append(user)
+        holds = PAGE_HOLDS if row["kind"].casefold() == "page" else GROUP_HOLDS
+        if len(out) > holds:
+            self.say(row, "members", f"A group like this holds {holds} people: this one has {len(out)}.")
         return out
 
-    def page(self, key: str, row: Row, members: List[str], start: int) -> None:
+    def page(self, key: str, row: Row, members: List[str], start: int, taken: Dict[str, str]) -> None:
         site, x = self.site(row), row["extension"]
         old = self.doc["pages"].get(key)
         if not EXTENSION.fullmatch(x) or x in RESERVED:
             self.say(row, "extension", "A paging group needs an extension to dial: two to five digits, not starting with 0 or 9.")
-        elif x in self.by_extension or (x in self.other_extensions and (old is None or old["extension"] != x)):
-            self.say(row, "extension", f"Extension {x} is taken.")
-        if not LABEL.fullmatch(row["group"]):
-            self.say(row, "group", "The name has characters that can't be used (<, >, %) or is over 100 characters.")
+        elif x in taken and (old is None or old["extension"] != x):
+            self.say(row, "extension", f"Extension {x} is taken: {taken[x]} has it.")
+        self.label(row, "group")
         if self.right_since(start):
-            self.other_extensions.add(x)
-            self.put("groups", "pages", key, {"name": row["group"], "site": site, "extension": x, "members": members}, row)
+            taken[x] = f"the paging group “{row['group']}”"
+            self.put("groups", "pages", key, {"name": row["group"], "site": site, "extension": x, "members": members}, row, row["group"])
 
     def menus(self, named: Dict[str, List[Row]]) -> None:
         for key, rows in named.items():
@@ -532,7 +570,7 @@ class _Check:
             if "no key" not in seen:
                 self.say(rows[0], "key", "When a caller presses nothing, the call ends. Add a line with the key “no key” to send it somewhere.", "note")
             if self.right_since(start):
-                self.put("menus", "menus", key, menu, rows[0])
+                self.put("menus", "menus", key, menu, rows[0], rows[0]["menu"])
 
     def menu_line(self, row: Row, what: str, menu: Dict[str, Any]) -> None:
         goes = row["goes_to"].casefold()
@@ -579,7 +617,7 @@ class _Check:
             if not self.right_since(start):
                 continue
             if n in self.facts.assigned:
-                self.put("numbers", "numbers", n, {"site": site, "open": rings, "closed": closed, "hours": hours}, row)
+                self.put("numbers", "numbers", n, {"site": site, "open": rings, "closed": closed, "hours": hours}, row, shown(n))
             else:
                 self.wait(row, n, row["rings"])
 
@@ -602,16 +640,21 @@ class _Check:
             if self.right_since(start):
                 self.doc["sites"][sid] = {"emergency_location": address, "emergency_number": call_back, "caller_id": shows or call_back, "hours": hours,
                                           "outside_prefix": row["prefix"] or None}
-                self.counts["sites"]["new"] += 1
+                self.new("sites", row["site"])
 
     def known_site(self, sid: str, row: Row, old: Dict[str, Any], shows: Optional[str]) -> None:
-        """A site the draft has: it stays, but for what its calls show when that waited for a number and still shows the 911 number."""
+        """A site the draft has: it stays, but for what its calls show when that waited for a number and still shows the 911 number. What the file says otherwise is
+        said, the 911 number above all: somebody who wrote another one here must not think that it changed."""
+        n = importer._number(row["number_911"])
+        if row["number_911"] and n != old["emergency_number"]:
+            self.say(row, "number_911", f"911 calls from {row['site']} go on showing {shown(old['emergency_number'])}, not {row['number_911']}: a file never changes a site's 911 "
+                     "number. If it must change, talk to Photon first.", "note")
         if shows and old["caller_id"] == old["emergency_number"] != shows:
             self.doc["sites"][sid] = {**old, "caller_id": shows}
-            self.counts["sites"]["new"] += 1
+            self.new("sites", f"{row['site']} shows {shown(shows)}")
             self.say(row, "shows", f"Outside calls from {row['site']} now show {shown(shows)}. 911 calls still show {shown(old['emergency_number'])}.", "note")
-        else:
-            self.counts["sites"]["there"] += 1
+            return
+        self.there("sites", row, (key_of(row["hours"]) or None, row["prefix"] or None, shows or old["caller_id"]) == (old.get("hours"), old.get("outside_prefix"), old["caller_id"]))
 
     def outside_number(self, row: Row, sid: str, column: str) -> Optional[str]:
         """What a site's outside calls show, once it is Photon's and rings something."""
@@ -639,7 +682,20 @@ class _Check:
             self.say(row, "number_911", f"Say in the Numbers file what {shown(n)} rings: a 911 dispatcher calls it back.")
         elif n in self.doc["numbers"] and self.doc["numbers"][n]["site"] != sid:
             self.say(row, "number_911", f"{shown(n)} belongs to another site in the Numbers file. A 911 call would send help there.")
+        elif n in self.doc["numbers"]:
+            self.answered(row, n, self.doc["numbers"][n])
         return n
+
+    def answered(self, row: Row, n: str, number: Mapping[str, Any]) -> None:
+        """Whether a dispatcher who calls back reaches somebody. (No place at all: the line that names a person who is wrong, and is told so there.)"""
+        rings = number["open"] or {}
+        if "voicemail" in rings:
+            self.say(row, "number_911", f"{shown(n)} goes to voicemail: a 911 dispatcher who calls back must reach somebody. Let it ring a group or an extension.")
+            return
+        if "menu" in rings:
+            self.say(row, "number_911", f"A 911 dispatcher who calls {shown(n)} back hears the menu first. Better a number of its own, that rings phones at once.", "note")
+        if number.get("closed") and not {"user", "group"} & set(number["closed"]):
+            self.say(row, "number_911", f"After hours a 911 dispatcher who calls {shown(n)} back reaches no phone. Better leave “after hours” empty for this number.", "note")
 
     def address(self, sid: str, row: Row, old: Optional[Dict[str, Any]]) -> Optional[str]:
         """The key of the site's 911 address: the one PhotonVox has, if the file says the same; a new one, if it has none."""

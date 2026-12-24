@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import type { FileReview } from '../lib/moveover'
-import { renderApp } from '../test/helpers'
+import { meWith, OWNER, renderApp } from '../test/helpers'
 import { MoveOverPage } from './MoveOver'
 import { OverviewPage } from './Overview'
 
@@ -11,6 +11,7 @@ const OFFERED = { sources: [{ key: 'template', title: 'PhotonVox’s spreadsheet
   { key: 'people', title: 'People', about: 'Everyone with an extension.', columns: [{ title: 'name', help: 'Their name', needed: true }, { title: 'email', help: '', needed: false }], example: [['Ada Front', '']] }] }
 const REVIEW: FileReview = {
   files: [{ name: 'people.csv', table: 'people', rows: 2 }], right: true, new: 3, counts: { people: { new: 2, there: 1 }, sites: { new: 1 }, groups: { kept: 1 } }, findings: [],
+  added: [{ table: 'sites', names: ['Main office'] }, { table: 'people', names: ['Ada Front (101)', 'Ben Office (102)'] }],
   found: { error: 0, gap: 0, note: 0 }, waiting: [{ file: 'people.csv', line: 2, number: '+17245550101', rings: 'extension 101', person: 'Ada Front' }],
   phones: [{ file: 'phones.csv', line: 2, mac: 'EC74D7000001', serial: '', model: 'GRP2602G', extension: '101', name: 'Ada Front', site: 'Main office', keep: true }],
   addresses: [{ site: 'Main office', address: '100 Main St, Pittsburgh, PA 15222' }],
@@ -38,12 +39,21 @@ describe('reading from a spreadsheet', () => {
       { name: 'people.csv', text: 'name,extension\nAda Front,101\n' }, { name: 'phones.csv', text: 'mac,extension,model\n' }] } }])
     expect(screen.getByText('Goes into the draft:').parentElement).toHaveTextContent('Goes into the draft: 1 site, 2 people.')
     expect(screen.getByText('In the draft already: 1 person.')).toBeInTheDocument()
+    expect(screen.getByText('Ada Front (101), Ben Office (102)')).toBeVisible()
+    expect(screen.getByText(/^Look at the names\./)).toBeInTheDocument()                  // somebody who left the company would come back
     expect(screen.getByText('Different in the draft, and left as they are there: 1 group.')).toBeInTheDocument()
     expect(screen.getByText('Main office: 100 Main St, Pittsburgh, PA 15222')).toBeInTheDocument()
     expect(screen.getByRole('cell', { name: '(724) 555-0101' })).toBeInTheDocument()
     expect(screen.getByRole('cell', { name: 'GRP2602G (stays)' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Still to do before it can be published' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'About this draft' })).toBeInTheDocument()
+  })
+  it('folds a long list of names, and says nothing of surprises the first time', async () => {
+    const names = Array.from({ length: 13 }, (_, i) => `P${i} (${100 + i})`)
+    page({ 'POST /tenants/t1/move-over/check': { ...REVIEW, new: 13, counts: { people: { new: 13 } }, added: [{ table: 'people', names }] } })
+    await choose(file())
+    expect((await screen.findByText('13 people')).closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByText(/^Look at the names\./)).toBeNull()
   })
   it('puts it into the draft that was checked when somebody says so, and never publishes', async () => {
     const { calls } = page({ 'POST /tenants/t1/move-over/draft': { ...REVIEW, phone_system: {} } })
@@ -116,6 +126,10 @@ it('the phone system’s page offers it only where the API does', async () => {
   expect(await screen.findByRole('button', { name: 'Set up from a template' })).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Read from a spreadsheet' })).toBeNull()
   unmount()
+  const limited = renderApp(<OverviewPage />, { routes: routes({ move_over: true }), me: meWith({ ...OWNER, role: 'admin', scope: { sites: ['s1'] } }) })          // the API refuses them: a list is the whole organization's
+  expect(await screen.findByText('Users')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: 'Read from a spreadsheet' })).toBeNull()
+  limited.unmount()
   renderApp(<OverviewPage />, { routes: routes({ move_over: true }) })
   expect(await screen.findByRole('link', { name: 'Read from a spreadsheet' })).toHaveAttribute('href', expect.stringMatching(/\/move-over$/))
 })

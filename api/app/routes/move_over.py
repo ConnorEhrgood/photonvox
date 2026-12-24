@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit
@@ -25,7 +26,7 @@ from app.models import EmergencyLocation, HeldNumber, PhoneSystem, utcnow
 from app.moveover import check as checking
 from app.moveover.files import LEVELS, File, too_much
 from app.moveover.sources import SOURCES, template
-from app.routes.phone_system import BUILD, EMERGENCY, _allowed, _document, _kept, _new_problems, _ps, _stored, _summary, _who
+from app.routes.phone_system import BUILD, EMERGENCY, _allowed, _document, _kept, _new_problems, _ps, _stored, _summary, _to_change, _who
 from app.routes.tenants import visible_sites
 from app.engine import service
 from app.throttle import Throttle
@@ -101,7 +102,7 @@ def _review(db: Session, ctx: Ctx, ps: PhoneSystem, body: FilesIn) -> Tuple[chec
             for sid, name in facts.sites.items():
                 p["path"] = p["path"].replace(sid, name)
     return r, now, {
-        "files": tables.files, "right": r.right, "new": r.new, "counts": r.counts,
+        "files": tables.files, "right": r.right, "new": r.new, "counts": r.counts, "added": [{"table": t, "names": names} for t, names in r.added.items()],
         "findings": [{"file": f.file, "line": f.line, "column": f.column, "level": f.level, "message": f.message} for f in r.findings[:SHOWN]],
         "found": {level: sum(1 for f in r.findings if f.level == level) for level in LEVELS},
         "waiting": r.waiting, "phones": r.phones,
@@ -118,10 +119,7 @@ def check_files(body: FilesIn, ctx: Ctx = Depends(require(BUILD)), ps: PhoneSyst
 @router.post("/draft")
 def into_the_draft(body: DraftFilesIn, ctx: Ctx = Depends(require(BUILD)), ps: PhoneSystem = Depends(phone_system), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The files into the draft: all of them, when nothing is wrong with them. Never published here."""
-    db.refresh(ps, with_for_update=True)          # two people at once: the second one's `based_on` is then an older draft's
-    if body.based_on != ps.draft_updated_at.isoformat():
-        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed since these files were checked. Nothing was "
-                            "saved. Check them again, then put them in."})
+    ps = _to_change(db, ctx, body.based_on, "Nothing was saved. Check the files again, then put them in.")
     r, now, answer = _review(db, ctx, ps, body)
     if not r.right:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "rows_need_attention", "detail": "Some lines need attention. Nothing was saved.", "review": answer})
@@ -135,6 +133,12 @@ def into_the_draft(body: DraftFilesIn, ctx: Ctx = Depends(require(BUILD)), ps: P
     for a in r.new_addresses:
         db.add(EmergencyLocation(tenant_id=ctx.tenant_id, site_id=uuid.UUID(a["site"]), key=a["key"], address=a["address"]))
         audit.record(db, **_who(ctx), action="emergency_location.added", target_type="site", target_id=a["site"], key=a["key"])
+    try:
+        db.flush()
+    except IntegrityError:           # the Sites page takes no hold of the phone system: somebody gave this site its first 911 address there at this very moment
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "Somebody gave one of these sites a 911 address meanwhile. Nothing was saved. "
+                            "Check the files again."})
     # Counts only: whose names and numbers they are stays in the draft.
     audit.record(db, **_who(ctx), action="phone_system.files_read_into_draft", target_type="phone_system", target_id=ps.id, source=body.source,
                  new={t: c["new"] for t, c in r.counts.items() if c.get("new")}, waiting=len(r.waiting), addresses=len(r.new_addresses))

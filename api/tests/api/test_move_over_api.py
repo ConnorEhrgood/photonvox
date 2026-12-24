@@ -3,6 +3,7 @@ is, what is saved and what is not, and that nothing is ever published, sent to a
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import func, select
@@ -85,6 +86,7 @@ def test_who_may(client, world, a):
 def test_a_check_saves_nothing(client, world, a):
     before = client.get(f"{a}/phone-system", headers=auth("tech")).json()
     r = check(client, a)
+    assert r["added"][0] == {"table": "mailboxes", "names": ["General"]} and {"table": "people", "names": ["Ada Front (101)", "Ben Office (102)"]} in r["added"]
     assert r["right"] and r["counts"]["people"] == {"new": 2} and r["found"] == {"error": 0, "gap": 0, "note": 0}
     assert [w["number"] for w in r["waiting"]] == [REAL] and r["addresses"] == [{"site": "Main office", "address": "100 Main St, Suite 2, Pittsburgh, PA 15222"}]
     # What stops a publish, not the draft, and the site by its name:
@@ -94,8 +96,7 @@ def test_a_check_saves_nothing(client, world, a):
 
 def test_what_a_draft_would_do_wrong_is_shown_before_it_is_one(client, world, a):
     """A group that leads to itself stops the publish; a call to a box that is switched off is worth knowing."""
-    r = check(client, a, {**FILES, "people.csv": "name,extension,voicemail\nAda Front,101,no\nBen Office,102,\n", "numbers.csv": NUMBERS.replace("group Front desk", "voicemail 101"),
-                          "groups.csv": GROUPS.replace("voicemail General", "group Front desk")})
+    r = check(client, a, {**FILES, "people.csv": "name,extension,voicemail\nAda Front,101,no\nBen Office,102,\n", "groups.csv": GROUPS.replace("voicemail General", "group Front desk") + "Late,102,voicemail 101\n"})
     assert r["right"] and "loop" in {p["code"] for p in r["before_publishing"]} and [n["code"] for n in r["worth_knowing"]] == ["voicemail_off"]
 
 
@@ -154,6 +155,46 @@ def test_only_onto_the_draft_that_was_checked(client, world, a):
     boxes = r.json()["phone_system"]["draft"]["boxes"]
     assert (boxes["mine"]["number"], boxes["general"]["number"]) == (9901, 9902)
     assert client.post(f"{a}/move-over/draft", headers=auth("tech"), json=body()).status_code == 422               # which draft was checked must be said
+
+
+def test_a_911_address_somebody_gives_the_site_at_the_same_moment_is_not_written_over(client, world, a, monkeypatch):
+    """The Sites page doesn't hold the phone system while it adds an address, so it can come between what was read here and the save."""
+    real = move_over._facts
+
+    def before(db, ctx):
+        facts = real(db, ctx)
+        with SystemSession() as s:
+            s.add(EmergencyLocation(tenant_id=uuid.UUID(world.a), site_id=uuid.UUID(world.a1), key="main", address={"street": "9 Elm St", "city": "Pittsburgh", "state": "PA", "zip": "15222"}))
+            s.commit()
+        return facts
+    monkeypatch.setattr(move_over, "_facts", before)
+    r = put_in(client, a)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "draft_changed" and "911 address meanwhile" in r.json()["detail"]["detail"]
+    ps = client.get(f"{a}/phone-system", headers=auth("tech")).json()
+    assert not ps["draft"].get("users") and count(EmergencyLocation) == 1
+    with SystemSession() as s:
+        assert s.execute(select(EmergencyLocation)).scalar_one().address["street"] == "9 Elm St"
+
+
+def test_a_name_the_engine_would_run_never_gets_in(client, world, a):
+    """VOX-ATK-2, in each file that has names."""
+    for name, text in (("people.csv", PEOPLE.replace("Ada Front", "Ada ${hostname}")), ("mailboxes.csv", BOXES + "&#36;{hostname},x@example.com\n"),
+                       ("groups.csv", "group,members,then,kind,extension\nFront desk,101 102,voicemail General,,\nAll ${x},101,,page,300\n")):
+        r = put_in(client, a, {**FILES, name: text})
+        review = r.json()["detail"]["review"]
+        assert r.status_code == 422 and [f["file"] for f in review["findings"] if f["level"] == "error"] == [name], name
+        assert "read as a command" in str(review["findings"])
+
+
+def test_two_saves_at_the_same_moment_lose_nobody(client, world, a):
+    """The files and a colleague's change: whichever is second is told, and neither is lost."""
+    seen = client.get(f"{a}/phone-system", headers=auth("tech")).json()["draft_updated_at"]
+    with ThreadPoolExecutor(2) as pool:
+        files = pool.submit(put_in, client, a, FILES, "tech", seen)
+        page = pool.submit(client.put, f"{a}/phone-system/draft", headers=auth("a-owner"), json={"document": {"version": 1, "boxes": {"mine": {"name": "Mine"}}}, "based_on": seen})
+        codes = sorted((files.result().status_code, page.result().status_code))
+    draft = client.get(f"{a}/phone-system", headers=auth("tech")).json()["draft"]
+    assert codes == [200, 409] and ("mine" in draft["boxes"]) != bool(draft["users"])
 
 
 def test_another_organizations_things_are_not_found_and_not_told(client, world, a):
