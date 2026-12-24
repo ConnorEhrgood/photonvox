@@ -19,7 +19,7 @@ from app.carrier import service as carrier_service
 from app.compiler.compile import CompileError, compile_plan, unconfirmed_911_problems
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
-from app.document import calls, clone as cloning, importer, policy, templates
+from app.document import calls, clone as cloning, importer, names, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import notes, problems
 from app.emergency import not_checked
@@ -162,13 +162,19 @@ class DraftIn(BaseModel):
     based_on: Optional[str] = None
 
 
-def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document) -> None:
+def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document, undo: bool = False) -> None:
     """Refuse a change this person may not make (app/document/policy.py: owners open up calling; site-limited people stay in their sites).
-    The sites are those where the person may build: a site-limited admin who is a whole-organization user builds only at their sites."""
+    The sites are those where the person may build: a site-limited admin who is a whole-organization user builds only at their sites.
+    And refuse a new name the engine would read as a command (app/document/names.py), except on an undo: an old version must always go back, and
+    what it holds reaches the engine harmless."""
     reach = ctx.reach(BUILD)
-    reason = policy.refusal(Document.model_validate(old_raw or {"version": 1}), new, ctx.can, reach.reach_all, {str(s) for s in reach.reach_sites})
+    old = Document.model_validate(old_raw or {"version": 1})
+    reason = policy.refusal(old, new, ctx.can, reach.reach_all, {str(s) for s in reach.reach_sites})
     if reason:
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "not_allowed_change", "detail": reason})
+    bad_name = "" if undo else names.refusal(old, new)
+    if bad_name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_name", "detail": bad_name})
 
 
 def _kept(doc: Document, value: Optional[bool]) -> Document:
@@ -459,7 +465,7 @@ def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Ses
     # The undo brings back the earlier version's phone system, never its protections: those stay as the live version has them (VOX-A-1).
     live = _live(db, ps)
     document = {**old.document, "protections": _stored(live.document if live else ps.draft)}
-    _allowed(ctx, {**(ps.draft or {"version": 1}), "protections": document["protections"]}, _document(document))
+    _allowed(ctx, {**(ps.draft or {"version": 1}), "protections": document["protections"]}, _document(document), undo=True)
     out = _queue(db, ctx, ps, document, f"restored from version {number}", connect)
     ps.draft, ps.draft_updated_at = document, utcnow()
     db.commit()
