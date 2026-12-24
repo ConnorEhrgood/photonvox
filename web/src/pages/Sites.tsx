@@ -156,7 +156,7 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
             <div className="ph-field"><label htmlFor="pv-s-zip">ZIP code</label><input id="pv-s-zip" className="ph-input" value={address.zip} onChange={set('zip')} /></div>
           </div>
         </>
-      ) : <p className="ph-hint">Its emergency address is set (Overview shows whether Photon has validated it).</p>}
+      ) : <p className="ph-hint">Its emergency address is set (the Phone system page shows whether Photon has validated it).</p>}
       {numbers.length === 0 ? <p className="ph-error">Add the site’s numbers first (Numbers): 911 calls must show one of them.</p> : (
         <div className="pv-row">
           <div className="ph-field"><label htmlFor="pv-s-911">A 911 call from here shows</label>

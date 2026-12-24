@@ -53,5 +53,10 @@ export const PlatformHub = () => (
 
 /** The API says no (404/403) for anything outside a person's role; this is what they see if they follow a link there anyway. */
 export function NotForYou() {
-  return <div className="ph-empty"><p>Your role doesn’t include this page.</p></div>
+  return (
+    <>
+      <PageHeader title="Not in your role" />
+      <div className="ph-empty"><p>Your role doesn’t include this page.</p><p className="ph-hint">If you need it, ask an owner or admin of your organization.</p></div>
+    </>
+  )
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { VOICES, type Draft, type DraftDoor, type DraftGroup, type DraftHours, type DraftMenu, type DraftPage } from '../api/types'
@@ -6,11 +7,11 @@ import { rename, slug, TargetPicker, targetText, targetValue, toTarget, useDraft
 import { LayerRules, useCallRules } from '../components/LayerRules'
 import { PublishStatus, usePublish } from '../components/publish'
 import { ChangeStatus, useUserChange } from '../components/userChange'
-import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
+import { ErrorText, LoadFailed, Loading, Modal, PageHeader, RemoveButton } from '../components/ui'
+import { readSpans, saySpan } from '../lib/hours'
 
 type Kind = 'group' | 'menu' | 'box' | 'hours' | 'door' | 'page'
 const DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']] as const
-const SPAN = /^([01][0-9]|2[0-3]):[0-5][0-9]-(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/
 const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
 
 /** Call flows (ARCHITECTURE §8): ring groups, menus, shared mailboxes and office hours, as outcomes. Every change is saved to the draft at once;
@@ -25,7 +26,8 @@ export function CallFlowsPage() {
   const uc = useUserChange(ps, pub)
   const rules = useCallRules(base, ps)
   if (ps.loading && !ps.data) return <><PageHeader title="Call flows" /><Loading what="call flows" /></>
-  if (!draft) return <><PageHeader title="Call flows" /><ErrorText>{ps.error}</ErrorText><div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div></>
+  if (!draft && ps.error) return <LoadFailed title="Call flows" error={ps.error} retry={() => void ps.reload()} />
+  if (!draft) return <><PageHeader title="Call flows" /><div className="ph-empty"><p>This organization has no phone system yet. Set it up on the <Link to="../phone-system" relative="path">Phone system</Link> page.</p></div></>
   const save = async (fn: (d: Draft) => Draft) => { if (await change(fn)) setEditing(null) }
   const add = (kind: Kind) => canBuild && <button className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => setEditing({ kind, key: '' })}>Add</button>
   const edit = (kind: Kind, key: string) => canBuild && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Change ${key}`} onClick={() => setEditing({ kind, key })}>Change</button>
@@ -86,7 +88,7 @@ export function CallFlowsPage() {
         <div className="ph-page-header"><h2>Office hours</h2><div className="ph-actions">{add('hours')}</div></div>
         {hours.length === 0 ? <p className="ph-hint">None yet.</p> : (
           <ul className="pv-plain">{hours.map(([k, h]) => (
-            <li key={k}><strong>{k}</strong>: <span className="ph-hint">{DAYS.filter(([d]) => h.week[d]?.length).map(([d, n]) => `${n.slice(0, 3)} ${h.week[d]!.join(', ')}`).join('; ') || 'always closed'}
+            <li key={k}><strong>{k}</strong>: <span className="ph-hint">{DAYS.filter(([d]) => h.week[d]?.length).map(([d, n]) => `${n.slice(0, 3)} ${h.week[d]!.map(saySpan).join(', ')}`).join('; ') || 'always closed'}
               {h.holidays === 'us-federal' ? '; closed on US federal holidays' : ''}</span> {edit('hours', k)}</li>
           ))}</ul>
         )}
@@ -154,7 +156,7 @@ function NameField({ id, value, onChange, taken }: { id: string; value: string; 
 function Footer({ k, saving, ok, onSave, onRemove }: { k: string; saving: boolean; ok: boolean; onSave: () => void; onRemove: () => void }) {
   return (
     <div className="ph-modal-footer">
-      {k && <button className="ph-btn ph-btn-danger" disabled={saving} onClick={onRemove}>Remove {k}</button>}
+      {k && <RemoveButton what={k} disabled={saving} onRemove={onRemove} />}
       <button className="ph-btn" disabled={saving || !ok} onClick={onSave}>Save</button>
     </div>
   )
@@ -326,10 +328,10 @@ function BoxForm({ draft, k, saving, error, onClose, save }: FormProps) {
 function HoursForm({ draft, k, saving, error, onClose, save }: FormProps) {
   const was: DraftHours | undefined = draft.hours?.[k]
   const [name, setName] = useState(k || 'office')
-  const [days, setDays] = useState<Record<string, string>>(Object.fromEntries(DAYS.map(([d]) => [d, (was?.week[d] ?? []).join(', ')])))
+  const [days, setDays] = useState<Record<string, string>>(Object.fromEntries(DAYS.map(([d]) => [d, (was?.week[d] ?? []).map(saySpan).join(', ')])))
   const [holidays, setHolidays] = useState(was?.holidays ?? 'us-federal')
-  const spans = (text: string) => text.split(',').map((x) => x.trim().replace(/\s+/g, '')).filter(Boolean)
-  const bad = DAYS.filter(([d]) => spans(days[d]).some((x) => !SPAN.test(x))).map(([, n]) => n)
+  const spans = (text: string) => readSpans(text).spans
+  const bad = DAYS.filter(([d]) => readSpans(days[d]).bad).map(([, n]) => n)
   const key = slug(name)
   const taken = key !== k && !!draft.hours?.[key]
   const ok = !!key && !taken && bad.length === 0
@@ -337,13 +339,13 @@ function HoursForm({ draft, k, saving, error, onClose, save }: FormProps) {
   return (
     <Modal title={k ? `Office hours ${k}` : 'New office hours'} onClose={onClose}>
       <NameField id="pv-hours-name" value={name} onChange={setName} taken={taken} />
-      <p className="ph-hint">Open times per day in the site’s time zone, like “08:00-17:00” or “08:00-12:00, 13:00-17:00”. Leave a day empty when closed.</p>
+      <p className="ph-hint">When you are open each day, in the site’s time zone, like “8:00 AM - 5:00 PM” or “8:00 AM - noon, 1:00 PM - 5:00 PM”. Leave a day empty when closed.</p>
       {DAYS.map(([d, n]) => (
         <div key={d} className="ph-field"><label htmlFor={`pv-hours-${d}`}>{n}</label>
           <input id={`pv-hours-${d}`} className="ph-input" value={days[d]} onChange={(e) => setDays({ ...days, [d]: e.target.value })}
-            aria-invalid={spans(days[d]).some((x) => !SPAN.test(x))} /></div>
+            aria-invalid={readSpans(days[d]).bad} /></div>
       ))}
-      {bad.length > 0 && <small className="ph-error">Not a time span: {bad.join(', ')}.</small>}
+      {bad.length > 0 && <small className="ph-error">{bad.join(', ')}: write it like “8:00 AM - 5:00 PM”, with AM or PM. The end must be after the start.</small>}
       <label className="ph-check"><input type="checkbox" checked={holidays === 'us-federal'} onChange={(e) => setHolidays(e.target.checked ? 'us-federal' : 'none')} /> Closed on US federal holidays</label>
       <ErrorText>{error}</ErrorText>
       <Footer k={k} saving={saving} ok={ok} onSave={() => void save((d) => ({ ...d, hours: put(d.hours, k, key, value),
@@ -381,7 +383,7 @@ function CloneFrom({ onDone }: { onDone: () => Promise<void> }) {
             </select>
           </div>
           <p className="ph-hint">Their ring groups, menus, shared mailboxes, office hours, calling policy and features replace this customer’s.
-            Sites, numbers and people stay; people are matched by extension, and anything that does not match is listed on the Overview to fix.</p>
+            Sites, numbers and people stay; people are matched by extension, and anything that does not match is listed on the Phone system page to fix.</p>
           <ErrorText>{error}</ErrorText>
           <div className="ph-modal-footer"><button className="ph-btn" disabled={busy} onClick={() => void go()}>Copy</button></div>
         </Modal>

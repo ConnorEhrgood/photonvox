@@ -90,7 +90,7 @@ export function outcomeOf(error: string): Outcome {
 }
 
 /** Saved on purpose without publishing: the Publish button on the page does it later. */
-const LATER: Hold = { text: 'It goes to the phones when you publish: the Publish button at the top of the page, or the Overview.', overview: false, retry: false }
+const LATER: Hold = { text: 'It goes to the phones when you publish: the Publish button at the top of the page, or the Phone system page.', overview: false, retry: false }
 
 /** The change to a user and its stages, kept by the page (not by a dialog), so a dialog closed while it runs does not abandon it: the page shows it. */
 export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: ReturnType<typeof usePublish>) {
@@ -293,7 +293,7 @@ export function ChangeStatus({ uc, variant, overview, onDone }: { uc: UserChange
     actions = <button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button>
   } else if (view.kind === 'lost') {
     head = <><StatusBadge tone="info">Sent</StatusBadge> {spec.verb === 'add' ? `${name} was sent` : spec.verb === 'edit' ? `The change to ${name} was sent` : `${name}’s removal was sent`} to the phones, but this page can’t see how it went.</>
-    body = <p>The <Link to={overview}>Overview</Link> shows whether it is on the phones.</p>
+    body = <p>The <Link to={overview}>Phone system</Link> page shows whether it is on the phones.</p>
     actions = <button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button>
   } else if (view.kind === 'failed') {
     head = <><StatusBadge tone="error">{view.outcome === 'back' ? 'Not on the phones' : 'Not finished'}</StatusBadge> {view.outcome === 'back' ? 'It didn’t go through; the phones are as they were.'
@@ -303,14 +303,14 @@ export function ChangeStatus({ uc, variant, overview, onDone }: { uc: UserChange
       {view.reason && <p>{view.reason}</p>}
       <p>{spec.verb === 'add' ? `${name} is kept in your list` : spec.verb === 'edit' ? `The change to ${name} is kept` : `${name} is still taken off your list`}, waiting to go to the phones.
         Publish again to {view.outcome === 'unsure' ? 'finish it' : 'try again'}.</p>
-      <p><Link className="pv-change-link" to={overview}>Open the Overview</Link> for the details.</p>
+      <p><Link className="pv-change-link" to={overview}>Open Phone system</Link> for the details.</p>
     </>
     actions = <><button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button><button className="ph-btn" onClick={() => void uc.retry()}>Publish again</button></>
   } else if (view.kind === 'kept') {
     head = <><StatusBadge tone="info">Not on the phones yet</StatusBadge> {spec.verb === 'add' ? `${name} is saved` : spec.verb === 'edit' ? `The change to ${name} is saved` : `${name} is taken off your list`}, but it is not on the phones yet.</>
     body = <>
       <p>{view.text}{spec.verb === 'add' && spec.phone && !uc.held ? ` To add ${name}’s phone, publish first: a phone can only be added for someone who is already on the phones.` : ''}</p>
-      {view.overview && <p><Link className="pv-change-link" to={overview}>Open the Overview</Link></p>}
+      {view.overview && <p><Link className="pv-change-link" to={overview}>Open Phone system</Link></p>}
     </>
     actions = <><button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button>{view.retry && <button className="ph-btn" onClick={() => void uc.retry()}>Publish now</button>}</>
   } else {

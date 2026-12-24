@@ -60,7 +60,7 @@ export function PublishStatus({ version, onDismiss }: { version: Version | null;
       {version.state === 'queued' && <><StatusBadge tone="info">Waiting</StatusBadge> Version {version.number} is waiting its turn to go to the phones…</>}
       {version.state === 'publishing' && <><StatusBadge tone="info">Publishing</StatusBadge> Sending version {version.number} to the phones. This takes a minute or so…</>}
       {(version.state === 'ready' || version.state === 'superseded') && <><StatusBadge tone="ok">On the phones</StatusBadge> Version {version.number} is on the phones.{tests}</>}
-      {failed && <><StatusBadge tone="error">Failed</StatusBadge> Version {version.number} did not go to the phones{version.error ? `: ${version.error.replace(/\.?$/, '.')}` : '.'} The Overview has the details.</>}
+      {failed && <><StatusBadge tone="error">Failed</StatusBadge> Version {version.number} did not go to the phones{version.error ? `: ${version.error.replace(/\.?$/, '.')}` : '.'} The Phone system page has the details.</>}
       {done && onDismiss && <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={onDismiss}>Dismiss</button>}
     </div>
   )

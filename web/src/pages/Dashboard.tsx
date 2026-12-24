@@ -6,6 +6,7 @@ import { ApiError } from '../api/client'
 import type { CallKind, Dashboard, HourMix } from '../api/types'
 import { PhonesCard, REFRESH_MS } from '../components/PhonesCard'
 import { Problems } from '../components/Problems'
+import { SiteTabs } from '../components/Find'
 import { ErrorText, Loading, PageHeader, StatusBadge, Tile } from '../components/ui'
 import { length, phone, plural, timeIn, whenIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
@@ -73,12 +74,7 @@ function Board() {
         <span className="ph-hint" aria-live="polite">Updated {timeIn(data.as_of, tz)}</span>
       </PageHeader>
       {data.sites.length > 1 && (
-        <nav className="ph-tabs pv-dash-sites" aria-label="Sites">
-          {[{ id: '', slug: '', name: 'All sites' }, ...data.sites].map((s) => (
-            <button key={s.id} type="button" className={(site ?? '') === s.slug ? 'active' : ''} aria-current={(site ?? '') === s.slug ? 'page' : undefined}
-              onClick={() => setParams(s.slug ? { site: s.slug } : {})}>{s.name}</button>
-          ))}
-        </nav>
+        <SiteTabs sites={data.sites} value={site ?? ''} onPick={(slug) => setParams(slug ? { site: slug } : {})} />
       )}
       <ErrorText>{d.error}</ErrorText>
       <Emergency data={data} />

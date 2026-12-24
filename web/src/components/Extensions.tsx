@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
@@ -7,6 +7,7 @@ import type { DeviceBrief, ExtensionList, ExtensionRow, ExtensionSummary, Source
 import { plural, timeIn, whenIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 import { usePolling } from '../lib/usePolling'
+import { Find, FIND_FROM, matches, SiteTabs } from './Find'
 import { REFRESH_MS } from './PhonesCard'
 import { ErrorText, Loading } from './ui'
 
@@ -78,24 +79,19 @@ export function Extensions() {
     }
   }, [api, base, site])
   usePolling(d.reload, REFRESH_MS)
+  const [find, setFind] = useState('')
   const data = d.data
   if (!data) return d.error ? <ErrorText>{d.error}</ErrorText> : <Loading what="the extensions" />
   if (!data.published) return <p className="ph-hint">Each extension’s status shows here once the phone system is running.</p>
   const tz = data.timezone
-  const rows = data.rows ?? []
+  const all = data.rows ?? []
+  const rows = all.filter((r) => matches(find, r.name, r.extension, r.site_name))
   const s = data.summary!
   const many = data.sites.length > 1
   return (
     <section className="pv-ext" aria-labelledby="extensions">
       <h2 id="extensions" className="pv-h">Extensions</h2>
-      {many && (
-        <nav className="ph-tabs pv-dash-sites" aria-label="Sites">
-          {[{ id: '', slug: '', name: 'All sites' }, ...data.sites].map((x) => (
-            <button key={x.id} type="button" className={(site ?? '') === x.slug ? 'active' : ''} aria-current={(site ?? '') === x.slug ? 'page' : undefined}
-              onClick={() => setParams(x.slug ? { site: x.slug } : {})}>{x.name}</button>
-          ))}
-        </nav>
-      )}
+      {many && <SiteTabs sites={data.sites} value={site ?? ''} onPick={(slug) => setParams(slug ? { site: slug } : {})} />}
       {s.state !== 'ok' && (
         <div className={`ph-banner ph-banner-${s.state === 'engine_down' ? 'error' : 'info'}`} role="status">{s.words}{since(s.since, tz)}</div>
       )}
@@ -103,7 +99,8 @@ export function Extensions() {
       {summaryLine(s) && <p className="pv-ext-line">{summaryLine(s)}</p>}
       {s.unverified_words && <p className="ph-hint">{s.unverified_words}</p>}
       <FromLine sources={data.sources} tz={tz} />
-      {rows.length === 0 ? <p className="ph-hint">No extensions{data.site ? ' at this site' : ''} yet.</p> : (
+      {all.length >= FIND_FROM && <Find what="an extension" value={find} onChange={setFind} />}
+      {rows.length === 0 ? <p className="ph-hint">{all.length > 0 ? `Nothing matches “${find}”.` : `No extensions${data.site ? ' at this site' : ''} yet.`}</p> : (
         <div className="ph-table-wrap">
           <table className="ph-table pv-table pv-ext-table">
             <thead><tr><th>Extension</th><th>Status</th><th>Phone system</th><th>Grandstream</th></tr></thead>

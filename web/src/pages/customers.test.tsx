@@ -147,7 +147,7 @@ describe('Platform’s Organizations', () => {
   })
   it('lists the organizations when their status can’t be loaded', async () => {
     renderApp(<PlatformOrganizationsPage />, { routes: { ...routes, 'GET /monitor/customers?all=true': new Response('{}', { status: 500 }) } })
-    expect(await screen.findByText('The organizations’ status could not be loaded: Request failed (HTTP 500).', { exact: false })).toBeInTheDocument()
+    expect(await screen.findByText('The organizations’ status could not be loaded: Something went wrong on our side (error 500). Try again in a minute; if it keeps happening, contact Photon.', { exact: false })).toBeInTheDocument()
     expect(rowOf('Cedar Works')).toBeInTheDocument()
   })
 })

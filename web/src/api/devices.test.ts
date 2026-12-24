@@ -220,7 +220,7 @@ describe('every refusal the web handles, as vox-api answers it', () => {
     expect([apiError(REFUSED.too_many).message, apiError(REFUSED.too_many).data]).toEqual(['Too many attempts', null])
     const [unreadable] = REFUSED.unreadable.body.detail as { msg: string }[]
     expect(rules).toContain(`raise ValueError("${unreadable.msg.replace('Value error, ', '')}")`)     // devices.parse_public_key
-    expect(describeError(422, REFUSED.unreadable.body)).toBe(`public_key: ${unreadable.msg}`)
+    expect(describeError(422, REFUSED.unreadable.body)).toBe(unreadable.msg.replace('Value error, ', ''))
     expect(apiError(REFUSED.unreadable).data).toBeNull()
   })
 })

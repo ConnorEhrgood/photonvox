@@ -660,7 +660,7 @@ describe('the app on the Users page', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Too many pairing codes were made in this organization in the last hour. Try again later.')
     await waitFor(() => expect(reads()).toBe(before + 1))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink' }))
-    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('Not found'))
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('This is not here any more'))
     await waitFor(() => expect(reads()).toBe(before + 2))
   })
 
