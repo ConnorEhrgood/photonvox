@@ -1,0 +1,18 @@
+{
+  "_source": "Yealink's V4X reference, 2026-12-04, sections 1.2, 1.3, 5.1",
+  "token": {"method": "POST", "path": "token", "request": {"grant_type": "client_credentials"}, "status": 200,
+    "answer": {"access_token": "[JWT TOKEN]", "token_type": "bearer", "expires_in": 86400}},
+  "add": {"method": "POST", "path": "rps/devices", "status": 201,
+    "request": {"mac": "001565bbb1a9", "sn": "1106312113402006", "serverId": "ba7c7b13ed114a5fa6f12063ea9dff41", "remark": "SeakeerDevice", "authName": "Seakeer", "password": "654321"},
+    "optional": ["uniqueServerUrl"],
+    "answer": {"id": "8d07a56207074d26b61026099625b9e2", "mac": "001565bbb1a9", "sn": "1106312113402006", "serverId": "ba7c7b13ed114a5fa6f12063ea9dff41", "remark": "SeakeerDevice", "authName": "Seakeer"}},
+  "edit": {"method": "PATCH", "path": "rps/devices/8d07a56207074d26b61026099625b9e2", "status": 204, "request": {"remark": "edit"},
+    "optional": ["serverId", "uniqueServerUrl", "authName", "password"], "answer": null},
+  "list": {"method": "POST", "path": "rps/listDevices", "status": 200, "request": {"skip": 0, "limit": 20, "autoCount": true, "filter": {"mac": "001565bbb1a9"}},
+    "answer": {"skip": 0, "limit": 10, "total": 1, "data": [{"id": "8d07a56207074d26b61026099625b9e2", "mac": "001565bbb1a9", "sn": "1106312113402006",
+      "serverId": "b25ac1016caf416a90d5ca1ee438153a", "serverName": "SeakeerServerTest", "serverUrl": "https://dm30-devtest.yealinkclient.com/dm.cfg", "ipAddress": null,
+      "dateRegistered": 1542680124026, "lastConnected": null, "remark": "edit"}]}},
+  "delete": {"method": "POST", "path": "rps/delDevices", "status": 200, "request": {"deviceIdType": "mac", "deviceIds": ["001565bbb1a9", "001567"]},
+    "answer": {"total": 2, "successCount": 1, "failureCount": 1, "errors": [{"field": "001567", "msg": "Invalid MAC"}]}},
+  "error": {"status": 400, "answer": {"code": "800004", "requestId": "255d1aef", "message": "The device has been added by another company.", "details": [{"field": "mac", "message": "Invalid field"}]}}
+}

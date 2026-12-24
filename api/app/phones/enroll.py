@@ -69,7 +69,8 @@ from app.gdms.client import Credentials, GdmsClient
 from app.gdms.errors import GdmsError
 from app.models import (EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, GdmsSipServer, GdmsSite, PbxInstance, Phone, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
-from app.phones import rules
+from app.phones import provider, rules
+from app.phones.provider import GRANDSTREAM, ProviderError
 
 log = logging.getLogger("photonvox.phones")
 ClientFactory = Callable[[Credentials], GdmsClient]
@@ -535,6 +536,28 @@ def _unpublish_user(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, c
     _published(db, e, ps)
 
 
+def check_with_user(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect, begun: bool) -> None:
+    """A removal with the user is re-checked at the moment it runs, not trusted from the request: what it is allowed to take, and (until it has `begun`)
+    every refusal the user's removal can meet, before anything irreversible. StepFailed with the reason."""
+    if not e.with_user:
+        return
+    others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == phone.user_key, Phone.id != phone.id,
+                                               Phone.state != "removed")).first()
+    if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
+            or original_extension(ps, phone.extension)):
+        raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
+    if not begun:
+        check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
+
+
+def drop_secrets(db: Session, ps: PhoneSystem, extension: Optional[str]) -> None:
+    """The stored password and PIN of an extension that left with its user."""
+    for label in (f"extension:{extension}", f"voicemail:{extension}"):
+        secret = db.get(EngineSecret, (ps.id, label))
+        if secret is not None:
+            db.delete(secret)
+
+
 def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSystem, phone: Phone) -> None:
     """The GDMS account this enrollment created. An account GDMS already had (`existing`), or none recorded, is never touched."""
     row = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
@@ -560,14 +583,8 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         db.commit()      # recorded at once: a later failure must not forget what GDMS and the engine now hold
 
     ps = db.get(PhoneSystem, phone.phone_system_id)
-    if e.with_user:                 # re-checked here, not trusted from the request: what the removal is allowed to take, at the moment it takes it
-        others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == phone.user_key, Phone.id != phone.id,
-                                                   Phone.state != "removed")).first()
-        if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
-                or original_extension(ps, phone.extension)):
-            raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
-        if "line_cleared" not in done and "reset_requested" not in done:       # nothing irreversible before every refusal the user's removal can meet has been looked at (the line is cleared and the reset asked for next)
-            check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
+    # Nothing irreversible before every refusal the user's removal can meet has been looked at (the line is cleared and the reset asked for next).
+    check_with_user(db, e, ps, phone, connect, begun="line_cleared" in done or "reset_requested" in done)
     leave = retire.leaving(db, ps, phone, bool(e.with_user), _published_doc(db, ps) if "user_unpublished" not in done else None)
     who_id, who_label, who_source = _requester(e, phone)
     # The order (Connor, 2026-12-20 and 2026-12-21; docs/GDMS.md section 9): the phone's line 1 is cleared in GDMS (a phone PhotonVox may reset: the reset is immediate, and a phone
@@ -602,10 +619,7 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         _delete_account(db, client, conn, ps, phone)
         mark("account_deleted")
     if e.with_user and "records" not in done:
-        for label in (f"extension:{extension}", f"voicemail:{extension}"):
-            secret = db.get(EngineSecret, (ps.id, label))
-            if secret is not None:
-                db.delete(secret)
+        drop_secrets(db, ps, extension)
         mark("records")
     if "gdms_account_removed" not in done:          # after a new password, the user is dissociated from GDMS: the account PhotonVox made is deleted (the removal never waits on it)
         retire.account(db, e, ps, phone, conn, client, connect, mark)
@@ -628,6 +642,60 @@ def _fail(phone: Phone, e: Enrollment, code: str, message: str, retry: bool = Tr
     e.state, e.error_code, e.error = "failed", code[:40], message
     phone.error_code, phone.error = code[:40], message if e.kind == "add" else f"Removal stopped: {message}{' Remove it again to finish.' if retry else ''}"
     phone.state = "failed" if e.kind == "add" else "ready"
+
+
+class _Connected:
+    """GDMS, ready for one enrollment (provider.Session)."""
+
+    def __init__(self, conn: GdmsConnection, client: GdmsClient) -> None:
+        self.conn, self.client = conn, client
+
+    def add(self, db: Session, e: Enrollment, phone: Phone, connect: service.Connect) -> None:
+        _add(db, e, phone, self.conn, self.client, connect)
+
+    def remove(self, db: Session, e: Enrollment, phone: Phone, connect: service.Connect, renew: Callable[[], None], slice_s: Optional[float]) -> None:
+        _remove(db, e, phone, self.conn, self.client, connect, renew, slice_s)
+
+    def worked(self, now: datetime) -> None:
+        self.conn.last_ok_at, self.conn.last_error = now, ""
+
+
+class _Gdms:
+    """Grandstream's phones: GDMS holds their settings (provider.Provider)."""
+    vendor = GRANDSTREAM
+
+    def open(self, db: Session, client_factory: ClientFactory) -> _Connected:
+        loaded = credentials.load(db)
+        if loaded is None:
+            raise GdmsError(None, "not connected", transient=True)
+        return _Connected(loaded[0], client_factory(loaded[1]))
+
+    def look(self, db: Session, phones: List[Phone], shared: Set[Tuple[uuid.UUID, Optional[str]]], now: datetime, client_factory: ClientFactory) -> Dict[uuid.UUID, bool]:
+        """GDMS's status of each phone by device/list, and for one on a shared extension GDMS's word on its own line 1."""
+        line_up: Dict[uuid.UUID, bool] = {}
+        loaded = credentials.load(db)
+        if loaded is None:
+            return line_up
+        conn, creds = loaded
+        client = client_factory(creds)
+        try:
+            for p in phones:
+                row = next((d for d in client.device_list(p.mac) if _bare(d.get("mac", "")) == p.mac), None)
+                p.gdms = gdms_view(row) if row else {"status": "missing"}
+                p.model = (row or {}).get("deviceType") or p.model
+                if p.gdms["status"] == "online" and p.online_at is None:
+                    p.online_at = now
+                if row and (p.phone_system_id, p.extension) in shared:
+                    line_up[p.id] = _line_up(client, p)
+                p.gdms_checked_at, p.status_due_at = now, None
+            conn.last_ok_at, conn.last_error = now, ""
+        except GdmsError as err:
+            log.warning("phone status: GDMS %s", err.code)
+            conn.last_error = errors.plain(err.code)
+        return line_up
+
+
+GDMS = _Gdms()
 
 
 def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect,
@@ -668,16 +736,12 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         db.commit()
         return e.state
     try:
-        loaded = credentials.load(db)
-        if loaded is None:
-            raise GdmsError(None, "not connected", transient=True)
-        conn, creds = loaded
-        client = client_factory(creds)
+        session = provider.of(phone.vendor).open(db, client_factory)
         if e.kind == "add":
-            _add(db, e, phone, conn, client, connect)
+            session.add(db, e, phone, connect)
         else:
-            _remove(db, e, phone, conn, client, connect, renew, slice_s)
-        conn.last_ok_at, conn.last_error = now, ""
+            session.remove(db, e, phone, connect, renew, slice_s)
+        session.worked(now)
     except LeaseLost:
         db.rollback()
         return db.get(Enrollment, enrollment_id, populate_existing=True).state
@@ -689,18 +753,18 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         db.rollback()
         e, phone = db.get(Enrollment, enrollment_id), db.get(Phone, phone.id)
         _fail(phone, e, err.code, err.message, err.retry)
-    except GdmsError as err:
+    except ProviderError as err:
         db.rollback()
         e, phone = db.get(Enrollment, enrollment_id), db.get(Phone, phone.id)
-        log.warning("enrollment %s: GDMS %s (%s)", enrollment_id, err.code, "transient" if err.transient else "refused")
+        log.warning("enrollment %s: %s %s (%s)", enrollment_id, err.who, err.code, "transient" if err.transient else "refused")
         e.attempts += 1
         if not err.transient:
-            _fail(phone, e, f"gdms_{err.code}", errors.plain(err.code))
+            _fail(phone, e, err.tag(), err.sentence())
         elif e.attempts >= MAX_ATTEMPTS:
-            _fail(phone, e, "gdms_unreachable", "PhotonVox could not reach GDMS after several tries. Try again in a few minutes.")
+            _fail(phone, e, *err.gave_up())
         else:
             e.next_try_at = utcnow() + timedelta(seconds=min(10 * 2 ** e.attempts, 600))
-            e.error_code, e.error = "retrying", errors.plain(err.code)
+            e.error_code, e.error = "retrying", err.sentence()
     db.commit()
     return e.state
 
@@ -740,8 +804,8 @@ def _line_up(client: GdmsClient, p: Phone) -> bool:
 
 
 def refresh_status(db: Session, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> int:
-    """Ready phones that are due: GDMS's status by device/list (the push is only a notice to look sooner), then the engine's registrations
-    through vox-agent's `live` (a Grandstream registration on the phone's extension). Returns how many phones were looked at.
+    """Ready phones that are due: what each one's provider knows of it (GDMS's status by device/list; the push is only a notice to look sooner), then the
+    engine's registrations through vox-agent's `live` (one by a phone of the same make, on the phone's extension). Returns how many phones were looked at.
 
     A phone on an extension that another live phone also uses (a second phone for the same user) cannot be told from the other by the engine's
     registrations, which name the extension and the make, not the device: such a phone counts as registered when GDMS also says its own line 1
@@ -753,24 +817,8 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
     live = db.execute(select(Phone.phone_system_id, Phone.extension).where(Phone.state != "removed", Phone.extension.is_not(None))).all()
     shared = {k for k in {(r[0], r[1]) for r in live} if sum(1 for r in live if (r[0], r[1]) == k) > 1}
     line_up: Dict[uuid.UUID, bool] = {}
-    loaded = credentials.load(db)
-    if loaded is not None:
-        conn, creds = loaded
-        client = client_factory(creds)
-        try:
-            for p in phones:
-                row = next((d for d in client.device_list(p.mac) if _bare(d.get("mac", "")) == p.mac), None)
-                p.gdms = gdms_view(row) if row else {"status": "missing"}
-                p.model = (row or {}).get("deviceType") or p.model
-                if p.gdms["status"] == "online" and p.online_at is None:
-                    p.online_at = now
-                if row and (p.phone_system_id, p.extension) in shared:
-                    line_up[p.id] = _line_up(client, p)
-                p.gdms_checked_at, p.status_due_at = now, None
-            conn.last_ok_at, conn.last_error = now, ""
-        except GdmsError as err:
-            log.warning("phone status: GDMS %s", err.code)
-            conn.last_error = errors.plain(err.code)
+    for vendor in sorted({p.vendor for p in phones}):
+        line_up.update(provider.of(vendor).look(db, [p for p in phones if p.vendor == vendor], shared, now, client_factory))
     by_system: Dict[uuid.UUID, List[Phone]] = {}
     for p in phones:
         if p.extension:
@@ -792,7 +840,7 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
                 silent.add(ps.instance_id)
             continue
         for p in group:
-            seen = any(r.get("extension") == p.extension and "grandstream" in str(r.get("agent", "")).lower() for r in regs)
+            seen = any(r.get("extension") == p.extension and p.vendor in str(r.get("agent", "")).lower() for r in regs)       # (its User-Agent names its maker)
             p.registered = seen and (line_up.get(p.id, False) if (ps_id, p.extension) in shared else True)
             if p.registered and p.registered_at is None:
                 p.registered_at = now

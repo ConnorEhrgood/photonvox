@@ -40,6 +40,11 @@ CRITICAL = [
     "app/phones/paging.py",     # a paging speaker's allow list: who counts as a speaker, what a list may hold, and that everyone not on it is always blocked (P22209 = 0)
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone; what a removal may take
     "app/phones/enroll.py",     # adding and removing a phone: the steps, the SIP passwords it reads and sends, what it may delete
+    "app/phones/yealink.py",    # a Yealink phone's line: whose password its file holds, and that a removed phone's dies
+    "app/yealink/files.py",     # a Yealink phone's settings file: one line per value, 911 an ordinary call on its line, nothing secret in the file that clears it
+    "app/yealink/access.py",    # each Yealink phone's own address, name and password; a site's move address, open for days
+    "app/yealink/deliver.py",   # which file a request gets: never another phone's, another organization's, or a removed phone's password
+    "app/routes/yealink.py",    # Yealink phones: every route's organization and site scope, the 911 rule for each phone of a list
     "app/engine/passwords.py",  # one extension's SIP password on the engine: read through the one function, changed only from the value seen, never in an error
     "app/phones/retire.py",     # what a removed phone leaves behind: the factory reset asked for, its password killed, and only ever for a phone PhotonVox enrolled
     "app/phones/convert.py",    # taking over a hand-built extension's SIP password: the order, the verification, the automatic restore, the undo

@@ -142,7 +142,29 @@ class Settings(BaseSettings):
     api_url: str = ""
     gateway_pins: str = ""
 
+    # Yealink phones (docs/YEALINK.md). `off`, the default: nothing of it exists; no page offers it and no file is served. `on` also needs
+    # YEALINK_FILES_URL, the origin the phones fetch their settings from (https, a name of its own that the proxy lets reach /provision/yealink/ only).
+    yealink_phones: Literal["off", "on"] = "off"
+    yealink_files_url: str = ""
+
     environment: str = "development"
+
+    @property
+    def yealink_files_origin(self) -> str:
+        return self.yealink_files_url.strip().rstrip("/")
+
+    def yealink_problem(self) -> Optional[str]:
+        """A reason the Yealink settings can't be used, or None. The files hold passwords, so in production they are never served without TLS."""
+        if self.yealink_phones == "off":
+            return None
+        wrong = "YEALINK_PHONES=on needs YEALINK_FILES_URL, the origin phones fetch their settings from: https://host[:port] with no path"
+        try:
+            u = urlsplit(self.yealink_files_origin)
+            u.port
+        except ValueError:
+            return wrong
+        fine = u.scheme in ("http", "https") and u.hostname and not (u.path or u.query or u.fragment or u.username)
+        return None if fine and (u.scheme == "https" or self.environment != "production") else wrong
 
     @property
     def notice_secrets(self) -> List[str]:
@@ -262,7 +284,7 @@ class Settings(BaseSettings):
             return problem
         if self.api_url and not self.api_url.startswith("https://"):
             return "API_URL must be an https:// origin in production"
-        return self.alerts_problem()
+        return self.alerts_problem() or self.yealink_problem()
 
     @property
     def confirms_911_first(self) -> bool:

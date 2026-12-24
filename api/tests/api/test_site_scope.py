@@ -67,6 +67,14 @@ SITE_AWARE = {
     ("GET", T + "/phones/{phone_id}/paging"): "not found unless the phone's site is one where they may view; people are only users at sites they may view",
     ("PUT", T + "/phones/{phone_id}/paging"): "not found unless the phone's site is one where they may control phones",
     ("POST", T + "/phones/{phone_id}/paging/push"): "not found unless the phone's site is one where they may control phones",
+    # Yealink phones (docs/YEALINK.md): the same capability as adding any phone.
+    ("POST", T + "/yealink/phones"): "the capability at the named site (rules.site_refusal), and build there for a new user",
+    ("PUT", T + "/yealink/phones/{phone_id}/user"): "not found unless the phone's site is one where they may enroll",
+    ("POST", T + "/yealink/phones/{phone_id}/address"): "not found unless the phone's site is one where they may enroll",
+    ("POST", T + "/yealink/phones/{phone_id}/redirect"): "not found unless the phone's site is one where they may enroll",
+    ("GET", T + "/yealink/move"): "not found unless the site is one where they may enroll",
+    ("POST", T + "/yealink/move"): "not found unless the site is one where they may enroll",
+    ("DELETE", T + "/yealink/move"): "not found unless the site is one where they may enroll",
     # The extension and phone level (STEP5-PLAN §3.12, WP8): each extension is at its site in the published document.
     ("GET", T + "/phones/ext"): "only extensions at the sites where they may view (row-level security too); ?site= 404 unless theirs",
     ("GET", T + "/phones/ext/{extension}"): "not found unless the extension's site is one where they may view",

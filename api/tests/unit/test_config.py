@@ -33,6 +33,8 @@ def test_development_is_never_refused():
     ({"cors_origins": "http://localhost:5183"}, "https://"),
     ({"mail_sink": "file:/tmp/mail"}, "MAIL_SINK"),                       # STEP5-PLAN §3.7: files instead of email, development only
     ({"monitor_alerts": "on"}, "MONITOR_ALERTS=on needs POSTMARK_TOKEN"),
+    ({"yealink_phones": "on"}, "YEALINK_FILES_URL"),                      # docs/YEALINK.md: the files hold passwords, so never without TLS
+    ({"yealink_phones": "on", "yealink_files_url": "http://phones.example"}, "YEALINK_FILES_URL"),
 ])
 def test_each_unsafe_production_setting_is_named(over, word):
     assert word in Settings(**{**GOOD, **over}).production_safe()
@@ -146,3 +148,16 @@ def test_a_slip_in_how_long_records_are_kept_stops_the_start(name, value, proble
 
 def test_retention_deletes_names_the_kinds():
     assert Settings(**GOOD, retention_delete=" 911-mail,alert-mail  911-calls").retention_deletes == {"911-calls", "911-mail", "alert-mail"}
+
+
+@pytest.mark.parametrize("url, fine", [("https://phones.example", True), ("https://phones.example:8443/", True), ("http://10.0.0.5:8113", True), ("", False), ("phones.example", False),
+                                       ("https://phones.example/files", False), ("https://u:p@phones.example", False), ("https://[::1", False), ("https://phones.example:x", False)])
+def test_where_yealink_phones_fetch_their_settings_from(url, fine):
+    s = Settings(yealink_phones="on", yealink_files_url=url)
+    assert (s.yealink_problem() is None) is fine
+    assert Settings(yealink_files_url=url).yealink_problem() is None                  # not looked at while they are off
+
+
+def test_yealink_phones_are_off_unless_switched_on():
+    assert Settings().yealink_phones == "off" and Settings(**GOOD, yealink_phones="on", yealink_files_url="https://phones.example/").production_safe() is None
+    assert Settings(yealink_files_url="https://phones.example/").yealink_files_origin == "https://phones.example"

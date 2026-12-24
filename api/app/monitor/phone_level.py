@@ -182,6 +182,8 @@ class DeskPhone:
     checked_at: Optional[datetime] = None
     adopted: bool = False
     error: str = ""
+    vendor: str = "grandstream"                # whose phone: a Yealink's settings are PhotonVox's own files (docs/YEALINK.md), GDMS has never heard of it
+    seen_at: Optional[datetime] = None         # a Yealink: when it last fetched them
 
 
 def phones_for(spec: EndpointSpec, phones: Sequence[DeskPhone]) -> List[DeskPhone]:
@@ -223,6 +225,40 @@ def grandstream(phones: Sequence[DeskPhone], connected: bool, now: datetime,
     return None, column("stale", max(p.checked_at for p in ready if p.checked_at is not None))
 
 
+# The same column for an extension that has only Yealink phones: whether each has fetched its settings. It never reaches the verdict: a phone looks for them
+# once a night, so this says nothing of whether it works now (the engine does).
+YEALINK_COLUMN: Dict[str, Tuple[str, str]] = {
+    "adding": GDMS_COLUMN["adding"], "removing": GDMS_COLUMN["removing"], "failed": GDMS_COLUMN["failed"],
+    "waiting": ("info", "Waiting for the phone"),             # added, and it has not fetched its settings yet
+    "set_up": ("good", "Set up"),
+    "quiet": ("warning", "Not seen for days"),                # it looks every night: it is unplugged, or it gets its settings somewhere else
+}
+YEALINK_QUIET_S = 3 * 86400
+
+
+def yealink(phones: Sequence[DeskPhone], now: datetime) -> Dict[str, Any]:
+    """The column {state, tone, words, since, phones} of an extension's Yealink phones: the one that needs somebody first."""
+    def state(p: DeskPhone) -> str:
+        if p.state != "ready":
+            return {"failed": "failed", "enrolling": "adding"}.get(p.state, "removing")
+        if p.seen_at is None:
+            return "waiting"
+        return "quiet" if _age(now, p.seen_at) > YEALINK_QUIET_S else "set_up"
+    states = {state(p) for p in phones}
+    first = next(s for s in ("failed", "quiet", "waiting", "adding", "removing", "set_up") if s in states)
+    tone, words = YEALINK_COLUMN[first]
+    seen = [p.seen_at for p in phones if p.seen_at is not None]
+    return {"state": first, "tone": tone, "words": words, "since": _iso(max(seen)) if seen else None, "phones": len(phones), "vendor": "yealink"}
+
+
+def managed(phones: Sequence[DeskPhone], connected: bool, now: datetime, after: Optional[datetime] = None) -> Tuple[Optional[str], Dict[str, Any]]:
+    """`grandstream` for an extension with any of GDMS's phones or none at all; `yealink`, and nothing for the verdict, for one that has only Yealink's."""
+    theirs = [p for p in phones if p.vendor == "yealink"]
+    if theirs and len(theirs) == len(phones):
+        return None, yealink(theirs, now)
+    return grandstream([p for p in phones if p.vendor != "yealink"], connected, now, after)
+
+
 def settled_after(e: Optional[Endpoint]) -> Optional[datetime]:
     """The earliest time a GDMS reading says anything of the extension now: GDMS_SETTLE_S after the engine last saw a phone on it come or
     go. None, and any recent reading counts, where the engine has never seen a phone on it: its state changed only on paper (listed, or
@@ -235,9 +271,10 @@ def settled_after(e: Optional[Endpoint]) -> Optional[datetime]:
 def desk_phone_json(p: DeskPhone, connected: bool, now: datetime, after: Optional[datetime] = None) -> Dict[str, Any]:
     """One of Step 4's phones on the extension's page, its words as the Grandstream column says them (a reading from before the change is
     "earlier"; its time is `checked_at`)."""
-    _g, c = grandstream([p], connected, now, after)
-    return {"id": p.id, "mac": p.mac, "model": p.model, "state": p.state, "status": p.status, "firmware": p.firmware or None,
-            "checked_at": _iso(p.checked_at), "adopted": p.adopted, "error": p.error or None, "words": c["words"], "tone": c["tone"]}
+    _g, c = managed([p], connected, now, after)
+    out = {"id": p.id, "mac": p.mac, "model": p.model, "state": p.state, "status": p.status, "firmware": p.firmware or None,
+           "checked_at": _iso(p.checked_at), "adopted": p.adopted, "error": p.error or None, "words": c["words"], "tone": c["tone"]}
+    return out if p.vendor != "yealink" else {**out, "vendor": p.vendor, "checked_at": _iso(p.seen_at)}
 
 
 # ---- the verdict and the two source columns ----
@@ -286,9 +323,10 @@ def engine_column(lv: Level, e: Optional[Endpoint]) -> Dict[str, Any]:
 
 
 def row(lv: Level, spec: EndpointSpec, phones: Sequence[DeskPhone], expect: str = "auto", site_name: Optional[str] = None) -> Dict[str, Any]:
-    """One extension on the Phones page: its verdict and the two sources, the phone system and Grandstream."""
+    """One extension on the Phones page: its verdict and the two sources, the phone system and whoever manages its phones (Grandstream's GDMS; for a Yealink,
+    PhotonVox's own files)."""
     e = lv.endpoint(spec)
-    gdms, column = grandstream(phones, lv.gdms, lv.now, settled_after(e))
+    gdms, column = managed(phones, lv.gdms, lv.now, settled_after(e))
     return {"id": spec.id, "extension": spec.extension, "name": spec.name, "kind": spec.kind, "site": spec.site_id, "site_name": site_name,
             "state": e.state if e else None, "monitored": e.monitored if e else expect == "yes", "expect": expect, "listed": e is not None,
             "verdict": verdict_json(verdict(lv, e, gdms)), "engine": engine_column(lv, e), "gdms": column}

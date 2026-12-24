@@ -728,8 +728,8 @@ class YealinkConnection(Base):
 
 
 class YealinkDevice(Base):
-    """One Yealink phone's own address on PhotonVox's file server and the user name and password it shows there (app/yealink/access.py), its web page's
-    admin password, and its keys (None: the ones PhotonVox chooses). The address is found by its SHA-256; it, and both passwords, are sealed, because the
+    """One Yealink phone's own address on PhotonVox's file server and the user name and password it shows there (app/yealink/access.py), and its web page's
+    admin password. The address is found by its SHA-256; it, and both passwords, are sealed, because the
     phone is told them again in every file. `closed_at`: a removal closed it, and from then on it never answers a password again."""
     __tablename__ = "yealink_device"
     phone_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -739,7 +739,6 @@ class YealinkDevice(Base):
     username: Mapped[str] = mapped_column(String(32))
     password_sealed: Mapped[str] = mapped_column(Text)
     admin_password_sealed: Mapped[str] = mapped_column(Text)
-    keys: Mapped[Optional[List[Dict[str, str]]]] = mapped_column(JSONB(none_as_null=True))
     first_fetch_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))      # the phone fetched its settings from its own address
     last_fetch_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_address: Mapped[str] = mapped_column(String(64), default="", server_default="")     # where from; never shown to a customer
@@ -758,10 +757,9 @@ class YealinkMove(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    token_sealed: Mapped[str] = mapped_column(Text)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)         # shown once, when it is opened: only the hashes are kept
     username: Mapped[str] = mapped_column(String(32))
-    password_sealed: Mapped[str] = mapped_column(Text)
+    password_hash: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))

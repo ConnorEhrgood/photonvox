@@ -1,4 +1,4 @@
-"""Yealink phones (docs/YEALINK.md): which make a phone is, and the address, credentials and keys of each Yealink phone's own settings files.
+"""Yealink phones (docs/YEALINK.md): which make a phone is, and the address and credentials of each Yealink phone's own settings files.
 
 Its number: 0032 is held by feature/911-backup, which was written beside this one. Whoever merges second sets `down_revision` to the head they find.
 
@@ -57,7 +57,6 @@ def upgrade() -> None:
         sa.Column("username", sa.String(32), nullable=False),
         sa.Column("password_sealed", sa.Text, nullable=False),
         sa.Column("admin_password_sealed", sa.Text, nullable=False),
-        sa.Column("keys", pg.JSONB),
         ts("first_fetch_at"),
         ts("last_fetch_at"),
         sa.Column("last_address", sa.String(64), nullable=False, server_default=""),
@@ -76,9 +75,8 @@ def upgrade() -> None:
         sa.Column("tenant_id", uuid_, nullable=False),
         sa.Column("site_id", uuid_, nullable=False),
         sa.Column("token_hash", sa.String(64), nullable=False),
-        sa.Column("token_sealed", sa.Text, nullable=False),
         sa.Column("username", sa.String(32), nullable=False),
-        sa.Column("password_sealed", sa.Text, nullable=False),
+        sa.Column("password_hash", sa.String(64), nullable=False),
         ts("expires_at", nullable=False),
         ts("closed_at"),
         sa.Column("created_by", uuid_),

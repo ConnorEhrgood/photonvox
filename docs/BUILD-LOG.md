@@ -1515,3 +1515,19 @@ The problem: a removal asked GDMS for the reset while the device still held the 
 - **Tests**: `tests/api/test_line_cleared.py` (the old order returns the account and the new one a blank phone; the order of calls; refusal; 30000/30014/50025; a phone not in GDMS; unreachable then retried once; pressed again after a stop; a refusal tried again; inherit's branches; shared extension (cleared, refused, reset not confirmed); a phone PhotonVox did not add; each reason `clear_line` calls nothing; the operator's `--no-wait` and `--no-reset`; the words), `tests/unit/test_gdms_client.py`, `tests/unit/test_gdms_contract.py`; every earlier test that asserted a removal's steps now expects `line_cleared` first.
 - **Docs**: GDMS.md section 4 (the call) and section 9 (the order table, unreachable GDMS, pressed again, the words, what the result records, the observed timing, questions 5 and 6 answered).
 - **Not done / open**: the operator's dry-run plan (`gdms remove-phone --dry-run`, app/phones/operator.py) does not list the new first step yet. A phone with `--no-reset` is not cleared. Other shapes of the clearing (an id of 0, no id) were not tried on the real GDMS; the answer for clearing a line that holds nothing is not known (a refusal would read `not_cleared`). Nothing was run against the real GDMS from here.
+
+
+## 2026-12-23 - Yealink phones, behind a setting that is off (branch `feature/yealink`, from main at 7ea1891; not merged, not deployed, no real phone yet)
+
+Connor: "Let's start working on building support for them." The customers of a regional provider that Photon may take over have T42S, T46S, T48S, a CP960 and EXP40 modules. The design, the
+sources and the bench list are docs/YEALINK.md.
+
+- **PhotonVox writes the phones' settings itself** and serves each phone its own file at an address only it has, with a name and password of its own. Yealink's cloud is used for its redirect service only, so no SIP
+  password goes there. Chosen over their management cloud because it works for phones that are on a desk already, without a reset, and because nothing has to be pushed.
+- **One "phone", two providers**: `phone.vendor` and `app/phones/provider.py`. GDMS's steps are where they were (`enroll._add`, `enroll._remove`), behind the interface; its answers, calls and cards are unchanged
+  (`test_a_grandstream_phone_is_as_it_was`, and every phone test there was).
+- **A site's move address**: the old provider puts one address into all of a site's phones; each phone is told its own there, once. No visit.
+- **Entering a phone at the redirect service takes it from whoever has it**, says Yealink, without asking anybody. So PhotonVox asks first.
+- **Found on the way**: a phone's boot file with `overwrite_mode = 0` *keeps* what our file leaves blank, so clearing a removed phone, or the old provider's dial rules, only works with 1; the phones check a server's
+  certificate but not its name by default; and paging may need one more header for Yealink (docs/YEALINK.md §6.9).
+- **Buttons** beside the phone's own line wait for feature/phone-buttons; `app/yealink/buttons.py` `lines` is where it joins, `app/phones/yealink.py` `buttons_of` where it hands over a phone's layout.
