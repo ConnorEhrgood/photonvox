@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -11,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.exc import DataError
 
@@ -126,7 +127,8 @@ def _holds_a_secret(path: str, error: dict) -> bool:
 @app.exception_handler(RequestValidationError)
 async def validation_failed(request: Request, exc: RequestValidationError):
     errors = [{k: v for k, v in e.items() if k != "input"} if _holds_a_secret(request.url.path, e) else e for e in exc.errors()]
-    return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+    # Written as ASCII: a request may hold half a character ("\ud800" alone), which can't be sent back as UTF-8 (it was a 500).
+    return Response(json.dumps({"detail": jsonable_encoder(errors)}), status_code=422, media_type="application/json")
 
 
 @app.exception_handler(DataError)
