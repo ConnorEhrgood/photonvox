@@ -1594,3 +1594,14 @@ Connor: "We might as well start work on it now." The page where people say what 
 - **Not proven:** everything about a real phone. The bench list is section 7.
 - **Reviewed 2026-12-26.** No phone is ticked beforehand any more, not even one that has our buttons: somebody may have changed one on the phone itself. Grandstream does document restarts after all: a phone takes a file without one unless it is told to (`P22421`) or a setting needs it. The page keeps its
   warning until the bench has seen it. Its "User Protection" (`P9996`) keeps a key somebody set by hand from us and from GDMS. GDMS is asked by one client a turn, its silence ends the turn, its upload limit is waited for. Nothing is lost on a slow server.
+
+
+## 2026-12-26 - The reviewed branches together, for one deploy (branch `next`, from main at 8fa15f3; not deployed)
+
+In it: the people table, Yealink phones, the second way out for 911, the UX fixes, the spreadsheet for moving a customer over, and the buttons on desk phones, Yealink's too. Yealink phones, the spreadsheet, the buttons and the
+second way out are off until somebody switches them on.
+
+- **Migrations** in one chain: 0031, 0032 (911), 0033 (Yealink), 0034 (the buttons). Once this is deployed their order is fixed, and a later one follows the last one deployed.
+- **What git didn't see:** 911's second way changed `_kept` to take the whole stored draft by name (`stored=`), and the spreadsheet's save still called it the old way. It would have failed at the first save.
+- **Hickory's shape,** built by the version that wrote its engine: this version writes nothing while it is held, the same 15 rows wait as with 8fa15f3, and 8fa15f3 and the images kept as `before-911` both work on the new schema.
+- **Not in it:** what belongs to the engine evening (feature/engine-follow-me, whose scripts are live since 2026-12-24, and the gateway and database commits of fix/attack).
