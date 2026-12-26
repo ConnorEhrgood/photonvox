@@ -178,8 +178,9 @@ an unknown SIM reads `absent`, which never blocks a handoff).
 ```ts
 getToken(): Promise<string | null>   // null when Firebase is not configured in this build (and never an error for that)
 deleteToken(): Promise<void>         // signing out: the push address stops working; resolves whatever happened
+setSignedOutNotice(on): Promise<void> // the notification that this phone was signed out (911 included): shown when the app hears it out of sight, taken away when it is paired again
 ```
-Events: `token {token}`, `message {data: Record<string, string>}` (none while the phone is not paired). Kotlin: `getToken(promise)`, `deleteToken(promise)`; `push/PushEvents.sink` is where
+Events: `token {token}`, `message {data: Record<string, string>}` (none while the phone is not paired). Kotlin: `getToken(promise)`, `deleteToken(promise)`, `setSignedOutNotice(on: Boolean, promise)`; `push/PushEvents.sink` is where
 `PhotonMessagingService` hands tokens and messages (the `firebase` source set; the `nofirebase` one is an empty service).
 
 ### The push message (the gateway's contract with PVPush; lane G, as built; [A3-PUSH.md](A3-PUSH.md))
@@ -190,6 +191,7 @@ An FCM **data** message, `android.priority` HIGH, `ttl` 30 s, `collapse_key` = t
 |---|---|---|
 | `call` | `c` the call id (a lower-case UUID: exactly the `call_id` of the `ring` that follows), `n` the caller's number (`from.number`), `name` the caller's name (left out when none) | `PVTelecom.reportIncomingCall({callId: c, number: n, name})` at once, then connect (`PVSocket`) and claim it |
 | `cancel` | `c`, `r` (`gone` the caller hung up, `answered` another phone took it; an older gateway leaves it out) | `PVTelecom.endCall(c, 'remote')`; no socket needed; `r` decides what the missed call leaves behind |
+| `signed_out` | none (`ttl` 28 days) | the phone was signed out while the app was not connected: Kotlin shows a notification that it neither rings nor calls 911 over PhotonVox (`SignedOutNotice`). A phone that is not paired any more ignores it, and so does an older app |
 
 **Claiming:** the gateway holds the INVITE (180 to the caller at once) up to FreeSWITCH's own CANCEL (the extension's ring time). When the device
 connects (`connect`, then `ready`; `ready.calls` does **not** list the held call), the gateway sends `ring {call_id: c, from, sdp, ice}` straight

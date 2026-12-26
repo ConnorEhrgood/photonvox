@@ -61,6 +61,10 @@ export function emergencyCallText(address: string | undefined, dialerFailed: boo
   return `${start}The operator is sent ${place(address)}. If you are somewhere else, say so first.`
 }
 
+/** On the Pair screen after somebody else signed this phone out (an admin, or "Sign out everywhere"). SignedOutNotice.kt says the same when the app isn't in front. */
+export const SIGNED_OUT_BY_OTHERS =
+  "This phone was signed out of PhotonVox. It doesn't ring and can't call over PhotonVox, 911 included, until you sign in or pair it again. In an emergency, use the phone's own dialer or another phone."
+
 /** The microphone can't be used on an emergency call that PhotonVox carries. */
 export const EMERGENCY_NO_MICROPHONE =
   "This phone's microphone isn't available, so the emergency operator can't hear you. They are sent a call-back number and your site's address, which may not be where you are. Stay on the line, and call from another phone if you can."

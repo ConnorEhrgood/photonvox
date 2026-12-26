@@ -13,6 +13,7 @@ import { API, TENANT } from './helpers/harness'
 import { OIDC_BUILD, TENANT2, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
 import type { Routes } from './helpers/signinServer'
 import { SIGNIN_MESSAGES } from '../src/ui/text'
+import { SIGNED_OUT_BY_OTHERS } from '../src/emergency/notice'
 
 const IN = uuidN(900)
 
@@ -326,7 +327,7 @@ describe('Pair', () => {
       await h.settle()
       await h.clock.advance(10)
     })
-    expect(screen.getByText(/signed out of PhotonVox by your admin/)).toBeTruthy()
+    expect(screen.getByText(SIGNED_OUT_BY_OTHERS)).toBeTruthy()
     expect(screen.getByLabelText('Pairing code or link')).toBeTruthy()
   })
 })

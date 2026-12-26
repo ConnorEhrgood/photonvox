@@ -87,6 +87,11 @@ dropped (`call.ringMu`, `cancelTold`), so a `ring` never follows a `cancel` for 
 has dropped gets `call_gone`, and must dismiss its ring screen on it. A call whose push failed for good stays held for the ring time (the desk phone
 rings meanwhile); ending it with 480 sooner is a possible follow-up after GATE A3.
 
+**Signed out while the app is not connected** (2026-12-24): a device whose tombstone arrives (its user signed it out from elsewhere, an admin did, or "Sign out everywhere" at PhotonID) and that has no session gets
+one last push, `t: signed_out`, kept 28 days for a phone that is switched off. The app's native side then shows a notification that the phone neither rings nor calls 911 over PhotonVox (`SignedOutNotice.kt`). Before, it went
+quiet without a word. The token is the one the gateway still holds from the snapshot before: the tombstone has none. A device with a session hears it there (`signed_out`, 4410) and says it itself, also out of sight; one in
+a 911 call is told nothing until the call is over; a domain that is only dropped tells nobody.
+
 **Logs and metrics.** `push_sent`, `push_failed`, `push_token_refreshed`, `call_held`: call id, the device's first 8 digits, the token's SHA-256
 prefix (`push_ref`, 8 hex digits), attempts and milliseconds, never a token, an access token, a name or a number (the bed's canary sweep fails a
 test for any). Counters are in `/v1/status` (section 3).

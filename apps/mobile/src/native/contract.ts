@@ -300,12 +300,17 @@ export interface PVPush {
    * side ignores every push while no pairing is stored, so nothing rings either way).
    */
   deleteToken(): Promise<void>
+  /**
+   * Shows, or takes away, the notification that this phone was signed out: it neither rings nor calls, 911 included. Kotlin shows it itself when the
+   * gateway's push says so (`t` "signed_out": the app was not connected).
+   */
+  setSignedOutNotice(on: boolean): Promise<void>
 }
 
 export interface PVPushEvents {
   /** A new or refreshed FCM token: register it with the gateway. */
   token: { token: string }
-  /** A data message (the gateway's wake-up for a call). Values are strings, as FCM delivers them. */
+  /** A data message (the gateway's wake-up for a call, or `t` "signed_out"). Values are strings, as FCM delivers them. */
   message: { data: Record<string, string> }
 }
 
@@ -351,7 +356,7 @@ export const CONTRACT = {
     ],
     events: [],
   },
-  PVPush: { methods: ['getToken', 'deleteToken'], events: ['token', 'message'] },
+  PVPush: { methods: ['getToken', 'deleteToken', 'setSignedOutNotice'], events: ['token', 'message'] },
 } as const satisfies Record<string, { methods: readonly string[]; events: readonly string[] }>
 
 export type ModuleName = keyof typeof CONTRACT

@@ -32,7 +32,7 @@ import { SIGNIN_MESSAGES, SignInError } from '../auth/oidc'
 import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, pushable, readPaired } from '../pairing/pair'
 import type { Line, Paired } from '../pairing/pair'
 import { INPUT_MESSAGES, parsePairInput, splitPins } from '../pairing/link'
-import { EMERGENCY_NOTICE_VERSION } from '../emergency/notice'
+import { EMERGENCY_NOTICE_VERSION, SIGNED_OUT_BY_OTHERS } from '../emergency/notice'
 import { noticeLine } from './noticeText'
 import { Reports } from './reports'
 import { isLater, ringProblems } from './ring'
@@ -528,6 +528,7 @@ export class CallingHub {
     this.snap = { ...this.snap, config: await loadConfig(this.d.bundle.buildConfig, this.native.secureStore) }
     await this.openSession(found.paired, found.alias)
     this.publish({ busy: false, phase: 'paired', line: paired.line, signIn: SIGNED_OUT_IDLE })
+    void this.native.push.setSignedOutNotice(false).catch(() => undefined)
     void this.ensurePermissions().catch(() => undefined).then(() => this.checkRing())
   }
 
@@ -792,7 +793,11 @@ export class CallingHub {
           if (n.code === 'parked') this.rememberPark(session, id, n.slot ?? null)
           this.publish()
         },
-        wipe: () => void this.wipe({ kind: 'signed_out', text: 'This phone was signed out of PhotonVox by your admin. Pair it again to use it.' }),
+        wipe: () => {
+          // Out of sight nobody reads the banner, and the phone no longer rings: a notification says it. (An app that is not connected is told by push: PushHandler.kt.)
+          if (!this.visible) void this.native.push.setSignedOutNotice(true).catch(() => undefined)
+          void this.wipe({ kind: 'signed_out', text: SIGNED_OUT_BY_OTHERS })
+        },
       }),
       presence.on({ presence: () => { const v = presence.view(); this.rememberExtensions(v); this.prunePark(v); this.publish() } }),
     )

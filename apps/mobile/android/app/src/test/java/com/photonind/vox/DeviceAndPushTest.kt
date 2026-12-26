@@ -17,6 +17,7 @@ import com.photonind.vox.push.PushEvents
 import com.photonind.vox.push.PushHandler
 import com.photonind.vox.push.PushPayload
 import com.photonind.vox.secure.Pairing
+import com.photonind.vox.telecom.SignedOutNotice
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.TelecomController
 import org.junit.Assert.assertEquals
@@ -382,6 +383,35 @@ class DeviceAndPushTest {
     org.junit.Assume.assumeFalse("built with google-services.json", BuildConfig.FIREBASE_CONFIGURED)
     val m = PVPushModule(TestSupport.reactContext())
     assertTrue(Recorder().also { m.deleteToken(it) }.await().resolved)
+  }
+
+  /** Signed out while the app was closed: it used to go quiet without a word, 911 included. */
+  @Test
+  fun aSignedOutPushSaysThatThisPhoneNoLongerRingsOrCalls911() {
+    val nm = app.getSystemService(android.app.NotificationManager::class.java)
+    PushHandler.onMessage(app, mapOf("t" to "signed_out"))
+    val n = shadowOf(nm).getNotification(SignedOutNotice.ID)!!
+    assertEquals(SignedOutNotice.TITLE, n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+    assertEquals(SignedOutNotice.TEXT, n.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString())
+    assertTrue(SignedOutNotice.TEXT.contains("911 included"))
+    assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, nm.getNotificationChannel(SignedOutNotice.CHANNEL).importance)
+    assertEquals("com.photonind.vox.MainActivity", shadowOf(n.contentIntent).savedIntent.component!!.className)
+    assertEquals(0, TelecomController.get(app).registry.size()) // it is no call
+    assertNull(shadowOf(app).nextStartedService)
+    // JS shows it too, for a phone that was connected out of sight, and takes it away once the phone is paired again
+    val m = PVPushModule(TestSupport.reactContext())
+    assertTrue(Recorder().also { m.setSignedOutNotice(false, it) }.await().resolved)
+    assertNull(shadowOf(nm).getNotification(SignedOutNotice.ID))
+    assertTrue(Recorder().also { m.setSignedOutNotice(true, it) }.await().resolved)
+    assertEquals(SignedOutNotice.TITLE, shadowOf(nm).getNotification(SignedOutNotice.ID).extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+  }
+
+  /** The person signed out on the phone itself, and the push came after: they know. */
+  @Test
+  fun aSignedOutPushOnAPhoneThatIsNotPairedSaysNothing() {
+    app.getSharedPreferences(Pairing.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    PushHandler.onMessage(app, mapOf("t" to "signed_out"))
+    assertNull(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).getNotification(SignedOutNotice.ID))
   }
 
   @Test

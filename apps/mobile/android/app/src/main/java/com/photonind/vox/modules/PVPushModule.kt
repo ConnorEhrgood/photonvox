@@ -5,6 +5,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.photonind.vox.push.PushBackend
+import com.photonind.vox.telecom.SignedOutNotice
 
 /**
  * PVPush (docs/A3-ANDROID.md, src/native/contract.ts): the FCM token and the wake-up data messages. Inert without google-services.json:
@@ -47,6 +48,13 @@ class PVPushModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
     } catch (e: Exception) {
       promise.resolve(null)
     }
+  }
+
+  /** Shows or takes away the notification that this phone was signed out ([SignedOutNotice]). */
+  @ReactMethod
+  fun setSignedOutNotice(on: Boolean, promise: Promise) {
+    SignedOutNotice(reactApplicationContext).run { if (on) show() else clear() }
+    promise.resolve(null)
   }
 
   // NativeEventEmitter calls these on a module it wraps; events themselves go through PVEvents.

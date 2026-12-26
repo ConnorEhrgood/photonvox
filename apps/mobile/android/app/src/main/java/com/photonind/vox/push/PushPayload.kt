@@ -10,6 +10,7 @@ import com.photonind.vox.telecom.CancelReason
  *   call:    `{t: "call",   c: <short call id>, n: <caller number>, name: <caller name, only when set>}`
  *   cancel:  `{t: "cancel", c: <the same call id>, r: "gone" | "answered"}`   (the caller hung up, or another device answered; a gateway
  *            that does not send `r` leaves it open)
+ *   signed out: `{t: "signed_out"}`   (while the app was not connected)
  *
  * The longer spellings (`call`, `call_id`, `callId`, `id`; `number`, `caller_number`, `callerNumber`, `from`; `type`, `kind`) are
  * still read, so a gateway that spells them out keeps working. Anything without a usable call id is not a call push and is only handed
@@ -45,6 +46,8 @@ object PushPayload {
   /** The call id of a cancel push (the caller gave up, or another device answered), else null. */
   fun parseCancel(data: Map<String, String>): String? =
     if (type(data) == "cancel") id(data) else null
+
+  fun isSignedOut(data: Map<String, String>): Boolean = type(data) == "signed_out"
 
   fun cancelReason(data: Map<String, String>): CancelReason = when (data["r"]) {
     "gone" -> CancelReason.GONE

@@ -50,7 +50,7 @@ class ModulesTest {
       // Every module answers the NativeEventEmitter's two calls.
       assertEquals(name, 2, module.javaClass.methods.count { it.isAnnotationPresent(ReactMethod::class.java) && (it.name == "addListener" || it.name == "removeListeners") })
     }
-    assertEquals(38, methods)
+    assertEquals(39, methods)
   }
 
   @Test

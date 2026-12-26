@@ -394,6 +394,9 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVPush.deleteToken')
         pushToken = null
       },
+      async setSignedOutNotice(on) {
+        log('PVPush.setSignedOutNotice', on)
+      },
     },
   }
 
@@ -491,7 +494,7 @@ export function stubNative(): NativeBundle {
       device: stub('PVDevice', [
         'getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock', 'randomBytes', 'openBrowser',
       ]),
-      push: stub('PVPush', ['getToken', 'deleteToken']),
+      push: stub('PVPush', ['getToken', 'deleteToken', 'setSignedOutNotice']),
     },
   }
 }

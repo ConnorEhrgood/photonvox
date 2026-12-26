@@ -15,6 +15,7 @@ import { fakeWebrtc } from './helpers/fakeWebrtc'
 import { OIDC_BUILD, TENANT2, TOKEN, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
 import type { Routes } from './helpers/signinServer'
 import { APP_KEYS } from '../src/pairing/pair'
+import { SIGNED_OUT_BY_OTHERS } from '../src/emergency/notice'
 import { SIGNIN_MESSAGES } from '../src/ui/text'
 
 const IN = uuidN(900)
@@ -1159,12 +1160,30 @@ describe('sign-out and the wipe', () => {
     await h.clock.advance(10)
     const s = h.hub.snapshot()
     expect(s.phase).toBe('unpaired')
-    expect(s.banner).toMatchObject({ kind: 'signed_out' })
+    expect(s.banner).toEqual({ kind: 'signed_out', text: SIGNED_OUT_BY_OTHERS })
+    expect(SIGNED_OUT_BY_OTHERS).toMatch(/911 included/u)
+    expect(h.b.fake.calls).not.toContainEqual(['PVPush.setSignedOutNotice', true]) // it is on the screen
     expect(h.b.fake.aliases.size).toBe(0)
     expect(h.b.fake.store.size).toBe(0)
     expect(h.b.fake.foreground.running).toBe(false)
     await h.clock.advance(120_000)
     expect(h.gw.connects).toBe(1)
+  })
+
+  test('signed out while the app is out of sight: a notification says it, 911 included, until the phone is paired again', async () => {
+    const h = await harness()
+    await h.hub.setStayConnected(true)
+    h.hub.setVisible(false)
+    h.gw.send('signed_out', { reason: 'signed_out' })
+    await h.settle()
+    await h.clock.advance(10)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'signed_out' } })
+    const notices = () => h.b.fake.calls.filter((c) => c[0] === 'PVPush.setSignedOutNotice').map((c) => c[1])
+    expect(notices()).toEqual([false, true]) // (false: when it was paired)
+    h.hub.setVisible(true)
+    expect((await h.hub.pair('ABCD2345')).ok).toBe(true)
+    await h.settle()
+    expect(notices()).toEqual([false, true, false])
   })
 
   test('a signed_out message wipes too; an emergency call up waits for the call to end first', async () => {

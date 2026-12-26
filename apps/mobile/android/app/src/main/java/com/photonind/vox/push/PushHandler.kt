@@ -8,6 +8,7 @@ import com.photonind.vox.secure.Pairing
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.CancelReason
 import com.photonind.vox.telecom.ForegroundController
+import com.photonind.vox.telecom.SignedOutNotice
 import com.photonind.vox.telecom.TelecomController
 
 /**
@@ -15,7 +16,8 @@ import com.photonind.vox.telecom.TelecomController
  * wake. Every message goes to JS. A call push also keeps the process alive (the foreground service) and, when JS is not running,
  * reports the call to Telecom itself (the incoming-call screen must show within seconds) and boots JS through a headless task so the
  * engine can connect and claim the call. When JS is running it decides, and reports the call itself. A cancel push (the caller hung up,
- * or another device answered) ends a call that is still ringing here without waiting for JS, which may not be connected. On a phone that
+ * or another device answered) ends a call that is still ringing here without waiting for JS, which may not be connected. A push that says the
+ * phone was signed out shows that, 911 included ([SignedOutNotice]). On a phone that
  * is not paired every message is ignored.
  */
 object PushHandler {
@@ -54,6 +56,7 @@ object PushHandler {
     }
     val jsWasRunning = PushEvents.jsRunning()
     PushEvents.message(data)
+    if (PushPayload.isSignedOut(data)) return SignedOutNotice(context).show() // (JS, when it runs, connects, hears it from the gateway and wipes the pairing)
     val cancelId = PushPayload.parseCancel(data)
     if (cancelId != null) {
       val why = PushPayload.cancelReason(data)
