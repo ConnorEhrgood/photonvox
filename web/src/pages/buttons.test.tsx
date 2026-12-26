@@ -100,7 +100,7 @@ describe('the phone and its buttons', () => {
     expect(key(/^Button 4: Calls 724-555-0123, labeled Supplier, not saved yet/)).toBeInTheDocument()
     expect(screen.getByText('Not saved: everybody')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText(/Saved. No phone has changed yet/)).toBeInTheDocument()
+    expect(await screen.findByText(/Saved. No phone has changed yet/)).toHaveFocus()
     expect(sentTo(calls, 'PUT', B)[0].body).toEqual({ base: 3, buttons: { ...ORG, 4: { kind: 'dial', number: '724-555-0123', label: 'Supplier' } } })
     expect(screen.queryByText(/^Not saved/)).toBeNull()
   })
@@ -322,7 +322,8 @@ describe('whose buttons', () => {
   it('shows the server’s words at the button they are about, and loads theirs when somebody else saved first', async () => {
     const user = userEvent.setup()
     let answer: unknown = new Response(JSON.stringify({ detail: { code: 'buttons', detail: 'That isn’t a number in another country.', problems: [{ place: '4', field: 'number', code: 'bad_number', message: 'That isn’t a number in another country.' }] } }), { status: 422 })
-    const { calls } = open({ routes: { [`PUT ${B}/layouts/org?ref=`]: () => answer, [`GET ${B}/layouts/org?ref=`]: detail('org', '', { 2: { kind: 'voicemail' } }, 9) } })
+    let theirs: unknown = new Response(JSON.stringify({ detail: 'The server is away.' }), { status: 503 })
+    const { calls } = open({ routes: { [`PUT ${B}/layouts/org?ref=`]: () => answer, [`GET ${B}/layouts/org?ref=`]: () => theirs } })
     await user.click(await screen.findByRole('button', { name: /^Button 4:/ }))
     await user.selectOptions(what(), 'dial')
     await user.click(screen.getByRole('radio', { name: 'A number outside' }))
@@ -334,6 +335,10 @@ describe('whose buttons', () => {
     answer = new Response(JSON.stringify({ detail: { code: 'changed', detail: 'Somebody else saved these buttons.' } }), { status: 409 })
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await user.click(await screen.findByRole('button', { name: 'Load theirs, drop mine' }))
+    expect(await screen.findByText('The server is away.')).toBeInTheDocument()
+    expect(screen.getByText('Not saved: everybody')).toBeInTheDocument()                                // mine stays until theirs is here
+    theirs = detail('org', '', { 2: { kind: 'voicemail' } }, 9)
+    await user.click(screen.getByRole('button', { name: 'Load theirs, drop mine' }))
     expect(await screen.findByRole('button', { name: /^Button 2: Voicemail/ })).toBeInTheDocument()
     expect(screen.queryByText(/^Not saved/)).toBeNull()
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2)
@@ -349,6 +354,25 @@ describe('whose buttons', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('button', { name: 'Load theirs, drop mine' })).toBeInTheDocument()
     expect(sentTo(calls, 'PUT', B)[0].body).toEqual({ base: 3, buttons: { 2: { kind: 'none' }, 3: { kind: 'park', slot: 1 } } })
+  })
+
+  it('what somebody changes while a slow server is saving stays, and is saved on top of that', async () => {
+    const user = userEvent.setup()
+    let answer: (r: unknown) => void = () => {}
+    const { calls } = open({ routes: { [`PUT ${B}/layouts/org?ref=`]: () => new Promise((r) => { answer = r }) } })
+    await user.click(await screen.findByRole('button', { name: /^Button 4:/ }))
+    await user.selectOptions(what(), 'voicemail')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(key(/^Button 2:/))
+    await user.selectOptions(what(), 'none')
+    await act(async () => answer(layer('org', '', { ...ORG, 4: { kind: 'voicemail' } }, 4)))
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(screen.getByText('Not saved: everybody')).toBeInTheDocument()
+    expect(screen.queryByText(/^Saved\./)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(sentTo(calls, 'PUT', B)[1].body).toEqual({ base: 4, buttons: { 2: { kind: 'none' }, 3: { kind: 'park', slot: 1 }, 4: { kind: 'voicemail' } } })
+    await act(async () => answer(layer('org', '', { 2: { kind: 'none' }, 3: { kind: 'park', slot: 1 }, 4: { kind: 'voicemail' } }, 5)))
+    expect(await screen.findByText(/Saved. No phone has changed yet/)).toBeInTheDocument()
   })
 
   it('Undo drops everything that isn’t saved', async () => {
@@ -450,22 +474,27 @@ describe('copying, versions and choices', () => {
 })
 
 describe('putting them on the phones', () => {
-  it('ticks only phones that have ours already; any other is ticked by hand and says what goes', async () => {
+  it('ticks no phone by itself; one whose buttons aren’t known says what goes, and one that has ours what may have been changed on it', async () => {
     const user = userEvent.setup()
     const { calls } = open({ routes: { [`POST ${B}/phones`]: { phones: [{ id: 'p1', ok: true, code: '', detail: 'Waiting to be sent.' }, { id: 'p2', ok: false, code: 'changed', detail: 'The buttons for this phone changed since you looked.' }] } } })
-    expect(await screen.findByRole('checkbox', { name: 'Put the buttons on Ada Front’s GRP2612' })).toBeChecked()
+    const ada = await screen.findByRole('checkbox', { name: 'Put the buttons on Ada Front’s GRP2612' })
+    expect(ada).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Put on the phones' })).toBeDisabled()
     const ben = screen.getByRole('checkbox', { name: 'Replace the buttons on Ben Office’s GRP2612' })
     expect(ben).not.toBeChecked()
     expect(screen.queryByText(/is replaced/)).toBeNull()
+    await user.click(ada)
     await user.click(ben)
     expect(screen.getByText('What is on them now is replaced.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Put on 2 phones' }))
     const box = screen.getByRole('dialog')
     expect(box).toHaveTextContent('PhotonVox doesn’t know what is on its buttons now. They are replaced.')
     expect(box).toHaveTextContent('nobody can call from it, 911 included')
+    expect(box).toHaveTextContent('A button that somebody changed on the phone itself is replaced too.')
+    expect(box).toHaveTextContent('Do a few phones at a time')
     expect(sentTo(calls, 'POST', B)).toHaveLength(0)
     await user.click(within(box).getByRole('button', { name: 'Put them on 2 phones' }))
-    expect(await screen.findByText(/1 phone gets the buttons now/)).toBeInTheDocument()
+    expect(await screen.findByText(/1 phone gets the buttons now/)).toHaveFocus()
     expect(screen.getByText(/Ben Office: The buttons for this phone changed since you looked./)).toBeInTheDocument()
     expect(sentTo(calls, 'POST', B)[0].body).toEqual({ phones: [{ id: 'p1', digest: 'digest-p1', replace: false }, { id: 'p2', digest: 'digest-p2', replace: true }] })
   })
@@ -475,13 +504,15 @@ describe('putting them on the phones', () => {
     const locked = { code: 'adopted', detail: 'This phone was set up before PhotonVox took over.' }
     const { calls } = open({
       phones: [phone('a', 'ada', { differs: false }), phone('b', 'ben', { state: 'waiting', why: 'offline', words: 'Waiting: the phone is offline.', online: false, differs: false }), phone('c', 'cleo', { state: 'sent', words: 'Sent.', differs: false }),
-        phone('d', 'ida', { state: 'sent', why: 'not_confirmed', words: 'Look at the phone.', differs: false }), phone('e', 'odd', { state: 'failed', words: 'GDMS refused.' }), phone('f', 'ada', { state: 'stopped', words: 'Taken back.' }),
+        phone('d', 'ida', { state: 'sent', why: 'not_confirmed', words: 'Look at the phone.', differs: false, problems: [{ place: '9', field: '', code: 'no_room', message: 'x' }] }), phone('e', 'odd', { state: 'failed', words: 'GDMS refused.' }), phone('f', 'ada', { state: 'stopped', words: 'Taken back.' }),
         phone('g', 'ben', { ...NEW, refused: locked, offer: false }), phone('h', 'cleo', { ...NEW, offer: false, user: null }), phone('i', 'ida', { state: 'waiting', why: 'on_call', words: 'Waiting: on a call.', differs: false, problems: [{ place: '2', field: '', code: 'gone', message: 'x' }] })],
       routes: { [`POST ${B}/phones/b/take-back`]: {} },
     })
     await screen.findByText('Phone is offline')
-    for (const w of ['On the phone', 'On its way', 'Not confirmed', 'Didn’t work', 'Taken back', 'Can’t be changed here', 'Not known', 'Waiting', 'No user yet', 'Nobody set a button for this phone yet.', 'One button needs a look.', locked.detail]) expect(screen.getAllByText(w).length).toBeGreaterThan(0)
+    for (const w of ['On the phone', 'On its way', 'Not confirmed', 'Didn’t work', 'Taken back', 'Can’t be changed here', 'Not known', 'Waiting', 'No user yet', 'Nobody set a button for this phone yet.', 'One button needs a look.', 'One button of the layouts has no place on this phone.', locked.detail]) expect(screen.getAllByText(w).length).toBeGreaterThan(0)
     expect(screen.getAllByRole('checkbox', { name: /^(Put|Replace) the buttons/ })).toHaveLength(2)      // failed, and taken back
+    // One that has them, and one nobody said it of, can get them again: somebody may have changed a button on the phone itself. One they are on their way to can't.
+    expect(screen.getAllByRole('checkbox', { name: /^Put the same buttons on .* again$/ }).map((c) => c.getAttribute('aria-label'))).toEqual(['Put the same buttons on Ada Front’s GRP2612 again', 'Put the same buttons on Ida Novak’s GRP2612 again'])
     await user.click(screen.getByRole('button', { name: 'Take back the buttons for Ben Office’s phone' }))
     await waitFor(() => expect(sentTo(calls, 'POST', B)).toHaveLength(1))
   })
@@ -497,21 +528,37 @@ describe('putting them on the phones', () => {
   it('wants the buttons saved first', async () => {
     const user = userEvent.setup()
     open()
+    await user.click(await screen.findByRole('checkbox', { name: /Ada Front/ }))
+    expect(screen.getByRole('button', { name: 'Put on 1 phone' })).toBeEnabled()
     await user.selectOptions(await screen.findByLabelText('What it does'), 'none')
     expect(screen.getByRole('button', { name: 'Put on 1 phone' })).toBeDisabled()
     expect(screen.getByText('Save first.')).toBeInTheDocument()
   })
 
-  it('ticks all phones that have ours again with one press, never the others', async () => {
+  it('ticks all phones that have ours with one press, never the others', async () => {
     const user = userEvent.setup()
     open({ phones: [phone('p1', 'ada'), phone('p2', 'ben'), phone('p3', 'cleo', NEW)] })
-    await user.click(await screen.findByRole('checkbox', { name: /Ada Front/ }))
-    await user.click(screen.getByRole('checkbox', { name: /Ben Office/ }))
-    expect(screen.getByText('Tick the phones that should get them.')).toBeInTheDocument()
+    expect(await screen.findByText('Tick the phones that should get them.')).toBeInTheDocument()
     await user.click(screen.getByRole('checkbox', { name: /Ben Office/ }))
     await user.click(screen.getByRole('button', { name: 'Tick the 2 that already have ours' }))
     expect(screen.getByRole('button', { name: 'Put on 2 phones' })).toBeEnabled()
     expect(screen.getByRole('checkbox', { name: /Cleo Annex/ })).not.toBeChecked()
+  })
+
+  it('finds one of many phones, and a tick stays while one looks for the next', async () => {
+    const user = userEvent.setup()
+    open({ phones: [...Array.from({ length: 12 }, (_, i) => phone(`x${i}`, 'ada', { user: { key: `x${i}`, name: `Person ${i}`, extension: `${300 + i}` } })), phone('p9', 'cleo', { site_id: 's2', model: 'GRP2602' })] })
+    const find = await screen.findByLabelText('Find a phone')
+    await user.type(find, 'annex')
+    await user.click(screen.getByRole('checkbox', { name: /Cleo Annex/ }))
+    expect(screen.queryByRole('checkbox', { name: /Person 3/ })).toBeNull()
+    await user.clear(find)
+    await user.type(find, '305')
+    await user.click(screen.getByRole('checkbox', { name: /Person 5/ }))
+    expect(screen.getByRole('button', { name: 'Put on 2 phones' })).toBeEnabled()
+    await user.clear(find)
+    await user.type(find, 'nobody')
+    expect(screen.getByText('No phone here matches that.')).toBeInTheDocument()
   })
 
   it('shows a phone as it would be, worked out by the server', async () => {
@@ -532,6 +579,7 @@ describe('putting them on the phones', () => {
   it('says it when nothing could be sent', async () => {
     const user = userEvent.setup()
     open({ phones: [phone('p1', 'ada')], routes: { [`POST ${B}/phones`]: () => new Response(JSON.stringify({ detail: 'The server is away.' }), { status: 503 }) } })
+    await user.click(await screen.findByRole('checkbox', { name: /Ada Front/ }))
     await user.click(await screen.findByRole('button', { name: 'Put on 1 phone' }))
     await user.click(screen.getByRole('button', { name: 'Put them on the phone' }))
     expect((await screen.findAllByText('The server is away.')).length).toBeGreaterThan(0)
@@ -588,6 +636,50 @@ describe('one’s own phone', () => {
     expect((await screen.findAllByText('Not that one.')).length).toBe(2)
     await user.click(screen.getByRole('button', { name: 'Undo' }))
     expect(screen.queryByText('Not that one.')).toBeNull()
+  })
+
+  it('what one changes while a slow server is saving stays here too', async () => {
+    const user = userEvent.setup()
+    let answer: (r: unknown) => void = () => {}
+    let line = MINE.lines[0]
+    const { calls } = mine({ [`GET ${M}`]: () => ({ ...MINE, lines: [line] }), [`PUT ${M}/ben`]: () => new Promise((r) => { answer = r }) })
+    await user.selectOptions(await screen.findByLabelText('What it does'), 'voicemail')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(key(/^Button 3:/))
+    await user.selectOptions(what(), 'none')
+    line = { ...line, number: 3, buttons: { 2: { kind: 'voicemail' }, 4: { kind: 'voicemail' } } }
+    await act(async () => answer(layer('person', 'ben', line.buttons, 3)))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(sentTo(calls, 'PUT', M)[1]?.body).toEqual({ base: 3, buttons: { 2: { kind: 'voicemail' }, 3: { kind: 'none' }, 4: { kind: 'voicemail' } } }))
+  })
+
+  it('never writes over what an admin saved meanwhile, also when the page has heard of it since', async () => {
+    const user = userEvent.setup()
+    let line = { ...MINE.lines[0], phones: [phone('p2', 'ben', { state: 'waiting', why: 'offline', words: 'Waiting.', differs: false })] }
+    const { calls } = renderApp(<Routes><Route path="*" element={<MyButtons followMs={20} />} /></Routes>, { me: meWith({ ...USER, ...FEATURES }), routes: {
+      [`GET ${M}`]: () => ({ ...MINE, lines: [line] }), [`PUT ${M}/ben`]: () => new Response(JSON.stringify({ detail: { code: 'changed', detail: 'Somebody else saved these buttons.' } }), { status: 409 }) } })
+    await user.selectOptions(await screen.findByLabelText('What it does'), 'voicemail')
+    line = { ...line, number: 3, buttons: { 5: { kind: 'park', slot: 9 } } }
+    const asked = calls.length
+    await waitFor(() => expect(calls.length).toBeGreaterThan(asked + 2))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Somebody else saved these buttons.')).toBeInTheDocument()
+    expect((sentTo(calls, 'PUT', M)[0].body as { base: number }).base).toBe(2)
+    await user.click(screen.getByRole('button', { name: 'Load theirs, drop mine' }))
+    expect(await screen.findByRole('button', { name: /^Button 2:.*same as everybody/ })).toBeInTheDocument()
+    expect(screen.queryByText('Not saved yet')).toBeNull()
+  })
+
+  it('one answer that doesn’t come while the page follows the phone takes away nothing somebody is working on', async () => {
+    const user = userEvent.setup()
+    let away = false
+    renderApp(<Routes><Route path="*" element={<MyButtons followMs={20} />} /></Routes>, { me: meWith({ ...USER, ...FEATURES }), routes: {
+      [`GET ${M}`]: () => (away ? new Response(JSON.stringify({ detail: 'Away.' }), { status: 502 }) : { ...MINE, lines: [{ ...MINE.lines[0], phones: [phone('p2', 'ben', { state: 'waiting', why: 'offline', words: 'Waiting.', differs: false })] }] }) } })
+    await user.selectOptions(await screen.findByLabelText('What it does'), 'voicemail')
+    away = true
+    expect(await screen.findByText('Away.')).toBeInTheDocument()
+    expect(screen.getByText('Not saved yet')).toBeInTheDocument()
+    expect(what().value).toBe('voicemail')
   })
 
   it('says it when it can’t load, and shows nothing for a phone it doesn’t know', async () => {

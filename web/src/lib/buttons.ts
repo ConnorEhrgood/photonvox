@@ -17,7 +17,7 @@ export const MESSAGES = {
 const SHORT = new Set(['911', '933', '988', '711', '311', '211', '511', '611', '811', '411', '112'])
 const NANP = /^[2-9][0-9]{2}[2-9][0-9]{6}$/
 const N11 = /^[0-9]11$/
-const CALLS_911 = /(?<![0-9])(?:9\W{0,3}1\W{0,3}1|9\W{0,3}8\W{0,3}8)(?![0-9])/
+const CALLS_911 = /(?<![0-9])(?:9[\W_]{0,3}1[\W_]{0,3}1|9[\W_]{0,3}8[\W_]{0,3}8)(?![0-9])/
 
 export interface Refusal { code: string; message: string }
 const no = (code: string, message: string): Refusal => ({ code, message })
@@ -43,7 +43,7 @@ export function readNumber(text: string): string | Refusal {
   return `+1${ten}`
 }
 
-export const checkLabel = (label: string): Refusal | null => (CALLS_911.test(label) ? no('emergency_label', MESSAGES.emergency_label) : null)
+export const checkLabel = (label: string): Refusal | null => (CALLS_911.test(label.normalize('NFKC')) ? no('emergency_label', MESSAGES.emergency_label) : null)
 
 export const prettyNumber = (n: string) => (/^\+1[0-9]{10}$/.test(n) ? `${n.slice(2, 5)}-${n.slice(5, 8)}-${n.slice(8)}` : n)
 

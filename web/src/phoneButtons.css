@@ -117,6 +117,7 @@ button.pb-key:hover .pb-label { background: #36404f; }
 @media (min-width: 1081px) { .pb-save-on { margin-right: 21.25rem; } }
 .pb-phones, .pb-choices, .pb-mine { margin-top: 2rem; }
 .pb-words { display: block; margin-top: 0.2rem; }
+.pb-find { max-width: 22rem; margin-bottom: 0.75rem; }
 .pb-tick { width: 2.5rem; }
 .pb-tick .ph-check { margin: 0; min-height: 2rem; }
 .pb-tick input, .pb-copy-list input { width: 1.1rem; height: 1.1rem; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
@@ -19,6 +19,7 @@ const keyOf = (scope: LayoutScope, ref: string) => `${scope}|${ref}`
 type Drafts = Record<string, { base: number; layout: Layout }>
 const kept = (key: string): Drafts => { try { return JSON.parse(sessionStorage.getItem(key) ?? '{}') as Drafts } catch { return {} } }
 const keep = (key: string, d: Drafts) => { try { if (Object.keys(d).length) sessionStorage.setItem(key, JSON.stringify(d)); else sessionStorage.removeItem(key) } catch { /* not kept: only a reload loses it */ } }
+const clean = (m: string) => m.replace(/^(GRP26\d\d)[PWG]$/, '$1')
 const tidied = (l: Layout): Layout => Object.fromEntries(Object.entries(l).map(([p, b]) => [p, tidy(b)]))
 const SCOPES: { scope: LayoutScope; name: string }[] = [{ scope: 'org', name: 'Everybody' }, { scope: 'site', name: 'One site' }, { scope: 'model', name: 'One phone model' }, { scope: 'person', name: 'One person' }]
 const WHOLE_ORG = 'Only somebody who looks after the whole organization can change these buttons.'
@@ -53,10 +54,15 @@ function Buttons({ followMs }: { followMs: number }) {
   const store = `pv.buttons.${current!.id}`
   const [drafts, setDrafts] = useState<Drafts>(() => kept(store))
   useEffect(() => keep(store, drafts), [store, drafts])
+  const now = useRef(drafts)
+  now.current = drafts
   const [refused, setRefused] = useState<Record<string, ButtonProblem[]>>({})
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState<string | null>(null)
   const [news, setNews] = useState<string | null>(null)
+  // The Save button goes away with what was saved, and on a phone the sentence about it is further down: the keyboard and the page go there.
+  const said = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (news && document.activeElement === document.body) said.current?.focus() }, [news])
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<'copy' | 'versions' | null>(null)
   const [model, setModel] = useState('')
@@ -82,7 +88,6 @@ function Buttons({ followMs }: { followMs: number }) {
 
   const theirPhone = phones.data?.find((p) => p.user?.key === ref && scope === 'person')
   const shapes = o?.shapes ?? []
-  const clean = (m: string) => m.replace(/^(GRP26\d\d)[PWG]$/, '$1')
   const shape = shapes.find((s) => s.model === (scope === 'model' ? ref : model || clean(theirPhone?.model ?? ''))) ?? used[0] ?? shapes[0]
   const nameOf = useCallback((s: LayoutScope, r: string): string =>
     s === 'org' ? 'everybody' : s === 'site' ? o?.sites.find((x) => x.id === r)?.name ?? 'the site' : s === 'model' ? `every ${r}` : o?.people.find((x) => x.key === r)?.name ?? 'this person', [o])
@@ -92,6 +97,8 @@ function Buttons({ followMs }: { followMs: number }) {
     return refs.map(([s, r]) => ({ scope: s, ref: r, name: nameOf(s, r), layout: layoutOf(keyOf(s, r)) }))
   }, [scope, person, shape, nameOf, layoutOf])
   const layer = useMemo<Layer>(() => ({ scope, ref, name: nameOf(scope, ref), layout: layoutOf(id) }), [scope, ref, id, nameOf, layoutOf])
+  const relevant = useMemo(() => (phones.data ?? []).filter((p) => scope === 'org' || (scope === 'site' && p.site_id === ref) || (scope === 'model' && clean(p.model) === ref) || (scope === 'person' && p.user?.key === ref)), [phones.data, scope, ref])
+  const siteNames = useMemo(() => Object.fromEntries((o?.sites ?? []).map((s) => [s.id, s.name])), [o])
   const names = useMemo(() => namesOf(o?.people ?? [], o?.groups ?? [], { ...(o?.elsewhere ?? {}), ...elsewhere }), [o, elsewhere])
 
   if (!o) return <><PageHeader title="Phone buttons" />{load.error ? <ErrorText>{load.error}</ErrorText> : <Loading what="the buttons" />}</>
@@ -106,12 +113,16 @@ function Buttons({ followMs }: { followMs: number }) {
   const save = async () => {
     setBusy(true); setError(null); setStale(null); setNews(null)
     try {
+      let left = false
       for (const k of Object.keys(drafts)) {
         const [s, r] = k.split('|') as [LayoutScope, string]
         try {
           const got = await api.put<SavedLayout>(`${base}/layouts/${s}?ref=${encodeURIComponent(r)}`, { base: drafts[k].base, buttons: tidied(drafts[k].layout) })
           setFetched((f) => ({ ...f, [k]: got }))
-          setDrafts((d) => { const { [k]: _done, ...rest } = d; return rest })
+          // What somebody changed while a slow server was saving isn't in what it saved: it stays, on top of that version.
+          const more = now.current[k] && now.current[k].layout !== drafts[k].layout
+          left ||= more
+          setDrafts((d) => { const { [k]: mine, ...rest } = d; return more ? { ...rest, [k]: { base: got.number, layout: mine.layout } } : rest })
         } catch (e) {
           choose(s, r)
           if (e instanceof ApiError && Array.isArray(e.data?.problems)) setRefused((x) => ({ ...x, [k]: e.data!.problems as ButtonProblem[] }))
@@ -119,7 +130,7 @@ function Buttons({ followMs }: { followMs: number }) {
           throw e
         }
       }
-      setNews('Saved. No phone has changed yet: put the buttons on the phones below.')
+      if (!left) setNews('Saved. No phone has changed yet: put the buttons on the phones below.')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -129,12 +140,11 @@ function Buttons({ followMs }: { followMs: number }) {
   }
   const theirs = async (k: string) => {
     const [s, r] = k.split('|') as [LayoutScope, string]
-    await read(s, r)
+    try { await read(s, r) } catch (e) { setError(e instanceof Error ? e.message : String(e)); return }       // mine stays until theirs is here
     setDrafts((d) => { const { [k]: _mine, ...rest } = d; return rest })
     setStale(null); setError(null)
   }
   const count = Object.keys(saved[id]?.buttons ?? {}).length
-  const relevant = (phones.data ?? []).filter((p) => scope === 'org' || (scope === 'site' && p.site_id === ref) || (scope === 'model' && clean(p.model) === ref) || (scope === 'person' && p.user?.key === ref))
 
   return (
     <>
@@ -165,7 +175,7 @@ function Buttons({ followMs }: { followMs: number }) {
 
       <div className={`pb-save${unsaved.length ? ' pb-save-on' : ''}`} role="region" aria-label="Save">
         <ErrorText>{error}</ErrorText>
-        <div role="status" aria-live="polite">{news && <p className="ph-banner ph-banner-ok">{news}</p>}</div>
+        <div role="status" aria-live="polite">{news && <p className="ph-banner ph-banner-ok" ref={said} tabIndex={-1}>{news}</p>}</div>
         {stale && <button type="button" className="ph-btn ph-btn-secondary" onClick={() => void theirs(stale)}>Load theirs, drop mine</button>}
         {unsaved.length > 0 && (
           <div className="pb-savebar">
@@ -184,7 +194,7 @@ function Buttons({ followMs }: { followMs: number }) {
       </div>
 
       <ErrorText>{phones.error}</ErrorText>
-      {phones.data ? <PutOnPhones phones={relevant} base={`${base}/phones`} siteNames={Object.fromEntries(o.sites.map((s) => [s.id, s.name]))} unsaved={unsaved.length > 0} onDone={phones.reload} /> : <Loading what="the phones" />}
+      {phones.data ? <PutOnPhones phones={relevant} base={`${base}/phones`} siteNames={siteNames} unsaved={unsaved.length > 0} onDone={phones.reload} /> : <Loading what="the phones" />}
       {scope === 'org' && o.can_edit_all && <Choices o={o} base={base} onDone={load.reload} />}
 
       {dialog === 'copy' && person && <CopyDialog o={o} from={person.key} base={base} siteCan={siteCan} onClose={() => setDialog(null)} onDone={async (said) => { setDialog(null); setFetched({ [id]: saved[id] }); setNews(said); await Promise.all([load.reload(), phones.reload()]) }} />}

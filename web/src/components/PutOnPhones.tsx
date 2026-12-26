@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import type { ButtonPhone, ButtonPhoneDetail, PutOnAnswer } from '../api/buttons'
 import { ago } from '../lib/format'
@@ -9,6 +9,11 @@ import { ErrorText, Loading, Modal, StatusBadge } from './ui'
 
 export const RESTART_WORDS = 'A phone may restart while it takes its buttons. For about a minute nobody can call from it, 911 included. PhotonVox waits until the phone isn’t on a call.'
 export const UNKNOWN_WORDS = 'PhotonVox doesn’t know what is on its buttons now. They are replaced.'
+export const FEW_WORDS = 'Do a few phones at a time, so that one that works is always near.'
+export const BY_HAND_WORDS = 'A button that somebody changed on the phone itself is replaced too. PhotonVox can’t see whether there is one.'
+const MANY = 12
+/** Buttons that somebody should look at. One that a bigger phone has and this one doesn't isn't: a layout for everybody is made for the biggest. */
+const wrong = (p: ButtonPhone) => p.problems.filter((x) => x.code !== 'no_room').length
 const who = (p: ButtonPhone) => (p.user ? p.user.name : 'No user yet')
 
 /** How one phone stands, as a word in a color and a sentence. */
@@ -24,9 +29,10 @@ export function PhoneButtonState({ phone: p }: { phone: ButtonPhone }) {
   return <>{badge}{words && <small className="ph-hint pb-words">{words}</small>}{p.state === 'done' && p.at && <small className="ph-hint pb-words">Put on {ago(p.at)}{p.by && ` by ${p.by}`}</small>}</>
 }
 
-/** The phones, each with how its buttons stand, and putting them on: a person ticks each phone. One whose buttons PhotonVox never set isn't ticked beforehand, and its tick says that what
- *  is on it now goes. */
-export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = false }: {
+/** (memo: five hundred rows aren't drawn again for every letter somebody types above them.)
+ *  The phones, each with how its buttons stand, and putting them on: a person ticks each phone, none is ticked beforehand. The tick of one whose buttons PhotonVox never set says that what is
+ *  on it now goes; the others can go on together, after a sentence about what somebody may have changed on the phone itself. A phone that has them can get them again. */
+export const PutOnPhones = memo(function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = false }: {
   phones: ButtonPhone[]; base: string; siteNames: Record<string, string>; unsaved: boolean; onDone: () => Promise<void>; own?: boolean
 }) {
   const { api } = useAuth()
@@ -36,10 +42,15 @@ export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = fa
   const [error, setError] = useState<string | null>(null)
   const [said, setSaid] = useState<string | null>(null)
   const [look, setLook] = useState<ButtonPhone | null>(null)
-  const ready = (p: ButtonPhone) => !p.refused && p.can_put && p.offer && (p.differs || p.state === 'failed') && !(p.state === 'waiting' && !p.differs)
-  const isTicked = (p: ButtonPhone) => ready(p) && (ticked[p.id] ?? p.known)
+  const [find, setFind] = useState('')
+  const onTheWay = (p: ButtonPhone) => !p.differs && (p.state === 'waiting' || (p.state === 'sent' && !p.why))
+  const ready = (p: ButtonPhone) => !p.refused && p.can_put && p.offer && !onTheWay(p)
+  const changed = (p: ButtonPhone) => p.differs || p.state === 'failed'        // it has something else than it would get, as far as PhotonVox knows
+  const isTicked = (p: ButtonPhone) => ready(p) && !!ticked[p.id]
   const chosen = phones.filter(isTicked)
-  const known = phones.filter((p) => ready(p) && p.known)
+  const known = phones.filter((p) => ready(p) && p.known && changed(p))
+  const words = find.trim().toLowerCase()
+  const shown = words ? phones.filter((p) => `${p.user ? `${p.user.name} ${p.user.extension}` : ''} ${p.model} ${p.mac} ${siteNames[p.site_id] ?? ''}`.toLowerCase().includes(words)) : phones
 
   const act = async (fn: () => Promise<void>) => {
     setBusy(true); setError(null); setSaid(null)
@@ -60,25 +71,25 @@ export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = fa
     <section className="pb-phones" aria-labelledby="pb-phones">
       <h2 id="pb-phones" className="pv-h">{own ? 'On your phone' : 'On the phones'}</h2>
       <p className="ph-hint">{own ? 'Your phone keeps its buttons until you put these on it.' : 'Every phone keeps its buttons until somebody puts others on it here.'} What somebody changes on the phone itself PhotonVox can’t see.</p>
-      <ErrorText>{error}</ErrorText>
-      <div role="status" aria-live="polite">{said && <p className="ph-banner ph-banner-ok">{said}</p>}</div>
-      {phones.length === 0 ? <div className="ph-empty"><p>There is no phone here yet.</p></div> : (
+      {phones.length > MANY && <label className="ph-field pb-find">Find a phone<input className="ph-input" type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Name, extension, model or site" /></label>}
+      {phones.length === 0 ? <div className="ph-empty"><p>There is no phone here yet.</p></div> : shown.length === 0 ? <div className="ph-empty"><p>No phone here matches that.</p></div> : (
         <div className="ph-table-wrap">
           <table className="ph-table pv-table pb-table">
             <thead><tr><th><span className="ph-sr-only">Put on</span></th><th>Phone</th><th>Buttons</th><th><span className="ph-sr-only">Actions</span></th></tr></thead>
             <tbody>
-              {phones.map((p) => (
+              {shown.map((p) => (
                 <tr key={p.id}>
                   <td className="pb-tick" data-label="">{ready(p) && (
                     <label className="ph-check"><input type="checkbox" checked={isTicked(p)} onChange={(e) => setTicked({ ...ticked, [p.id]: e.target.checked })}
-                      aria-label={p.known ? `Put the buttons on ${who(p)}’s ${p.model}` : `Replace the buttons on ${who(p)}’s ${p.model}`} /></label>
+                      aria-label={!p.known ? `Replace the buttons on ${who(p)}’s ${p.model}` : changed(p) ? `Put the buttons on ${who(p)}’s ${p.model}` : `Put the same buttons on ${who(p)}’s ${p.model} again`} /></label>
                   )}</td>
                   <td className="pv-who" data-label="Phone"><strong>{who(p)}</strong>{p.user && <span className="ph-hint"> {p.user.extension}</span>}<br />
                     <small className="ph-hint">{[p.model || 'Phone', own ? '' : siteNames[p.site_id] ?? p.mac, p.online ? '' : 'offline'].filter(Boolean).join(' · ')}</small></td>
                   <td data-label="Buttons"><PhoneButtonState phone={p} />
                     {p.refused ? <small className="ph-hint pb-words">{p.refused.detail}</small> : !p.offer ? <small className="ph-hint pb-words">Nobody set a button for this phone yet.</small> : null}
                     {ready(p) && !p.known && isTicked(p) && <small className="pb-words pv-warning">What is on them now is replaced.</small>}
-                    {!p.refused && p.problems.length > 0 && <small className="pb-words pv-warning">{p.problems.length === 1 ? 'One button needs a look.' : `${p.problems.length} buttons need a look.`}</small>}</td>
+                    {!p.refused && wrong(p) > 0 && <small className="pb-words pv-warning">{wrong(p) === 1 ? 'One button needs a look.' : `${wrong(p)} buttons need a look.`}</small>}
+                    {!p.refused && p.problems.length > wrong(p) && <small className="ph-hint pb-words">{p.problems.length - wrong(p) === 1 ? 'One button of the layouts has' : `${p.problems.length - wrong(p)} buttons of the layouts have`} no place on this phone.</small>}</td>
                   <td data-label="">
                     {(!p.refused || p.refused.code === 'not_connected') && p.offer && !own && <button type="button" className="ph-btn ph-btn-sm ph-btn-ghost" onClick={() => setLook(p)} aria-label={`Preview for ${who(p)}’s phone`}>Preview</button>}
                     {p.state === 'waiting' && p.can_put && !own && <button type="button" className="ph-btn ph-btn-sm ph-btn-ghost" disabled={busy} onClick={() => void takeBack(p)} aria-label={`Take back the buttons for ${who(p)}’s phone`}>Take back</button>}
@@ -89,11 +100,13 @@ export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = fa
           </table>
         </div>
       )}
+      <ErrorText>{error}</ErrorText>
+      <div role="status" aria-live="polite">{said && <p className="ph-banner ph-banner-ok" tabIndex={-1} data-return-focus>{said}</p>}</div>
       {phones.some(ready) && (
         <div className="ph-actions pb-go">
           <button type="button" className="ph-btn" disabled={busy || chosen.length === 0 || unsaved} onClick={() => setAsking(true)}>
             {own ? 'Put on my phone' : chosen.length === 0 ? 'Put on the phones' : `Put on ${chosen.length} phone${chosen.length === 1 ? '' : 's'}`}</button>
-          {!own && known.length > 1 && chosen.length < known.length && <button type="button" className="ph-btn ph-btn-ghost" onClick={() => setTicked({ ...ticked, ...Object.fromEntries(known.map((p) => [p.id, true])) })}>Tick the {known.length} that already have ours</button>}
+          {!own && known.length > 1 && !known.every(isTicked) && <button type="button" className="ph-btn ph-btn-ghost" onClick={() => setTicked({ ...ticked, ...Object.fromEntries(known.map((p) => [p.id, true])) })}>Tick the {known.length} that already have ours</button>}
           {unsaved ? <span className="ph-hint">Save first.</span> : chosen.length === 0 && <span className="ph-hint">{own ? 'Tick your phone first.' : 'Tick the phones that should get them.'}</span>}
         </div>
       )}
@@ -102,7 +115,8 @@ export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = fa
           <ul className="pv-plain pb-asked">
             {chosen.map((p) => <li key={p.id}><strong>{who(p)}</strong> <span className="ph-hint">{p.model}</span>{!p.known && <div className="pv-warning">{UNKNOWN_WORDS}</div>}</li>)}
           </ul>
-          <p>{RESTART_WORDS}</p>
+          {chosen.some((p) => p.known) && <p>{BY_HAND_WORDS}</p>}
+          <p>{RESTART_WORDS}{chosen.length > 1 && ` ${FEW_WORDS}`}</p>
           <ErrorText>{error}</ErrorText>
           <div className="ph-modal-footer">
             <button type="button" className="ph-btn ph-btn-secondary" onClick={() => setAsking(false)}>Not now</button>
@@ -113,7 +127,7 @@ export function PutOnPhones({ phones, base, siteNames, unsaved, onDone, own = fa
       {look && <Preview phone={look} base={base} onClose={() => setLook(null)} />}
     </section>
   )
-}
+})
 
 /** One phone as it would be, worked out by the server: the picture, page by page, and whatever can't be on it. */
 function Preview({ phone, base, onClose }: { phone: ButtonPhone; base: string; onClose: () => void }) {
