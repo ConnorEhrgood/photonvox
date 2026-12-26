@@ -167,6 +167,7 @@ export function problemsOf(b: Button, people: ButtonPerson[], names: Names): { f
   const out: { field: string; message: string }[] = []
   const label = checkLabel(b.label ?? '')
   if (label) out.push({ field: 'label', message: label.message })
+  if (/[<>%]/.test(b.label ?? '')) out.push({ field: 'label', message: 'A label can’t have <, > or % in it.' })
   const p = people.find((x) => x.key === b.person)
   if (['watch', 'intercom'].includes(b.kind) && !b.person) out.push({ field: 'person', message: 'Choose a person.' })
   if (b.kind === 'page' && !b.group) out.push({ field: 'group', message: 'Choose a paging group.' })

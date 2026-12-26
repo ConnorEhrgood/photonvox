@@ -172,9 +172,9 @@ def _read(buttons: Dict[str, Dict[str, Any]]) -> model.Layout:
     try:
         return model.parse(buttons)
     except ValidationError as e:
-        places = sorted({str(x["loc"][0])[:20] for x in e.errors() if x["loc"]})
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "buttons", "detail": "Some buttons are not complete.",
-                            "problems": [rules.Problem(p, "", "incomplete", "This button is not complete.").view() for p in places]})
+        wrong = {(str(x["loc"][0])[:20], x["loc"][-1] == "label") for x in e.errors() if x["loc"]}
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "buttons", "detail": model.NOT_A_LABEL if wrong and all(label for _p, label in wrong) else "Some buttons are not complete.",
+                            "problems": [(rules.Problem(p, "label", "bad_label", model.NOT_A_LABEL) if label else rules.Problem(p, "", "incomplete", "This button is not complete.")).view() for p, label in sorted(wrong)]})
 
 
 def _check(sys: service.System, scope: str, ref: str, layout: model.Layout, before: model.Layout, reach: Optional[FrozenSet[str]]) -> model.Layout:

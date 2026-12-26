@@ -86,13 +86,34 @@ replaces all of a phone's buttons.
 
 - **What we use:** `POST device/config/xml`, one phone, `applyConfig` true: the call that was proven on a real speaker on 2026-12-21 (GDMS.md, section 10). Not used: model and group templates (made by hand in GDMS's web page;
   the API only pushes them), and a file for a whole site (it would reach phones nobody confirmed).
-- **Without a restart?** **Not documented.** GDMS's guide says "Certain tasks and device setting changes can cause a device to reboot", never which. So the page says that a phone may restart, and PhotonVox waits while a phone is on
-  a call (`device/account/status`, `callStatus`). The bench answers it.
+- **Without a restart? By Grandstream's documents yes, on a real phone not proven.** "Downloaded configuration files are applied immediately without reboot" ([provisioning guide](https://documentation.grandstream.com/knowledge-base/sip-device-provisioning-guide/)).
+  A phone restarts for a file only when a setting in it needs that, or when the file says `P22421` = 1 ("Provision config force reboot", default 0; both administration guides), and then "if there is an active call, the phone will wait until it is finished".
+  None of our settings is described as needing one. But GDMS's guide says "Certain tasks and device setting changes can cause a device to reboot", never which, and nobody has seen our file arrive. So until the bench has, the page says that a phone
+  may restart, and PhotonVox waits while a phone is on a call (`device/account/status`, `callStatus`: Connecting, Calling, Ringing, Hold, InCall, Idle or Disconnecting; empty where GDMS doesn't know, and then PhotonVox doesn't wait).
+  **The bench reads it off:** GDMS's `device/detail` gives `rebootTime`, and the phone's own page its "System Up Time".
+- **"On the phone"** means that `isSynchronized` is 1 and `lastTime` changed. The API reference calls `lastTime` the "Last configuration time", and the user guide says that while changes are being pushed a device is "Synchronizing".
+- **"Upload limit"** (50023) is one of this call's errors, with no number given anywhere. PhotonVox tries again later, up to eight times. One sign-in serves all phones of a turn; about four calls for each phone.
 - **An offline phone:** PhotonVox waits and sends when it is back, for a week. It doesn't hand the file to GDMS meanwhile, so it can still be taken back.
 - **Reading back: the API can't.** Its 64 calls have none that returns a phone's settings. GDMS's **web page** can: "Synchronize Device Local Configuration [...] will synchronize all the account configurations and parameters of the
   current device to the GDMS server". Somebody can look there, by hand, before a phone's buttons are replaced. Mind its next sentence: "If the device's parameter configuration conflicts with the server's
   configuration, the device's local configuration prevails."
 - **People can change buttons on the phone itself** by holding a key ("Allow Programmable Key Configuration via LCD", on by default). PhotonVox never sees it, and the page says so.
+  So no phone is ticked beforehand, not even one that has our buttons, and the dialog says that such a button is replaced too. Whether GDMS itself puts ours back at some later push isn't known (bench step 13).
+- **A lock on the phone itself:** "User Protection" (`P9996`, off by default, on the phone's page under Maintenance): "P-values configured by the user are not changed by provisioning or provider updates". Where it is on, our buttons don't get past a key somebody set by hand, and the page says
+  "On the phone" all the same. It is also the surest way to keep a phone's buttons as they are: switch it on there.
+- **Looking before replacing:** the phone's own page lists every key (Status > Programmable Keys Status on a GRP261x and up). From firmware 1.0.13.21 GDMS opens that page from anywhere ("Remote Access to Web UI").
+
+### Older firmware
+
+Grandstream doesn't say what a phone does with a setting its firmware doesn't know. Most likely it ignores it, and GDMS says "synchronized" all the same: **the page would say "On the phone" and be wrong.** From the version histories in the administration guides:
+
+| Phones | From | What |
+|---|---|---|
+| GRP2602, 2603, 2604 | 1.0.1.50 | keys beside the screen can be set at all |
+| | 1.0.7.63 (beta), 1.0.7.64 | a lamp or a parked call on another page shows on the page one looks at: matters most on a GRP2602, which shows two keys at a time |
+| GRP2610 to 2670 | the first | the history names none of our kinds or settings as added later |
+
+Checked against the templates 1.0.7.74 (GRP260x), 1.0.13.127 and 1.0.15.23 (GRP26xx): the same numbers in all of them, for every key of every model. **Update a phone's firmware before its first buttons.**
 
 ## 2. The layouts
 
@@ -115,10 +136,10 @@ published in the meantime.
 
 | State | Means |
 |---|---|
-| none | PhotonVox never put buttons on it and **doesn't know what is on it**. It isn't ticked beforehand, and its tick says that what is there is replaced |
-| waiting | confirmed, not sent: the phone is offline, on a call, or GDMS doesn't answer |
+| none | PhotonVox never put buttons on it and **doesn't know what is on it**. Its tick says that what is there is replaced. A phone that is removed and added again, or a new one in its place, begins here |
+| waiting | confirmed, not sent: the phone is offline, on a call, or GDMS doesn't answer or takes no more just now |
 | sent | GDMS took them; the phone hasn't been seen to have them. After a quarter of an hour: "not confirmed, look at the phone" |
-| done | GDMS says the phone is up to date and took settings after ours were sent |
+| done | GDMS says the phone is up to date and took settings after ours were sent. It can get the same ones again, for when somebody changed a key on the phone |
 | failed, taken back | with the reason |
 
 Refused, with a sentence: phones PhotonVox hasn't taken over yet, safety lines, phones without a user, being added or removed, or of an unknown model.
@@ -127,10 +148,13 @@ Refused, with a sentence: phones PhotonVox hasn't taken over yet, safety lines, 
 
 **Yealink (feature/yealink, docs/YEALINK.md section 5).** The same layouts and rules. Its phones fetch their settings, so nothing is sent. Tried on 2026-12-24 with that branch at b9ef154: a list of `Key` from here goes through its writer
 (`yealink/buttons.py` `lines`) as it is, side modules too. When both are merged:
-1. `buttons_of(db, phone)` in `phones/yealink.py` returns `service.keys_for(db, phone)`: what somebody confirmed for that phone, nothing newer. The provisional `Button` goes. A phone nobody confirmed anything for gets its own line, as now.
-2. A `Shape` for each model from its catalog (T46S: `Block(5, 4, 3)` and `Block(10, 10, 2)` for an EXP40; T42S: `Block(3, 2, 3)`). Until then the page says that it doesn't know the buttons of that phone, and nothing can be put on it.
-3. `run_one` for such a phone: no writer; "sent" when it is confirmed, "done" when the phone has fetched its file since.
-4. The page says for a Yealink that a key somebody changed on the phone itself wins over ours until it is cleared there. Its writer leaves out the label of the line on key 1.
+1. `buttons_of` in `phones/yealink.py` returns `service.keys_for(db, phone)`: what somebody confirmed for that phone, nothing newer. **Buttons never keep a phone from its file:** a key its writer has no form for would, and the phone would have no line and no 911. So such a yes isn't
+   taken, and what can't be written later is left out, with the reason on the page.
+2. A `Shape` for each model from its catalog. Until then the page says that it doesn't know the buttons of that phone, and nothing can be put on it. Steps 1 to 3 belong together: a Yealink with a shape and without step 3 would be "failed" after eight tries at GDMS while its file already holds the buttons.
+3. `run_one` for such a phone: "waiting" until it has fetched its file since somebody confirmed, then "done". Never "sent", so it can be taken back until then. PHONE_BUTTONS off: what waits stays out of the file.
+4. The page says for a Yealink that it fetches them at night or when it starts, and that a key somebody changed on the phone itself wins over ours until it is cleared there.
+
+All four are written and tested on branch `trial/phone-buttons-yealink` (one commit after the merge).
 
 ## 4. The engine
 
@@ -169,7 +193,9 @@ and the engine's processor. If restarts matter, `force-subscription-expires` 600
 - **No label says 911 or 988** either: in an emergency somebody would press it and reach the wrong place.
 - **An extension 112** can exist, but isn't put on a button: many phones treat 112 as an emergency number.
 - **The keypad is untouched.** The file can hold only the keys' settings and the four above (`grandstream.ALLOWED`); a test names what must never be there: dial plan, account, emergency numbers, keypad keys. Key 1 is always the phone's line, and account mode keeps a second call possible.
-- **A restart is a minute without 911.** The page says it before anybody confirms, and PhotonVox doesn't send during a call.
+- **A restart is a minute without 911.** The page says it before anybody confirms, asks for a few phones at a time, and PhotonVox doesn't send during a call.
+- **Not to be seen from here:** a colleague who forwarded their own extension to 911, with `*72` or on their phone. Any call to them would go there then, from the keypad as from a button. PhotonVox's own call rules can't do it (they know no outside numbers); whether the engine's `*72` refuses 911
+  is to be looked up in its script and closed there, for every call, not on this page.
 
 ## 6. What is on phones today
 
@@ -178,26 +204,50 @@ at each phone or in GDMS's web page (section 1), build the same buttons here, co
 
 ## 7. On the bench, before any customer
 
-A GRP2602 and a GRP2612 on the staging phone system, GDMS organization "PhotonVox staging", somebody beside them. `PHONE_BUTTONS=<that organization>`. Never dial 911; 933 only where docs/911-SECOND-WAY-OUT.md allows it.
+About two and a half hours, one person at the phones. **Never dial 911, 933, 988, 112 or an N11 number.** Staging only: the staging phone system, GDMS organization "PhotonVox staging".
 
-| # | Do | Look for |
-|---|---|---|
-| 1 | GRP2602: everybody's layout with 2 = a colleague's status, 3 = Park 1, 4 = voicemail, 5 = speed dial. Put on | How long until the phone has it. **Does it restart?** Does the page reach "On the phone" (does `isSynchronized` go to 1 and `lastTime` change?), or stay "not confirmed" |
-| 2 | The keys | Key 1 the line, 2 beside it, 3 and 4 on page 2? Labels cut where? |
-| 3 | GRP2612: 1 to 16 with labels "1".."16" (speed dials) | Is 3 the top right one, 5 the first of page 2? If not, `shapes.py` |
-| 4 | The colleague calls somebody, hangs up, is called | Lamp red, green, blinking. **Does the phone show who they talk to?** (it must not) |
-| 5 | Press the lamp while they ring | It calls them. It must not say "480" or try `**` |
-| 6 | During a call press Park 1; on the other phone press it | Parked, lamp red on both, taken back, lamp green. Then the same with CallPark (mode 9) if it fails |
-| 7 | Transfer during a call; page a group; voicemail | Each does what it says |
-| 8 | **On a call, a second call in and a second call out** (key 1 only) | Both possible on each model (account mode). Then put the call on hold and dial 933's stand-in from the keypad |
-| 9 | Change a key by holding it on the phone. Then put the same layout on again | What the page can't see; the key is ours again |
-| 10 | Take keys away: put a layout with 2 only | 3 to 8 are empty, not left over |
-| 11 | Unplug the phone, put buttons on, plug it in after 10 minutes | "Phone is offline", then sent |
-| 12 | Put buttons on during a call | It waits; sent within a minute or two after the call |
-| 13 | `&`, `<`, `é` in a label | Shown right |
-| 14 | A GRP2650 with a GBX20 when there is one | Module keys, and emptied again |
+**Before**
+1. A GRP2602 and a GRP2612, new or factory reset, on one switch with a laptop. Update both in GDMS (Device > VoIP Device > Upgrade firmware) to the newest version and write it down (the GRP2602 at least 1.0.7.64).
+2. Staging's `.env`: `PHONE_BUTTONS=<id of the test organization>`, then restart API and worker. In PhotonVox add the GRP2602 for "Bench One" (extension 101) and the GRP2612 for "Bench Two" (102); a third phone or the browser softphone is
+   "Bench Three" (103). Add a paging group "Bench" (150) with 101 and 102. Publish. Wait until both phones show their line.
+3. On the laptop open each phone's own page (`https://<its address>`, admin password from GDMS). Leave two tabs open for each: Status > System Info ("System Up Time") and Status > Programmable Keys Status (GRP2612), or Settings > Programmable Keys (GRP2602).
+4. Start `ping <address>` for both phones in two windows, with a time stamp (`ping -D`).
 
-Write the answers here and in `shapes.py`, and the fake GDMS (`_configure`, `config_reaches`) as the real one behaves.
+**A. Does it restart, and does the page hear of it? (GRP2602)**
+1. Write down its System Up Time. On the phone, hold key 2 and make it a speed dial to 103, labeled "By hand".
+2. PhotonVox, Phones > Phone buttons > Everybody, shown on a GRP2602: button 2 = Bench Two's status, 3 = parked calls 1, 4 = voicemail, 5 = speed dial to 103, 6 = page "Bench", 7 = transfer to 103, 8 = Bench Three's status with the label `R&D <é>` (the page must refuse
+   `<` and `>`; then `R&D é`). Save. **Expect:** nothing changes on either phone, for two minutes.
+3. Tick Bench One, read the dialog aloud: it must say that what is there is replaced. "Put them on the phone". Note the second. Watch the phone's screen, not the page.
+4. **Write down:** seconds until the keys change; whether the screen went dark or showed the start picture; pings lost; System Up Time again (smaller than before = it restarted).
+5. **Write down** what the page says after 1, 5 and 16 minutes: "On the phone", or "Not confirmed". If "Not confirmed": in GDMS look at the device's "Synchronizing" mark and last configuration time, and note both.
+6. Again with Bench One **on a call to 103** (change button 5 first and save): **expect** "Waiting: the phone is on a call" within seconds and no change on the phone. Hang up. **Expect** the buttons within two minutes. If it was sent during the call: does the call survive? Note what
+   GDMS shows as the call's state meanwhile, and how late.
+
+**B. The keys (GRP2602)**
+7. Page 1 shows the line and "Bench Two"; page 2 "Park 1" and "Voicemail"; page 3 "Bench Three" (103) and "Bench"; page 4 the transfer and "R&D é". Write down where a label is cut. "By hand" is gone.
+8. Bench Two calls 103, talks, hangs up, is called by 103. **Expect** lamp red, green, blinking red. **The screen must not show whom Bench Two talks to.** Do it again while the GRP2602 shows page 2: does page 1's lamp show?
+9. While Bench Two rings, press its lamp. **Expect** a call to 102 (busy or a second call). It must not dial `**` or `**101`.
+10. Talk to 103, press Park 1. **Expect** 103 hears music and the lamp is red. Press it on the GRP2612 (section D) or again here: the call is back, the lamp green. If it doesn't park, set the key to CallPark (9) on the phone's page, try once more, and write down which works.
+11. During a call press the transfer key: 103 gets the caller at once. Press "Bench": both phones speak. Press "Voicemail": the greeting of 101's box.
+12. **Two calls with one line key:** talk to 103, put the call on hold, lift and dial 102 on the keypad: it must ring. Then, during a call, let 102 call 101: it must show. (This is what a second call to 911 needs. It must never be tried with 911.)
+
+**C. By hand, and back (GRP2602)**
+13. Hold key 2, make it a speed dial again. In PhotonVox change only this phone's name (Users, "Bench One B", publish) and wait 10 minutes. **Write down:** does key 2 change back by itself? (If it does, GDMS sends our buttons along with other things.)
+14. PhotonVox still says "On the phone": that is the known gap. Tick the phone and put the same buttons on again. **Expect** the dialog's sentence about buttons changed on the phone, then our key 2.
+15. Settings on the phone's page: Maintenance > Upgrade and Provisioning > User Protection on. Change key 2 by hand, put the buttons on again. **Expect** key 2 stays by hand (and the page wrongly says "On the phone"). Switch it off again.
+16. Clear everything but button 2 (Everybody), save, put on. **Expect** keys 3 to 8 empty, no label left over.
+17. Unplug the phone, change button 3, put on: "Phone is offline". Take it back. Plug in: nothing changes. Put on again unplugged, plug in after 10 minutes: it comes within 10 minutes.
+
+**D. GRP2612**
+18. One phone model > GRP2612: buttons 2 to 16 are speed dials to 103 with the labels "2" to "16". Save, put on (note the restart as in A3 to A4).
+19. **Write down** the picture of all four pages: is 2 below the line, 3 at the top right, 4 below it, 5 at the top left of page 2? If not, the order in `api/app/buttons/shapes.py` is wrong.
+20. Clear that layout, put on. Repeat 8, 10 and 12 on this phone. It comes in account mode already, so 12 must work before and after.
+21. Take the phone away (Remove), add it again. **Expect** "Not known", no tick, and the question about replacing.
+
+**E. Only when there is one:** GRP2650 with a GBX20: a button on module 1 page 2, then none on it: it must be empty again.
+
+**After:** write the answers here, in `shapes.py` and in the fake GDMS (`_configure`, `config_reaches`, `call_status`). If no phone restarted in A, D and 14: take the sentence about a restart out of the page (`RESTART_WORDS`). If one did: keep it, and send in the evening (section 9) before any
+customer gets this.
 
 ## 8. Deploying, and the way back
 

@@ -91,6 +91,10 @@ describe('words', () => {
 
 describe('what is still wrong', () => {
   const wrong = (b: Button) => problemsOf(b, PEOPLE, NAMES).map((p) => p.field)
+  it('a label with a sign the phone’s file can’t hold', () => {
+    expect(problemsOf({ kind: 'voicemail', label: 'R&D <x>' }, PEOPLE, NAMES)).toEqual([{ field: 'label', message: 'A label can’t have <, > or % in it.' }])
+    expect(wrong({ kind: 'voicemail', label: 'R&D é' })).toEqual([])
+  })
   it.each<[Button, string[]]>([
     [{ kind: 'watch' }, ['person']], [{ kind: 'watch', person: 'ada' }, []], [{ kind: 'watch', person: 'ben' }, ['person']], [{ kind: 'dial', person: 'ben' }, []], [{ kind: 'dial', person: 'odd' }, ['person']],
     [{ kind: 'dial' }, ['person']], [{ kind: 'dial', number: '911' }, ['number']], [{ kind: 'transfer', number: '7245550123' }, []], [{ kind: 'park' }, ['slot']], [{ kind: 'park', slot: 100 }, ['slot']],

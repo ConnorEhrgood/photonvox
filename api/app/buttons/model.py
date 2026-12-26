@@ -26,6 +26,7 @@ FIRST = "1"                         # the phone's own line, always
 SCOPES = ("org", "site", "model", "person")     # the later one wins
 
 Text = Annotated[str, Field(max_length=MAX_LABEL, pattern=r"^[^<>%\x00-\x1f\x7f]*$")]
+NOT_A_LABEL = f"A label can't have <, > or % in it, and is at most {MAX_LABEL} letters long."
 
 
 class _Labeled(Strict):

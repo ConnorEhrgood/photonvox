@@ -1531,3 +1531,5 @@ Connor: "We might as well start work on it now." The page where people say what 
 - **Found while reading:** FreeSWITCH checks the password of a phone that asks for a lamp, but by its source not that the lamp is in its own organization. To be tried on staging; it is so today, without this. `*8<extension>` (one phone's speaker) asks for a
   PIN nobody has, so intercom isn't offered.
 - **Not proven:** everything about a real phone. The bench list is section 7.
+- **Reviewed 2026-12-26.** No phone is ticked beforehand any more, not even one that has our buttons: somebody may have changed one on the phone itself. Grandstream does document restarts after all: a phone takes a file without one unless it is told to (`P22421`) or a setting needs it. The page keeps its
+  warning until the bench has seen it. Its "User Protection" (`P9996`) keeps a key somebody set by hand from us and from GDMS. GDMS is asked by one client a turn, its silence ends the turn, its upload limit is waited for. Nothing is lost on a slow server.

@@ -249,6 +249,8 @@ def test_what_is_wrong_is_said_button_by_button_and_nothing_is_saved(client, wor
     assert [(p["place"], p["field"], p["code"]) for p in got["problems"]] == [("2", "number", "emergency"), ("3", "person", "unknown"), ("4", "label", "emergency_label")]
     r = save(client, world, "org", {"2": {"kind": "explode", "x": "secret"}, "3": {"kind": "park"}})
     assert r.status_code == 422 and [(p["place"], p["code"]) for p in r.json()["detail"]["problems"]] == [("2", "incomplete"), ("3", "incomplete")] and "secret" not in r.text
+    r = save(client, world, "org", {"2": {"kind": "voicemail", "label": "a<b"}})
+    assert r.json()["detail"]["problems"] == [{"place": "2", "field": "label", "code": "bad_label", "message": "A label can't have <, > or % in it, and is at most 32 letters long."}]
     assert save(client, world, "model", {"17": {"kind": "voicemail"}}, ref="GRP2612").json()["detail"]["detail"] == "A GRP2612 has no button 17."
     assert layout(client, world, "org").json()["number"] == 0
 
