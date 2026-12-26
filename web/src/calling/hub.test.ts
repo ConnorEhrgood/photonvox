@@ -383,7 +383,7 @@ describe('the hub, less often', () => {
     const { phase, session } = start(f)
     await waitFor(() => expect(phase()).toBe('offline'))
     f.gateway.refuse = undefined
-    await waitFor(() => expect(phase()).toBe('available'), { timeout: 4000 })
+    await waitFor(() => expect(phase()).toBe('available'), { timeout: 8000 })
     f.gateway.sendLine({ user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'unavailable', reason: 'engine_unavailable' })
     await waitFor(() => expect(phase()).toBe('line_unavailable'))
     expect(session()!.gatewayLine).toMatchObject({ reason: 'engine_unavailable' })
@@ -399,8 +399,8 @@ describe('the hub, less often', () => {
       f.gateway.refuse = 4401
       const { phase } = start(f)
       await vi.waitFor(() => expect(f.gateway.urls.length).toBeGreaterThan(0))
-      vi.setSystemTime(Date.now() + 61_000)
-      await vi.waitFor(() => expect(phase()).toBe('not_recognized'), { timeout: 4000 })
+      // The minute runs from the first refusal, which on a busy machine comes after this line: so another minute goes by at each look, not one before it.
+      await vi.waitFor(() => { vi.setSystemTime(Date.now() + 61_000); expect(phase()).toBe('not_recognized') }, { timeout: 15_000, interval: 100 })
       expect(f.store.records.size).toBe(1)
     } finally { vi.useRealTimers() }
   })

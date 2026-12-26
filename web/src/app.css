@@ -108,7 +108,7 @@
 .ph-page-header h1:focus, .ph-page-header h2:focus { outline: none; }
 
 /* Where a user's calls ring (pages/Users.tsx): a compact select in its table cell, and the app-only note on its own line under it. */
-.pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; max-width: 10.5rem; }
+.pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; max-width: 11.25rem; }      /* wide enough for "PhotonVox app only": cut off, it read as "PhotonVox app on" */
 .pv-ring-note { display: block; margin-top: 0.3rem; max-width: 30ch; }
 /* In a card (a table stacked: the wide one below 1300px, the others below 720px) the actions sit side by side, apart from each other, and a finger can hit them:
    every button and select in a card is 44px tall, as is every control in a dialog on a phone. */
@@ -314,6 +314,8 @@
 /* People (P11): each colleague's name, extension and state (a badge with its word and icon), and Call or Transfer; the parked calls the same
    way. The state and the button stay together, at the right; on a narrow row they move under the name together. */
 .pv-people-find { margin-bottom: 0.5rem; }
+.pv-sure { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.pv-site-pick { margin-bottom: 1rem; max-width: min(100%, 24rem); }
 .pv-people-list { list-style: none; padding: 0; margin: 0; }
 .pv-people-list li { display: flex; align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; padding: 0.5rem 0; border-top: 1px solid var(--border); }
 .pv-people-who { display: grid; gap: 0.1rem; min-width: 0; flex: 1 1 7rem; overflow-wrap: anywhere; }

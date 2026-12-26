@@ -278,7 +278,7 @@ describe('adding phones', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ site_id: 's1', mac: '000B82ED16CF', serial: '20EYZK0JA0ED16CF', assign: { kind: 'user', user: 'u-ada' },
       location_confirmed: true })
-    expect(await screen.findByText('✓ Registered', {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(await screen.findByText('✓ Registered', {}, { timeout: 8000 })).toBeInTheDocument()
     expect(screen.getByText(/Ready: it can make and take calls/)).toBeInTheDocument()
     expect(screen.queryByTestId('found')).toBeNull()                                  // ready for the next box
   })

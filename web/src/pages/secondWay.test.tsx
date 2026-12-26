@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { Dashboard, EmergencyLineRow, EmergencyWays } from '../api/types'
+import { phone } from '../lib/format'
 import { followers, inOrder } from '../lib/ways911'
 import { BUSY } from '../test/dashboard'
 import { meWith, OWNER, renderApp } from '../test/helpers'
@@ -102,10 +103,10 @@ describe('what the organization reads', () => {
 
   it('the number a 911 call back may use says what it follows and is not changed there', async () => {
     customer(<NumbersPage />)
-    const row = (await screen.findByText(SECOND)).closest('tr')!
-    expect(within(row).getByText(`911’s second way out: rings what ${MAIN} rings`)).toBeInTheDocument()
+    const row = (await screen.findByText(phone(SECOND))).closest('tr')!
+    expect(within(row).getByText(`911’s second way out: rings what ${phone(MAIN)} rings`)).toBeInTheDocument()
     expect(within(row).queryByRole('button')).toBeNull()
-    expect(screen.getByRole('button', { name: `Change ${MAIN}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Change ${phone(MAIN)}` })).toBeInTheDocument()
     expect(followers(DRAFT)).toEqual({ [SECOND]: MAIN, '+17245550191': ANNEX })
     expect(inOrder([])).toBe('')
   })

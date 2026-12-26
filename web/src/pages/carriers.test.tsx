@@ -118,7 +118,7 @@ describe('customer pages with the new number fields', () => {
     renderApp(<NumbersPage />, { routes: { [`GET ${B}/phone-system`]: ps, [`GET ${B}/sites`]: [{ id: 's1', slug: 'm', name: 'Main', address: '', timezone: 'America/New_York' }], [`GET ${B}/numbers`]: NUMBERS } })
     await userEvent.click(await screen.findByRole('button', { name: 'Add a number' }))
     const dialog = await screen.findByRole('dialog', { name: 'Add a number' })
-    await waitFor(() => expect(within(within(dialog).getByLabelText('Number')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose…', '+17245550100', '+17243504845', '+17245550202']))
+    await waitFor(() => expect(within(within(dialog).getByLabelText('Number')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose…', '(724) 555-0100', '(724) 350-4845', '(724) 555-0202']))
     await userEvent.selectOptions(within(dialog).getByLabelText('Number'), '+17245550100')
     expect(within(dialog).queryByText(/911 is/)).toBeNull()
     await userEvent.selectOptions(within(dialog).getByLabelText('Number'), '+17243504845')

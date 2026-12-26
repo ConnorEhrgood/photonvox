@@ -38,7 +38,8 @@ export interface ApiOptions {
 /** FastAPI errors are either `{detail: "text"}` or `{detail: [{loc, msg}, ...]}`; show people one sentence. */
 export function describeError(status: number, body: unknown): string {
   const detail = (body as { detail?: unknown } | null)?.detail
-  if (typeof detail === 'string') return detail
+  // "Not found" and "Internal Server Error" are the server's own words, no sentence for a person: the status is worded below.
+  if (typeof detail === 'string' && !(status === 404 && /^not found\.?$/i.test(detail)) && detail !== 'Internal Server Error') return detail
   if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
     const sentence = (detail as { detail?: unknown }).detail
     if (typeof sentence === 'string') return sentence    // {code, detail}: the API wrote a sentence for people
@@ -46,15 +47,17 @@ export function describeError(status: number, body: unknown): string {
   if (Array.isArray(detail) && detail.length > 0) {
     return detail
       .map((d: { loc?: unknown[]; msg?: string }) => {
-        const field = Array.isArray(d.loc) ? d.loc.filter((p) => p !== 'body').join('.') : ''
+        if (d.msg?.startsWith('Value error, ')) return d.msg.slice('Value error, '.length)      // the API's own sentence, as its check wrote it
+        const field = Array.isArray(d.loc) ? d.loc.filter((p) => p !== 'body').join('.').replaceAll('_', ' ') : ''
         return field ? `${field}: ${d.msg ?? 'invalid'}` : (d.msg ?? 'invalid')
       })
       .join('; ')
   }
   if (status === 403) return 'You don’t have permission to do that.'
-  if (status === 404) return 'Not found.'
+  if (status === 404) return 'This is not here any more: it may have been removed, or your access to it has changed. Reload the page.'
   if (status === 429) return 'Too many attempts. Try again in a minute.'
-  return `Request failed (HTTP ${status}).`
+  if (status >= 500) return `Something went wrong on our side (error ${status}). Try again in a minute; if it keeps happening, contact Photon.`
+  return `That didn’t work (error ${status}).`
 }
 
 /** The error a refused request throws: one sentence (describeError), and a `{code, detail, …}` detail as data. */

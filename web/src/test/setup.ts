@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 
 // Recent Node versions define their own, unusable `localStorage` global that can hide jsdom's,
@@ -19,6 +19,10 @@ for (const name of ['localStorage', 'sessionStorage'] as const) {
     Object.defineProperty(globalThis, name, { configurable: true, value: new MemoryStorage() })
   }
 }
+
+// findBy and waitFor give up after a second by themselves. The first page a test file draws takes that long on a busy machine (its code is loaded and compiled then), and a test then
+// failed with nothing wrong. A wait that succeeds is no slower for it; vitest.config.ts gives a test the time.
+configure({ asyncUtilTimeout: 5000 })
 
 afterEach(() => {
   cleanup()

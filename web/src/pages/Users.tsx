@@ -15,6 +15,7 @@ import { useLoad } from '../lib/useLoad'
 import { refusedRows } from './Setup'
 import { AddUserModal, EditUserModal, RemoveUserModal } from './UserForms'
 import { AppCell, AppModal, reaches, suggestedLinks, useAppAdmin } from './UsersApp'
+import { Find, FIND_FROM, matches } from '../components/Find'
 
 /** Where calls ring (docs/A1-PLAN.md D10), as the select offers it. */
 export const RINGS: [Ring, string][] = [['everywhere', 'Everywhere'], ['app', 'PhotonVox app only'], ['desk', 'Desk phone only']]
@@ -74,6 +75,8 @@ export function UsersPage() {
   const managed = managing === null ? undefined : admin.row(managing)
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
   const users = Object.entries(ps.data?.draft.users ?? {}).sort((a, b) => a[1].extension.localeCompare(b[1].extension, undefined, { numeric: true }))
+  const [find, setFind] = useState('')
+  const listed = users.filter(([, u]) => matches(find, u.name, u.extension, u.email, siteName[u.site], u.direct_number))
   const adopted = !!ps.data?.adopted
   // Where calls ring is a choice only where the engine serves the PhotonVox app (its instance has a gateway: A1 lands dormant) and the phone
   // system was built by PhotonVox (one taken over in place keeps the engine's own: D11). Elsewhere the column shows only to put back a
@@ -120,19 +123,22 @@ export function UsersPage() {
       <PublishStatus version={uc.owns(pub.last) ? null : pub.last} onDismiss={pub.dismiss} />
       {ps.data && waiting?.changed && !pub.last && !uc.working && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} held={ps.data.held ?? null} overview={path('/phone-system')} />}
       {ps.loading && !ps.data && <Loading what="users" />}
-      {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
+      {!ps.loading && ps.error && !ps.data && <button className="ph-btn ph-btn-secondary" onClick={() => void ps.reload()}>Try again</button>}
+      {!ps.loading && !ps.error && ps.data === null && <div className="ph-empty"><p>This organization has no phone system yet. Set it up on the <Link to="../phone-system" relative="path">Phone system</Link> page.</p></div>}
       {ps.data && users.length === 0 && (
         <div className="ph-empty">
           <p>No users yet. {canBuild ? 'Add the first one, or import them by pasting rows from a spreadsheet.' : 'Someone who can build the phone system adds them.'}</p>
           {canBuild && <button className="ph-btn" disabled={uc.working} onClick={() => open(() => setAdding(true))}>Add user</button>}
         </div>
       )}
+      {users.length >= FIND_FROM && <Find what="a user" value={find} onChange={setFind} />}
+      {users.length > 0 && listed.length === 0 && <p className="ph-hint">Nobody matches “{find}”.</p>}
       {users.length > 0 && (
         <div className="ph-table-wrap">
           <table className={`ph-table pv-table${appShown ? ' pv-table-wide' : ''}`}>
             <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Shows</th>{ringShown && <th>Where calls ring</th>}{appShown && <th>PhotonVox app</th>}{canBuild && <th><span className="ph-sr-only">Actions</span></th>}</tr></thead>
             <tbody>
-              {users.map(([id, u]) => (
+              {listed.map(([id, u]) => (
                 <tr key={id}>
                   <td data-label="Name" className="pv-who"><strong>{u.name}</strong>
                     {u.email && <small className="ph-hint pv-email">{u.email}</small>}
@@ -169,7 +175,7 @@ export function UsersPage() {
           </table>
           {!dialog && <ErrorText>{error}</ErrorText>}
           <p className="ph-hint">{uc.held ? !waiting?.changed && uc.held : <>Adding, editing or removing a user goes to the phones as soon as you confirm it. Where calls ring is saved, and goes to the phones when you publish:
-            the Publish button above, or the Overview.</>}{ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
+            the Publish button above, or the Phone system page.</>}{ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
           <p className="ph-hint">How long someone’s phone rings and where a call goes when they don’t answer: Edit them. For everyone at once: <Link to={path('/call-flows')}>Call flows, When nobody answers</Link>.</p>
           {waiting && waiting.removed.length > 0 && (
             <p className="ph-hint">Removed, and still on the phones until {uc.held ? 'the maintenance' : 'you publish'}: {waiting.removed.map((r) => `${r.name} (${r.extension})`).join(', ')}.</p>
@@ -203,7 +209,7 @@ function NotYet({ waiting, canBuild, whyNot, held, overview }: { waiting: Unpubl
     <div className="ph-banner ph-banner-info pv-notyet-banner" role="note">
       <strong>Not yet on the phones.</strong> {parts.length ? `${parts.join(', ').replace(/^./, (c) => c.toUpperCase())}.` : 'Changes to the phone system are waiting.'}{' '}
       {held ?? (canBuild ? 'Publish sends them to the phones.' : 'Someone who can build the phone system publishes them.')}
-      {canBuild && whyNot && !held && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open the Overview</Link></span></>}
+      {canBuild && whyNot && !held && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open Phone system</Link></span></>}
     </div>
   )
 }

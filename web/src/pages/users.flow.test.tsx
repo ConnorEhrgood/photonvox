@@ -202,7 +202,7 @@ describe('adding one user', () => {
     expect(kept).toHaveTextContent('Cy is saved, but it is not on the phones yet.')
     expect(kept).toHaveTextContent('It can’t be published yet. One thing needs fixing first: The emergency address is not validated yet.')
     expect(kept).toHaveTextContent('To add Cy’s phone, publish first')
-    expect(within(kept).getByRole('link', { name: 'Open the Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    expect(within(kept).getByRole('link', { name: 'Open Phone system' })).toHaveAttribute('href', '/org/t1/phone-system')
     expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()               // nothing a button can fix
     expect(s.draft.users!['u-cy']).toBeDefined()
     expect(calls.some((c) => c.path === `${B}/phone-system/publish`)).toBe(false)
@@ -252,7 +252,7 @@ describe('what is not on the phones yet', () => {
     const { routes } = backend({ draft: doc({ users: { ...doc().users, 'u-cy': { name: 'Cy New', site: 's1', extension: '102' } } }), ends: 'failed' })
     renderApp(<UsersPage />, { routes })
     await userEvent.click(await screen.findByRole('button', { name: 'Publish' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed Version 2 did not go to the phones: publish failed: the engine did not take the change (Photon has been told); version 1 restored. The Overview has the details.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed Version 2 did not go to the phones: publish failed: the engine did not take the change (Photon has been told); version 1 restored. The Phone system page has the details.')
     expect(screen.getByText('Not yet on the phones')).toBeInTheDocument()                           // still not there
   })
 
@@ -269,7 +269,7 @@ describe('what is not on the phones yet', () => {
     renderApp(<UsersPage />, { routes })
     expect(await screen.findByRole('button', { name: 'Publish' })).toBeDisabled()
     expect(screen.getByText(/2 things need fixing first: First thing\./)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Open the Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    expect(screen.getByRole('link', { name: 'Open Phone system' })).toHaveAttribute('href', '/org/t1/phone-system')
   })
 
   it('a person who cannot build is told who publishes, and has no buttons', async () => {
@@ -800,7 +800,7 @@ describe('when other changes are waiting', () => {
     await press(dialog, 'Save only (publish later)')
     const kept = await within(dialog).findByRole('alert')
     expect(kept).toHaveTextContent('Cy is saved, but it is not on the phones yet.')
-    expect(kept).toHaveTextContent('It goes to the phones when you publish: the Publish button at the top of the page, or the Overview.')
+    expect(kept).toHaveTextContent('It goes to the phones when you publish: the Publish button at the top of the page, or the Phone system page.')
     expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()
     expect(s.draft.users!['u-cy']).toBeDefined()
     expect(s.published).not.toBe(s.draft)
@@ -929,7 +929,7 @@ describe('when the phones do not take it', () => {
     expect(failed).not.toHaveTextContent('version 1 restored')
     expect(failed).toHaveTextContent('Cy is kept in your list, waiting to go to the phones.')
     expect(failed).toHaveFocus()
-    expect(within(failed).getByRole('link', { name: 'Open the Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    expect(within(failed).getByRole('link', { name: 'Open Phone system' })).toHaveAttribute('href', '/org/t1/phone-system')
     expect(s.draft.users!['u-cy']).toBeDefined()
     expect(screen.getAllByRole('alert')).toHaveLength(1)                                             // not also on the page behind
     s.ends = 'ready'
@@ -1034,7 +1034,7 @@ describe('when the phones do not take it', () => {
     await press(dialog, 'Add user')
     const kept = await within(dialog).findByRole('alert')
     expect(kept).toHaveTextContent('It can’t be published yet. 2 things need fixing first: That extension is taken.')
-    expect(within(kept).getByRole('link', { name: 'Open the Overview' })).toBeInTheDocument()
+    expect(within(kept).getByRole('link', { name: 'Open Phone system' })).toBeInTheDocument()
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
     expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()
   })
@@ -1125,12 +1125,16 @@ describe('when the dialog is closed while it goes on', () => {
 
   it('a publish that has to wait is shown as waiting, and a change that ended while closed is kept on the page until dismissed', async () => {
     const { routes, s } = backend({ removal: { 'u-ben': OK } })
-    renderApp(<UsersPage />, { routes })
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => { release = r })          // the publish ends after the dialog was closed, however slow the machine is
+    const post = routes[`POST ${B}/phone-system/publish`] as () => unknown
+    renderApp(<UsersPage />, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: async () => { await held; return post() } } })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove Ben Office' }))
     const dialog = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Remove Ben Office' }))
     await within(dialog).findByText(/Taking Ben Office off the phone system…/)
     await userEvent.keyboard('{Escape}')
+    release()
     const banner = await screen.findByText('Ben Office is off the phone system')
     expect(banner.closest('[role]')).toHaveAttribute('role', 'status')
     expect(s.published).toBe(s.draft)
@@ -1329,7 +1333,7 @@ describe('a version the page cannot see right after it was sent', () => {
     expect(screen.getByRole('button', { name: 'Add user' })).toBeEnabled()                               // not locked behind a change that cannot be seen
     const banner = await screen.findByText(/can’t see how it went/)
     expect(banner.closest('[role]')).toHaveTextContent('Cy was sent to the phones')
-    expect(within(banner.closest('[role]') as HTMLElement).getByRole('link', { name: 'Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    expect(within(banner.closest('[role]') as HTMLElement).getByRole('link', { name: 'Phone system' })).toHaveAttribute('href', '/org/t1/phone-system')
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByText(/can’t see how it went/)).toBeNull()
   })

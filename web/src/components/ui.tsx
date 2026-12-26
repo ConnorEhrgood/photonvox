@@ -43,9 +43,11 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+  // A click beside the dialog closes it, until something has been typed or chosen in it: a slip must not throw a half-filled form away.
+  const touched = useRef(false)
   return (
-    <div className="ph-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={dialog} tabIndex={-1} className={`ph-modal${wide ? ' ph-modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+    <div className="ph-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !touched.current) onClose() }}>
+      <div ref={dialog} tabIndex={-1} onInput={() => { touched.current = true }} className={`ph-modal${wide ? ' ph-modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="ph-modal-header">
           <h2>{title}</h2>
           <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={onClose} aria-label="Close">✕</button>
@@ -67,6 +69,32 @@ export function PageHeader({ title, children, as: Heading = 'h1' }: { title: str
       <Heading tabIndex={-1}>{title}</Heading>
       <div className="ph-actions">{children}</div>
     </div>
+  )
+}
+
+/** Remove, in a dialog's footer: asks once more in the same place (DESIGN.md: a destructive action confirms first). On a phone it lies right under Save, and a menu's greeting
+ *  and keys must not go with one slip of the thumb. */
+export function RemoveButton({ what, disabled, onRemove }: { what: string; disabled?: boolean; onRemove: () => void }) {
+  const [asking, setAsking] = useState<boolean | null>(null)      // null: not asked yet
+  // The button that had the focus goes away with each step: the next one takes it (the harmless one first), or a keyboard user would start again at the dialog's top.
+  if (!asking) return <button className="ph-btn ph-btn-danger" disabled={disabled} autoFocus={asking === false} onClick={() => setAsking(true)}>Remove {what}</button>
+  return (
+    <div className="pv-sure" role="group" aria-label={`Remove ${what}?`}>
+      <span>Remove {what}?</span>
+      <button className="ph-btn ph-btn-danger" disabled={disabled} onClick={onRemove}>Yes, remove</button>
+      <button className="ph-btn ph-btn-secondary" autoFocus onClick={() => setAsking(false)}>Keep it</button>
+    </div>
+  )
+}
+
+/** A page whose data did not load: what it was, why, and a way to ask again. Never "there is none yet": a failure and an empty page are not the same. */
+export function LoadFailed({ title, error, retry }: { title: string; error: string; retry: () => void }) {
+  return (
+    <>
+      <PageHeader title={title} />
+      <ErrorText>{error}</ErrorText>
+      <button className="ph-btn ph-btn-secondary" onClick={retry}>Try again</button>
+    </>
   )
 }
 

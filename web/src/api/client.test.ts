@@ -17,9 +17,15 @@ describe('describeError', () => {
       .toBe('width: must be > 0; bad'))
   it('falls back to friendly text by status', () => {
     expect(describeError(403, null)).toMatch(/permission/)
-    expect(describeError(404, {})).toBe('Not found.')
+    expect(describeError(404, {})).toBe('This is not here any more: it may have been removed, or your access to it has changed. Reload the page.')
     expect(describeError(429, {})).toMatch(/Too many/)
-    expect(describeError(500, {})).toBe('Request failed (HTTP 500).')
+    // The server's own two words are no sentence for a person, and a check's sentence is said as it was written.
+    expect(describeError(500, { detail: 'Internal Server Error' })).toMatch(/^Something went wrong on our side \(error 500\)/)
+    expect(describeError(404, { detail: 'Not found' })).toMatch(/^This is not here any more/)
+    expect(describeError(418, {})).toBe('That didn’t work (error 418).')
+    expect(describeError(422, { detail: [{ loc: ['body', 'visitor_email'], msg: 'Value error, That is not an email address.' }] })).toBe('That is not an email address.')
+    expect(describeError(422, { detail: [{ loc: ['body', 'visitor_name'], msg: 'Field required' }] })).toBe('visitor name: Field required')
+    expect(describeError(500, {})).toBe('Something went wrong on our side (error 500). Try again in a minute; if it keeps happening, contact Photon.')
   })
 })
 
@@ -59,7 +65,7 @@ describe('createApi', () => {
 
   it('tolerates a non-JSON error body', async () => {
     const { a } = api((async () => new Response('<html>', { status: 502 })) as unknown as typeof fetch)
-    await expect(a.get('/x')).rejects.toMatchObject({ detail: 'Request failed (HTTP 502).' })
+    await expect(a.get('/x')).rejects.toMatchObject({ detail: 'Something went wrong on our side (error 502). Try again in a minute; if it keeps happening, contact Photon.' })
   })
 
   it('PhotonID unreachable while renewing (RenewalError) is a retryable request error, not a sign-out, and sends nothing', async () => {

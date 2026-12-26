@@ -123,9 +123,9 @@ function SiteHome() {
 }
 
 /** A page for people whose role includes `cap`; anyone else following a link there is told so (the API refuses them anyway). */
-function Needs({ cap }: { cap: string }) {
+function Needs({ cap, as }: { cap: string; as?: 'h2' }) {
   const { can } = useTenant()
-  return can(cap) ? <Outlet /> : <NotForYou />
+  return can(cap) ? <Outlet /> : <NotForYou as={as} />
 }
 
 function PlatformOnly() {
@@ -167,12 +167,12 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
             <Route path="settings" element={<SettingsHub />}>
               <Route index element={<SettingsIndex />} />
               {/* One guard per tab, the capabilities settingsTabs lists them under: a direct URL is told so, and the page never mounts. */}
-              <Route element={<Needs cap="vox.members.view" />}><Route path="team" element={<TeamPage />} /></Route>
-              <Route element={<Needs cap="vox.phone_system.build" />}><Route path="templates" element={<TemplatesPage />} /></Route>
-              <Route element={<Needs cap="vox.phone_system.view" />}><Route path="alerts" element={<AlertsPage />} /></Route>
-              <Route element={<Needs cap="vox.console.manage" />}><Route path="console" element={<ConsolePage />} /></Route>
-              <Route element={<Needs cap="vox.entry.manage" />}><Route path="entry" element={<EntryPage />} /></Route>
-              <Route element={<Needs cap="vox.audit.view" />}><Route path="audit" element={<AuditPage />} /></Route>
+              <Route element={<Needs cap="vox.members.view" as="h2" />}><Route path="team" element={<TeamPage />} /></Route>
+              <Route element={<Needs cap="vox.phone_system.build" as="h2" />}><Route path="templates" element={<TemplatesPage />} /></Route>
+              <Route element={<Needs cap="vox.phone_system.view" as="h2" />}><Route path="alerts" element={<AlertsPage />} /></Route>
+              <Route element={<Needs cap="vox.console.manage" as="h2" />}><Route path="console" element={<ConsolePage />} /></Route>
+              <Route element={<Needs cap="vox.entry.manage" as="h2" />}><Route path="entry" element={<EntryPage />} /></Route>
+              <Route element={<Needs cap="vox.audit.view" as="h2" />}><Route path="audit" element={<AuditPage />} /></Route>
             </Route>
             <Route path="*" element={<NotForYou />} />
           </Route>
