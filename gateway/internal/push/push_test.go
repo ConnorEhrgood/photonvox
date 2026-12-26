@@ -20,6 +20,9 @@ func TestNoPushWakesNothing(t *testing.T) {
 	if err := p.Cancel(context.Background(), target, "c", Gone); !errors.Is(err, ErrNoPush) {
 		t.Fatalf("%v", err)
 	}
+	if err := p.SignedOut(context.Background(), target); !errors.Is(err, ErrNoPush) {
+		t.Fatalf("%v", err)
+	}
 	if p.Stats() != (Stats{}) {
 		t.Fatalf("%+v", p.Stats())
 	}
@@ -34,6 +37,9 @@ func TestTheDataOfACallAndOfACancelIsExactlyWhatTheNativeSideReads(t *testing.T)
 	c.Name = ""
 	if got, want := c.Data(), map[string]string{"t": "call", "c": c.ID, "n": "+15551234567"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("a caller with no name: %v", got)
+	}
+	if got, want := SignedOutData(), map[string]string{"t": "signed_out"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
 	}
 	for why, want := range map[Reason]map[string]string{
 		"":       {"t": "cancel", "c": "x"}, // not known: no `r`, as before 2026-12-23

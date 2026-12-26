@@ -139,6 +139,14 @@ func (s *Sender) Cancel(ctx context.Context, t push.Target, callID string, why p
 	return err
 }
 
+// signedOutTTL is how long the word that a device was signed out waits for a phone that is switched off: as long as FCM keeps a message at all.
+const signedOutTTL = 28 * 24 * time.Hour
+
+// SignedOut tells a device that is not connected that it was signed out.
+func (s *Sender) SignedOut(ctx context.Context, t push.Target) error {
+	return s.send(ctx, t, push.KindSignedOut, push.SignedOutData(), signedOutTTL)
+}
+
 // Stats are the counters since the start.
 func (s *Sender) Stats() push.Stats {
 	return push.Stats{Enabled: true, Sent: s.sent.Load(), Canceled: s.canceled.Load(), Failed: s.failed.Load(), Retried: s.retried.Load(),

@@ -142,6 +142,7 @@ type device struct {
 	regUntil                    time.Time        // registered until then after the session ended (D12); zero while connected
 	regTimer                    *time.Timer
 	revoked                     bool
+	push                        push.Target // how to reach it with no session, as the registry last said (SyncPush); empty: it can't be
 	calls                       map[string]*call
 	ended                       []tombstone // the calls that ended last, newest last: a request for one gets call_gone (tombstone.go)
 }
@@ -362,7 +363,8 @@ func (e *Engine) Changed(domain string) {
 	e.mu.Unlock()
 	now := e.now()
 	for _, id := range ids {
-		if v, st := e.d.Store.Lookup(id, now); st == registry.Active && v.Domain == domain {
+		v, st := e.d.Store.Lookup(id, now)
+		if st == registry.Active && v.Domain == domain {
 			e.reconcile(id)
 			e.gc(id) // a device no longer woken by push has nothing to keep it
 			continue
@@ -370,15 +372,25 @@ func (e *Engine) Changed(domain string) {
 		e.mu.Lock()
 		dev := e.devices[id]
 		var drop []*call
+		var to push.Target
+		tell := false
 		if dev != nil && dev.session == nil {
+			if st == registry.SignedOut && !dev.revoked {
+				to, tell = dev.push, true
+			}
 			dev.revoked = true
 			for _, c := range dev.calls {
-				if !c.emergency {
+				if c.emergency {
+					tell = false // not in the middle of a 911 call: the app comes back by itself, and hears it then
+				} else {
 					drop = append(drop, c)
 				}
 			}
 		}
 		e.mu.Unlock()
+		if tell {
+			e.tellSignedOut(to)
+		}
 		e.ua.Unregister(id)
 		for _, c := range drop {
 			go e.hangup(c, "signed_out", false)

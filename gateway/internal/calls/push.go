@@ -215,9 +215,26 @@ func (e *Engine) SyncPush(domain string) {
 			dev.bindView(v)
 			dev.revoked = false // the registry holds it active (a domain dropped and pushed back, say): a mark from before is out of date
 		}
+		dev.push = push.Target{Device: v.Device.ID, Push: v.Device.Push}
 		e.mu.Unlock()
 		e.reconcile(v.Device.ID)
 	}
+}
+
+// tellSignedOut is the last push to a device that was signed out while it was not connected (by its user from elsewhere, an admin, or "Sign out everywhere"). It used to go
+// quiet without a word: its owner went on counting on a phone that neither rings nor calls 911. One that is connected hears it over its session (session.Hub.revoke). The
+// registry's tombstone has no token: it is the one from the push before.
+func (e *Engine) tellSignedOut(t push.Target) {
+	for _, v := range e.d.Store.PushDevices() {
+		if v.Device.Push.Token.Reveal() == t.Push.Token.Reveal() {
+			return // the phone has been set up again since, and is this device now: it does ring
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
+		defer cancel()
+		_ = e.d.Pusher.SignedOut(ctx, t) // (none to tell: no token, no credential. A failure: the sender has logged it)
+	}()
 }
 
 // Unwakeable are the active devices the registry says are woken by push that this gateway cannot wake now: the push service no longer knows

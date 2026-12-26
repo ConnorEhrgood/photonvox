@@ -575,6 +575,23 @@ func TestACancelPushReplacesTheCallsMessageAndStaysAMinute(t *testing.T) {
 	}
 }
 
+func TestTheWordThatADeviceWasSignedOutWaitsFourWeeksForThePhone(t *testing.T) {
+	r, _ := newRig(t, nil)
+	if err := r.SignedOut(context.Background(), target(testToken)); err != nil {
+		t.Fatal(err)
+	}
+	_, sends := r.f.requests()
+	var got map[string]map[string]any
+	json.Unmarshal(sends[0].Body, &got)
+	android := got["message"]["android"].(map[string]any)
+	if fmt.Sprint(got["message"]["data"]) != fmt.Sprint(map[string]any{"t": "signed_out"}) || android["priority"] != "HIGH" || android["ttl"] != "2419200s" {
+		t.Fatalf("%v", got)
+	}
+	if st := r.Stats(); st.Canceled != 0 || st.Sent != 0 {
+		t.Fatalf("%+v", st) // neither a call nor a cancel
+	}
+}
+
 func TestAShortTimeToLiveIsAtLeastASecond(t *testing.T) {
 	r, _ := newRig(t, nil)
 	c := ring()

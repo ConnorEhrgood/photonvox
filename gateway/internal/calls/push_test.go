@@ -619,8 +619,11 @@ func TestSigningADeviceOutEndsItsHeldCallAndItsRegistration(t *testing.T) {
 	l.state = "signed_out"
 	b.push(domainA)
 	b.registered(l, 0)
-	msgs := f.wait(2) // the held call ended: the app is told by push, with no reason (the caller may still ring other phones)
-	if r, said := msgs[1].data["r"]; msgs[1].data["t"] != "cancel" || said {
+	msgs := f.wait(3)[1:] // the held call ended: the app is told by push, with no reason (the caller may still ring other phones); and that it was signed out
+	if msgs[0].data["t"] != "cancel" {
+		msgs[0], msgs[1] = msgs[1], msgs[0]
+	}
+	if r, said := msgs[0].data["r"]; msgs[0].data["t"] != "cancel" || said || msgs[1].data["t"] != "signed_out" {
 		t.Fatalf("%q %+v", r, msgs)
 	}
 	if err := o.Wait(5 * time.Second); err != nil || !o.Forks[0].Saw(480) {
@@ -630,6 +633,75 @@ func TestSigningADeviceOutEndsItsHeldCallAndItsRegistration(t *testing.T) {
 		t.Fatal("not a tombstone")
 	}
 	b.eventually("the device's record is gone", func() bool { return b.engine.Devices() == 0 })
+}
+
+// A phone that was signed out while its app was closed used to go quiet without a word, 911 included.
+func TestAPhoneWhoseAppIsClosedIsToldOnceThatItWasSignedOut(t *testing.T) {
+	f := newFakeFCM(t)
+	b := newBed(t, withFCM(f))
+	l, other, open := b.sleeper("u-ada", domainA, tokenA), b.add("u-ben", domainA), b.sleeper("u-cy", domainA, tokenB)
+	b.push(domainA)
+	b.registered(l, 1)
+	b.connect(open) // its app is open: it hears it over its session (session/revoke_test.go), and gets no push as well
+	l.state, other.state, open.state = "signed_out", "signed_out", "signed_out"
+	b.push(domainA)
+	m := f.wait(1)[0]
+	if m.token != tokenA || fmt.Sprint(m.data) != "map[t:signed_out]" || m.priority != "HIGH" || m.ttl != "2419200s" {
+		t.Fatalf("%+v", m)
+	}
+	b.push(domainA) // the same tombstone again: said once
+	f.quiet(1)
+}
+
+// The phone was paired again before its old device was signed out (one push address, two devices): it rings, and is not told that it doesn't.
+func TestAPhoneThatWasSetUpAgainIsNotToldThatItsOldDeviceIsGone(t *testing.T) {
+	f := newFakeFCM(t)
+	b := newBed(t, withFCM(f))
+	old := b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	b.registered(old, 1)
+	b.sleeper("u-ben", domainA, tokenA)
+	old.state = "signed_out"
+	b.push(domainA)
+	b.registered(old, 0)
+	f.quiet(0)
+}
+
+// The gateway loses a domain and gets it back (a restore, a move): nobody was signed out, and nobody is told so.
+func TestADomainThatIsDroppedSignsNobodyOut(t *testing.T) {
+	f := newFakeFCM(t)
+	b := newBed(t, withFCM(f))
+	l := b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	b.registered(l, 1)
+	b.rev++
+	body, _ := json.Marshal(map[string]any{"instance_id": instance, "revision": b.rev})
+	if a := b.store.Delete(domainA, body); a.Status != 200 {
+		t.Fatalf("%+v", a)
+	}
+	b.hub.Changed(domainA)
+	b.registered(l, 0)
+	f.quiet(0)
+}
+
+// A 911 call whose app has lost its connection goes on, and nobody is told in the middle of it that this phone can't call 911.
+func TestNobodyIsToldInTheMiddleOfA911Call(t *testing.T) {
+	f := newFakeFCM(t)
+	b := newBed(t, withFCM(f))
+	l := b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	d := b.connect(l)
+	_, leg := b.answered(d, "911")
+	d.Drop()
+	b.eventually("the session is gone", func() bool { return b.hub.Session(l.id) == nil })
+	l.state = "signed_out"
+	b.push(domainA)
+	f.quiet(0)
+	select {
+	case <-leg.Ended():
+		t.Fatal("the 911 call was ended")
+	default:
+	}
 }
 
 func TestADeviceNoLongerWokenByPushIsNoLongerHeldRegistered(t *testing.T) {

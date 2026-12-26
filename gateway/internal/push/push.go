@@ -4,7 +4,8 @@
 //
 // What a push carries, and nothing else (docs/A3-ANDROID.md "The push message", which PVPush's native lane reads): a high-priority data message
 // with `t` ("call" or "cancel"), `c` (the call's id, the one `ring` will carry), and for a call `n` (the caller's number) and `name` (the caller's
-// display name, left out when there is none), for a cancel `r` (why it stopped ringing, left out when that is not known). No SDP, no ICE, no extension, no domain, no credential, no organization: the app learns the rest
+// display name, left out when there is none), for a cancel `r` (why it stopped ringing, left out when that is not known). A device that was signed
+// out while it was not connected gets `t` "signed_out" and nothing else: its owner has to know that it neither rings nor calls 911. No SDP, no ICE, no extension, no domain, no credential, no organization: the app learns the rest
 // once it has connected and claimed the call.
 //
 // A push token is a registry.PushToken: it never prints, and nothing here logs it (a call is named by its id, a device by its first 8 digits, a
@@ -48,8 +49,9 @@ type Call struct {
 
 // Message kinds, the `t` of a push's data.
 const (
-	KindCall   = "call"
-	KindCancel = "cancel"
+	KindCall      = "call"
+	KindCancel    = "cancel"
+	KindSignedOut = "signed_out"
 )
 
 // Data is the data of a call push: t, c, n and name (name left out when empty). The values are strings, as every push service requires.
@@ -80,6 +82,9 @@ func CancelData(callID string, why Reason) map[string]string {
 	return d
 }
 
+// SignedOutData is the data of the last push a signed-out device gets. An older app ignores it.
+func SignedOutData() map[string]string { return map[string]string{"t": KindSignedOut} }
+
 // Stats are a Pusher's counters since the start, for the status. Counts only: never a token or a message.
 type Stats struct {
 	Enabled       bool  // a sender is configured
@@ -100,6 +105,8 @@ type Pusher interface {
 	Ring(ctx context.Context, t Target, c Call) error
 	// Cancel sends the cancel push for a call that ended before the device answered it, with why when that is known.
 	Cancel(ctx context.Context, t Target, callID string, why Reason) error
+	// SignedOut tells a device that is not connected that it was signed out: it no longer rings, and can call nobody, 911 included.
+	SignedOut(ctx context.Context, t Target) error
 	// Stats are the counters since the start.
 	Stats() Stats
 }
@@ -115,6 +122,9 @@ func (NoPush) Ring(context.Context, Target, Call) error { return ErrNoPush }
 
 // Cancel answers ErrNoPush.
 func (NoPush) Cancel(context.Context, Target, string, Reason) error { return ErrNoPush }
+
+// SignedOut answers ErrNoPush.
+func (NoPush) SignedOut(context.Context, Target) error { return ErrNoPush }
 
 // Stats says nothing is configured.
 func (NoPush) Stats() Stats { return Stats{} }
