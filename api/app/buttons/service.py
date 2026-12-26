@@ -4,7 +4,7 @@ CRITICAL module (100% branch coverage): nothing reaches a phone but what somebod
 - **Saving a layout changes no phone.** It adds a version (`button_layout`); the page then says which phones have something else.
 - **`approve` is the only way to a phone.** It is one person's word for one phone, on exactly the keys they were shown (`digest`), and it is refused for a phone
   PhotonVox has never put buttons on unless they also say that what is on it now may go (`replace`). What they confirmed is kept (`phone_buttons.keys`) and that is what is sent, whatever
-  is saved, renamed or published in the meantime.
+  is saved, renamed or published in the meantime. Two people who confirm the very same buttons at once send them once.
 - **`run_one` takes it there**, straight after the request and then from the worker: not while the phone is offline, and not while it is on a call, because a phone may restart when its
   settings change and that would end the call. A phone that stays away for a week is given up on and says so.
 - An organization without the page (PHONE_BUTTONS), and one that never opened it, has no rows here, and nothing here looks at its phones.
@@ -43,6 +43,7 @@ ON_CALL = timedelta(minutes=1)
 LOOKS = (15, 30, 60, 120, 240, 435)         # seconds between the looks whether the phone has what it was sent: a quarter of an hour in all
 MAX_TRIES = 8
 AT_ONCE = 5                                 # phones handled straight after the request; the worker takes the rest
+UPLOAD_LIMIT = 50023                        # GDMS's "upload limit": so many files at once are too many for it, so this one is tried again later
 OPEN = ("waiting", "sent")
 
 
@@ -216,6 +217,8 @@ def approve(db: Session, phone: Phone, p: Plan, digest: str, replace: bool, who:
     if digest != p.digest:
         raise Refused(409, "changed", "The buttons for this phone changed since you looked. Look at them again.")
     row = db.get(PhoneButtons, phone.id, with_for_update=True)
+    if row is not None and row.digest == digest and (row.state == "waiting" or (row.state == "sent" and not row.why)):
+        return row                      # somebody confirmed the very same a moment ago, and they are on their way
     known = row is not None and row.on_phone is not None
     if not known and not p.result.any:
         raise Refused(409, "nothing", "Nobody set a button for this phone yet.")
@@ -246,7 +249,7 @@ WORDS = {
     ("waiting", ""): "Waiting to be sent.",
     ("waiting", "offline"): "Waiting: the phone is offline. It gets them when it is back.",
     ("waiting", "on_call"): "Waiting: the phone is on a call. It gets them when the call is over.",
-    ("waiting", "service"): "Waiting: Grandstream's service doesn't answer. PhotonVox tries again by itself.",
+    ("waiting", "service"): "Waiting: Grandstream's service isn't taking them just now. PhotonVox tries again by itself.",
     ("sent", ""): "Sent. Waiting until the phone has them.",
     ("sent", "not_confirmed"): "Sent, but Grandstream hasn't said that the phone has them. Look at the phone.",
     ("done", ""): "On the phone.",
@@ -301,33 +304,39 @@ class _Turn:
 
 def run_one(db: Session, phone_id: uuid.UUID, client_factory: enroll.ClientFactory = enroll.default_client) -> str:
     """Take one phone's buttons as far as they go now. Returns the state. Commits. As the system."""
+    return _run(db, phone_id, client_factory)[0]
+
+
+def _run(db: Session, phone_id: uuid.UUID, client_factory: enroll.ClientFactory) -> Tuple[str, bool]:
+    """`run_one`, and whether the maker's service answered: when it doesn't, no other phone needs to wait for it in the same turn."""
     now = utcnow()
     mine = db.execute(update(PhoneButtons).where(PhoneButtons.phone_id == phone_id, PhoneButtons.state.in_(OPEN), PhoneButtons.next_try_at <= now)
                       .values(next_try_at=now + LEASE)).rowcount
     db.commit()
     row = db.get(PhoneButtons, phone_id, populate_existing=True)
     if row is None or not mine:
-        return row.state if row is not None else ""
+        return (row.state if row is not None else ""), True
     turn = _Turn(phone_id, row.approved_at, row.state)
     if not settings.phone_buttons_for(row.tenant_id):       # switched off since: nothing is sent, and nothing is lost if it is switched on again
-        return turn.later(db, row.why, now + OFFLINE)
+        return turn.later(db, row.why, now + OFFLINE), True
     phone = db.get(Phone, phone_id, populate_existing=True)
     no = refusal(phone, load(db, db.get(PhoneSystem, row.phone_system_id)))
     if no is not None:
-        return turn.end(db, "failed", detail=no[1])
+        return turn.end(db, "failed", detail=no[1]), True
     if row.state == "waiting" and now - row.approved_at > OFFLINE_FOR:
-        return turn.end(db, "failed", detail="The phone was away for a week, so its buttons were not sent. Put them on again when it is back.")
+        return turn.end(db, "failed", detail="The phone was away for a week, so its buttons were not sent. Put them on again when it is back."), True
     try:
         writer = default_writer(db, vendor_of(phone), client_factory)
         if writer is None:
             raise GdmsError(None, "not connected", transient=True)
-        return (_send if row.state == "waiting" else _confirm)(db, turn, row, phone, writer, now)
+        return (_send if row.state == "waiting" else _confirm)(db, turn, row, phone, writer, now), True
     except credentials.CredentialError:
-        return _again(db, turn, row.tries, now)
+        return _again(db, turn, row.tries, now), False
     except GdmsError as err:
-        log.warning("buttons of phone %s: GDMS %s (%s)", phone_id, err.code, "transient" if err.transient else "refused")
+        later = err.transient or err.code == UPLOAD_LIMIT
+        log.warning("buttons of phone %s: GDMS %s (%s)", phone_id, err.code, "tried again" if later else "refused")
         db.rollback()
-        return _again(db, turn, row.tries, now) if err.transient else turn.end(db, "failed", detail=errors.plain(err.code))
+        return (_again(db, turn, row.tries, now), False) if later else (turn.end(db, "failed", detail=errors.plain(err.code)), True)
 
 
 def _send(db: Session, turn: _Turn, row: PhoneButtons, phone: Phone, writer: Writer, now: datetime) -> str:
@@ -340,9 +349,16 @@ def _send(db: Session, turn: _Turn, row: PhoneButtons, phone: Phone, writer: Wri
         return turn.later(db, "on_call", now + ON_CALL)
     shape = shapes.of(vendor_of(phone), model_of(phone))
     assert shape is not None                                # `refusal` looked
+    keys = _keys(row.keys)
     if turn.hold(db):                                       # from here to the commit nobody takes them back or confirms others
-        writer.send(phone.mac, shape, _keys(row.keys), engine(), max([k["module"] for k in row.on_phone or []] + [0]))
-    return turn.write(db, state="sent", why="", detail="", tries=0, sent_at=now, seen_before=seen["since"][:40], next_try_at=now + timedelta(seconds=LOOKS[0]))
+        try:
+            writer.send(phone.mac, shape, keys, engine(), row.modules)
+        except ValueError as err:                           # the last look (rules.guard): the rules changed since somebody confirmed these
+            log.error("buttons of phone %s were not sent: %s", phone.id, err)
+            db.rollback()
+            return turn.end(db, "failed", detail="One of these buttons can't be on a phone any more. Look at them, and put them on again.")
+    return turn.write(db, state="sent", why="", detail="", tries=0, sent_at=now, seen_before=seen["since"][:40], next_try_at=now + timedelta(seconds=LOOKS[0]),
+                      modules=max([row.modules] + [k.module for k in keys]))
 
 
 def _confirm(db: Session, turn: _Turn, row: PhoneButtons, phone: Phone, writer: Writer, now: datetime) -> str:
@@ -358,20 +374,32 @@ def _confirm(db: Session, turn: _Turn, row: PhoneButtons, phone: Phone, writer: 
 def _again(db: Session, turn: _Turn, tries: int, now: datetime) -> str:
     """The service didn't answer: tried again, a little later each time, and given up on after a while."""
     if tries + 1 >= MAX_TRIES:
-        return (turn.end(db, "failed", detail="Grandstream's service didn't answer after several tries. Put the buttons on again later.") if turn.state == "waiting"
+        return (turn.end(db, "failed", detail="Grandstream's service didn't take them after several tries. Put the buttons on again later.") if turn.state == "waiting"
                 else turn.end(db, "sent", why="not_confirmed"))
     return turn.later(db, "service" if turn.state == "waiting" else "", now + timedelta(seconds=min(10 * 2 ** (tries + 1), 600)), tries=tries + 1)
 
 
 def run_due(db: Session, client_factory: enroll.ClientFactory = enroll.default_client, slice_s: float = 20.0, clock: Callable[[], float] = time.monotonic) -> int:
-    """The worker's turn: the phones whose time has come, for so many seconds; the rest at the next tick. Nothing at all while nobody has the page."""
+    """The worker's turn: the phones whose time has come, for so many seconds; the rest at the next tick. Nothing at all while nobody has the page. The worker has one thread for
+    everybody's publishes too: one sign-in at the maker's service serves them all, its silence ends the turn, and a phone that breaks doesn't hold up the next."""
     if not settings.phone_buttons.strip():
         return 0
     due = db.execute(select(PhoneButtons.phone_id).where(PhoneButtons.state.in_(OPEN), PhoneButtons.next_try_at <= func.now()).order_by(PhoneButtons.next_try_at).limit(200)).scalars().all()
-    started, done = clock(), 0
+    clients: Dict[Any, Any] = {}
+
+    def one_client(creds: Any) -> Any:
+        if creds not in clients:
+            clients[creds] = client_factory(creds)
+        return clients[creds]
+
+    started, done, answered = clock(), 0, True
     for phone_id in due:
-        if clock() - started > slice_s:
+        if not answered or clock() - started > slice_s:
             break
-        run_one(db, phone_id, client_factory)
         done += 1
+        try:
+            answered = _run(db, phone_id, one_client)[1]
+        except Exception:  # noqa: BLE001 - this phone comes again when its lease is over; the others get theirs now
+            log.exception("buttons of phone %s", phone_id)
+            db.rollback()
     return done

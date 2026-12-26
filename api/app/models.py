@@ -762,6 +762,7 @@ class PhoneButtons(Base):
     next_try_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)       # null: nobody looks at it by itself any more
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     seen_before: Mapped[str] = mapped_column(String(40), default="", server_default="")                # when the phone last took settings before ours, in the service's words
+    modules: Mapped[int] = mapped_column(Integer, default=0, server_default="0")                       # the highest side module ever sent to it: emptied when nothing is on it any more
     on_phone: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSONB(none_as_null=True))
     on_phone_digest: Mapped[str] = mapped_column(String(64), default="", server_default="")
     done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

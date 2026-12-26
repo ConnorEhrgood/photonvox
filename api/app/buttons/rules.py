@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
@@ -32,11 +33,10 @@ EXTENSION = re.compile(r"^[1-8][0-9]{1,4}$")
 OUTSIDE = re.compile(r"^(?:1[2-9][0-9]{2}[2-9][0-9]{6}|011[1-9][0-9]{7,14})$")
 NANP = re.compile(r"^[2-9][0-9]{2}[2-9][0-9]{6}$")
 N11 = re.compile(r"^[0-9]11$")
-CALLS_911 = re.compile(r"(?<![0-9])(?:9\W{0,3}1\W{0,3}1|9\W{0,3}8\W{0,3}8)(?![0-9])")
+CALLS_911 = re.compile(r"(?<![0-9])(?:9[\W_]{0,3}1[\W_]{0,3}1|9[\W_]{0,3}8[\W_]{0,3}8)(?![0-9])")
 
 NOT_ON_A_BUTTON = "911, 988 and other short service numbers can't be put on a button: it is too easily pressed by mistake. Dial them on the keypad."
 NOT_ON_A_LABEL = "A button can't say 911 or 988: in an emergency somebody would press it, and it would call somewhere else. Dial those numbers on the keypad."
-EXTENSION_112 = "has extension 112, and 112 is an emergency number to many phones, so it can't be on a button. Give them another extension first."
 KEEPS_LINE = "Button 1 is the phone's own line. It stays that, so that anybody can pick up the phone and dial."
 
 
@@ -109,6 +109,11 @@ def service(extension: str) -> bool:
     return extension in SHORT or (extension[:1] in classes.HABIT_PREFIXES and extension[1:] in SHORT)
 
 
+def not_an_extension(name: str, extension: str, them: str = "them") -> str:
+    """Why somebody (or a paging group) can't be on a button although they are here: their extension is such a number (112, or 8112 behind an outside-line digit)."""
+    return f"{name} has extension {extension}, and many phones take {extension} for an emergency or service number, so it can't be on a button. Give {them} another extension first."
+
+
 def _short(raw: str, digits: str) -> bool:
     """The same for what somebody types, in the forms people know: 911, 9911, 1911, 0911, *67911, +911, 011911."""
     forms = [digits, digits[2:] if raw.startswith("*") else "", digits[3:] if digits.startswith("011") else ""]
@@ -146,8 +151,20 @@ def dialed(number: str) -> str:
     return number[1:] if number.startswith("+1") else f"011{number[1:]}"
 
 
+def on_screen(text: str) -> str:
+    """What of a name or a label goes to a phone: nothing the engine would run (a phone may say its label in a call), and no invisible character: a pasted one can make the whole file
+    unreadable, and then the phone would get no buttons at all."""
+    seen = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
+    return plain(seen)[:m.MAX_LABEL].strip()           # last: without an invisible character between them, a "$" and a "{" are side by side
+
+
+def says_911(label: str) -> bool:
+    """Also in wide, raised or circled figures, which look the same on a phone's screen."""
+    return CALLS_911.search(unicodedata.normalize("NFKC", label)) is not None
+
+
 def check_label(label: str) -> None:
-    if CALLS_911.search(label):
+    if says_911(label):
         raise ButtonError("emergency_label", NOT_ON_A_LABEL)
 
 
@@ -213,7 +230,7 @@ def check(layout: m.Layout, scope: str, before: m.Layout, who: Directory, engine
                 if group is None:
                     wrong(at, "group", "unknown", "There is no such paging group here.")
                 elif service(group.extension):
-                    wrong(at, "group", "emergency", f"{group.name} {EXTENSION_112.replace('them', 'it')}")
+                    wrong(at, "group", "emergency", not_an_extension(group.name, group.extension, "it"))
         out[at] = b
     return out, problems
 
@@ -228,7 +245,7 @@ def _person(at: str, key: str, who: Directory, wrong: Any) -> None:
     if p is None:
         wrong(at, "person", "unknown", "There is no such person here. Choose somebody from the list.")
     elif service(p.extension):
-        wrong(at, "person", "emergency", f"{p.name} {EXTENSION_112}")
+        wrong(at, "person", "emergency", not_an_extension(p.name, p.extension))
 
 
 def _target(at: str, b: Any, who: Directory, wrong: Any) -> Any:
@@ -297,8 +314,8 @@ def resolve(shape: Shape, layers: Sequence[Layer], who: Directory, engine: Engin
             problems.append(why)
             keys.append(Key(area, module, n, "none", scope=scope))
             continue
-        label = plain(b.label or name)[:m.MAX_LABEL].strip()        # a phone may say its label in a call: nothing the engine would run
-        if CALLS_911.search(label):                     # a colleague or a group whose name has 911 in it
+        label = on_screen(b.label or name)
+        if says_911(label):                             # a colleague or a group whose name has 911 in it
             label = value
             problems.append(Problem(at, "label", "emergency_label", NOT_ON_A_LABEL))
         keys.append(Key(area, module, n, b.kind, value, label, scope))
@@ -331,7 +348,7 @@ def _value(at: str, b: Any, who: Directory, engine: Engine) -> Tuple[str, str, O
     if not found.live:
         return "", "", Problem(at, what, "not_live", f"{found.name} is not on the phones yet. Publish the phone system, then put the buttons on again.")
     if service(found.extension):
-        return "", "", Problem(at, what, "emergency", f"{found.name} {EXTENSION_112}")
+        return "", "", Problem(at, what, "emergency", not_an_extension(found.name, found.extension, "it" if b.kind == "page" else "them"))
     if b.kind == "watch" and b.person in who.private:
         return "", "", Problem(at, what, "private", f"Nobody can see when {found.name} is on a call: your admin chose that.")
     if b.kind == "intercom" and not engine.intercom:
@@ -350,7 +367,7 @@ def guard(keys: Sequence[Key]) -> None:
         ok = {"line": k.value == "", "none": k.value == "", "voicemail": k.value == VOICEMAIL_CODE, "park": re.fullmatch(r"59(0[1-9]|[1-9][0-9])", k.value) is not None,
               "dial": _dialable(k.value), "transfer": _dialable(k.value), "watch": EXTENSION.fullmatch(k.value) is not None,
               "page": EXTENSION.fullmatch(k.value) is not None, "intercom": EXTENSION.fullmatch(k.value) is not None}.get(k.kind, False)
-        if not ok or service(k.value) or CALLS_911.search(k.label):
+        if not ok or service(k.value) or says_911(k.label):
             raise ValueError(f"button {k.place} ({k.kind}) would not be safe")
     if keys and (keys[0].place, keys[0].kind) != (m.FIRST, "line"):
         raise ValueError("button 1 is not the phone's own line")

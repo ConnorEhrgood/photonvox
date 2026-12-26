@@ -83,6 +83,7 @@ def upgrade() -> None:
         ts("next_try_at"),
         ts("sent_at"),
         sa.Column("seen_before", sa.String(40), nullable=False, server_default=""),
+        sa.Column("modules", sa.Integer, nullable=False, server_default="0"),
         sa.Column("on_phone", pg.JSONB),
         sa.Column("on_phone_digest", sa.String(64), nullable=False, server_default=""),
         ts("done_at"),

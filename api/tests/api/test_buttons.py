@@ -17,7 +17,7 @@ from app.main import app
 from app.models import AuditLog, ButtonLayout, ButtonSetting, GdmsConnection, Phone, PhoneButtons, PhoneSystem, PhoneSystemVersion, PhoneUserLink
 from tests.api.conftest import as_person, auth
 from tests.api.test_phone_system import built, eng, ps_row, run   # noqa: F401 - fixtures
-from tests.api.test_phones import (MAC, MAC2, SN2, add, agent, connect, connected, due, extension_password_reader, factory, gdms, key_file, published)   # noqa: F401 - fixtures
+from tests.api.test_phones import (MAC, MAC2, SN, SN2, add, agent, connect, connected, due, extension_password_reader, factory, gdms, key_file, published)   # noqa: F401 - fixtures
 
 ADA, BEN = "u-ada-front", "u-ben-office"
 
@@ -157,7 +157,7 @@ def test_what_the_page_is_told(client, world, ada_phone):
 def test_people_only_in_the_draft_and_an_extension_112_are_marked(client, world, published, on):
     edit(world, lambda d: d["users"].update({"u-new": {**d["users"][ADA], "name": "New Person", "extension": "152"}, "u-odd": {**d["users"][ADA], "name": "Odd One", "extension": "112"}}), draft_only=True)
     got = {p["key"]: p for p in client.get(url(world), headers=auth("tech")).json()["people"]}
-    assert got["u-new"]["live"] is False and got["u-new"]["refused"] == "" and "112 is an emergency number" in got["u-odd"]["refused"]
+    assert got["u-new"]["live"] is False and got["u-new"]["refused"] == "" and "Odd One has extension 112, and many phones take 112 for an emergency" in got["u-odd"]["refused"]
 
 
 def test_a_phone_system_that_was_never_published_can_have_its_buttons_prepared(client, world, built, on):
@@ -330,6 +330,62 @@ def test_a_phone_never_gets_what_nobody_confirmed(client, world, ada_phone, gdms
     with SystemSession() as s:
         entry = s.execute(select(AuditLog).where(AuditLog.action == "buttons.put_on")).scalar_one()
         assert entry.detail["replaced_unknown"] is True and entry.detail["buttons"] == 2
+
+
+def test_only_somebodys_yes_for_a_phone_ever_reaches_it(client, world, ada_phone, gdms, factory, connect, monkeypatch):
+    """Everything else there is to do, one after the other, with the worker turning each time: the page, every layout, a copy, an earlier version, the choices, a publish, another
+    phone. Not one setting is sent, and nothing looks at a phone."""
+    from app import worker
+    base = f"/tenants/{world.a}"
+
+    def nothing(what):
+        worker.engine_jobs({}, 0.0, connect)
+        with SystemSession() as s:
+            assert s.execute(select(func.count()).select_from(PhoneButtons)).scalar() == 0, what
+        assert gdms.config_calls == [], what
+    monkeypatch.setattr(service, "default_writer", lambda *_a: pytest.fail("somebody looked at a phone"))
+    monkeypatch.setattr(worker.enroll, "run_due", lambda db, connect: None)
+    monkeypatch.setattr(worker.enroll, "refresh_status", lambda db, connect: None)
+    for tail in ("", "/phones", f"/phones/{ada_phone}", "/layouts/org"):
+        assert client.get(url(world, tail), headers=auth("tech")).status_code == 200
+    nothing("the page")
+    for scope, ref in (("org", ""), ("site", world.a1), ("model", "GRP2612"), ("person", ADA)):
+        assert save(client, world, scope, {"2": {"kind": "watch", "person": BEN}, "3": {"kind": "voicemail"}}, ref=ref).status_code == 200
+        nothing(scope)
+    assert client.post(url(world, "/copy"), headers=auth("tech"), json={"person": ADA, "to": [BEN]}).json() == {"copied": 1}
+    save(client, world, "org", {}, base=1)
+    assert client.post(url(world, "/layouts/org/restore"), headers=auth("tech"), json={"base": 2, "number": 1}).status_code == 200
+    assert client.put(url(world, "/choices"), headers=auth("tech"), json={"own_buttons": True, "private_people": [BEN]}).status_code == 200
+    nothing("a copy, an earlier version, the choices")
+    draft = client.get(f"{base}/phone-system", headers=auth("tech")).json()["draft"]
+    draft["users"][BEN]["name"] = "Benjamin Office"
+    assert client.put(f"{base}/phone-system/draft", headers=auth("tech"), json={"document": draft}).status_code == 200
+    assert client.post(f"{base}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    nothing("a publish")
+    assert add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user=BEN).status_code in (200, 201, 202)
+    nothing("another phone")
+
+
+def test_a_phone_in_anothers_place_is_a_phone_nobody_knows(client, world, ada_phone, gdms, factory, connect):
+    """What PhotonVox knows is of one phone, never of a person, a place or a model: the same person's next phone, and the same phone added again, are asked about anew."""
+    save(client, world, "org", {"2": {"kind": "voicemail"}})
+    put_on(client, world, ask(client, world, ada_phone))
+    with SystemSession() as s:
+        s.execute(text("update phone_buttons set next_try_at = now()"))
+        s.commit()
+        service.run_due(s, factory)
+        assert s.get(PhoneButtons, uuid.UUID(ada_phone)).state == "done"
+        s.execute(text("update phone set state = 'removed'"))
+        s.commit()
+    gdms.devices.clear()
+    for mac, sn in ((MAC, SN), (MAC2, SN2)):
+        gdms.models[mac.replace(":", "").upper()] = "GRP2612"
+        pid = add(client, f"/tenants/{world.a}", mac=mac, sn=sn, site=world.a1, kind="user", user=ADA).json()["id"]
+        gdms.power_on(mac)
+        due(factory, connect)
+        got = phones(client, world)[pid]
+        assert (got["known"], got["state"], got["offer"]) == (False, "", True)
+        assert put_on(client, world, ask(client, world, pid, replace=False)).json()["phones"][0]["code"] == "confirm" and len(gdms.config_calls) == 1
 
 
 def test_what_a_phone_would_get_can_be_looked_at_first(client, world, ada_phone):

@@ -165,6 +165,13 @@ def test_every_problem_is_named_with_its_place():
         ("13", "group", "unknown"), ("e1", "", "not_a_line"), ("zz", "", "no_place")]
 
 
+def test_the_sentence_about_an_extension_names_that_extension():
+    who = Directory(people={"a": Person("Ann", "8112")}, groups={"g": Person("Hall", "211")})
+    _out, problems = rules.check(lay(b2={"kind": "watch", "person": "a"}, b3={"kind": "page", "group": "g"}), "org", {}, who, NONE)
+    assert [p.message for p in problems] == ["Ann has extension 8112, and many phones take 8112 for an emergency or service number, so it can't be on a button. Give them another extension first.",
+                                             "Hall has extension 211, and many phones take 211 for an emergency or service number, so it can't be on a button. Give it another extension first."]
+
+
 def test_somebody_nobody_may_watch_can_still_be_called_and_the_sentence_has_their_name():
     assert check(lay(b2={"kind": "dial", "person": "ben"}))[1] == []
     _out, problems = rules.check(lay(b2={"kind": "watch", "person": "ben"}), "org", {}, WHO, NONE)
@@ -260,6 +267,14 @@ def test_a_label_holds_nothing_the_engine_would_run():
     assert [(p.place, p.code) for p in r.problems] == [("5", "emergency_label")]          # looked at as it would be on the phone
 
 
+def test_an_invisible_character_that_was_pasted_along_is_left_out():
+    """U+FFFF isn't allowed in XML at all: with it in a name, the maker's service couldn't read the file, and the phone would never get its buttons."""
+    who = Directory(people={"p": Person("Ann\uffff O\u200bre\u2028\x85", "101"), "c": Person("９\u200b１１ desk", "120"), "r": Person("$\u200b{hostname}", "121")})
+    r = resolve(("org", lay(b2={"kind": "watch", "person": "p"}, b3={"kind": "watch", "person": "c"}, b4={"kind": "voicemail", "label": "\u200b"},
+                            b5={"kind": "watch", "person": "r"})), who=who)
+    assert [k.label for k in r.keys[1:5]] == ["Ann Ore", "120", "", "hostname"] and [(p.place, p.code) for p in r.problems] == [("3", "emergency_label")]
+
+
 def test_intercom_only_where_the_phone_system_can():
     layout = lay(b2={"kind": "intercom", "person": "ada"})
     assert check(layout, engine=ALL)[1] == [] and [(k.kind, k.value) for k in resolve(("org", layout), engine=ALL).keys[1:2]] == [("intercom", "101")]
@@ -281,7 +296,7 @@ def line():
 @pytest.mark.parametrize("bad", [
     Key("main", 0, 2, "dial", "911"), Key("main", 0, 2, "dial", "9911"), Key("main", 0, 2, "watch", "112"), Key("main", 0, 2, "transfer", "988"), Key("main", 0, 2, "page", "8911"),
     Key("main", 0, 2, "intercom", "211"), Key("main", 0, 2, "dial", "*67911"), Key("main", 0, 2, "dial", ""), Key("main", 0, 2, "dial", "17245550123,911"), Key("main", 0, 2, "park", "5900"),
-    Key("main", 0, 2, "voicemail", "911"), Key("main", 0, 2, "none", "911"), Key("main", 0, 2, "speed", "101"), Key("main", 0, 2, "voicemail", "*97", "911"), Key("main", 0, 2, "line", "911")])
+    Key("main", 0, 2, "voicemail", "911"), Key("main", 0, 2, "none", "911"), Key("main", 0, 2, "speed", "101"), Key("main", 0, 2, "voicemail", "*97", "911"), Key("main", 0, 2, "voicemail", "*97", "９_1_1"), Key("main", 0, 2, "line", "911")])
 def test_the_last_look_stops_whatever_got_past_the_rules(bad):
     with pytest.raises(ValueError, match="would not be safe"):
         rules.guard([line(), bad])

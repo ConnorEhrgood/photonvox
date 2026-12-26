@@ -17,7 +17,7 @@ from app.models import Phone, PhoneButtons, utcnow
 from tests.api.conftest import auth
 from tests.api.test_buttons import ADA, BEN, ada_phone, ask, edit, on, phones, put_on, save, url   # noqa: F401 - fixtures
 from tests.api.test_phone_system import built, eng, ps_row, run   # noqa: F401 - fixtures
-from tests.api.test_phones import MAC, agent, connect, connected, extension_password_reader, factory, gdms, key_file, published   # noqa: F401 - fixtures
+from tests.api.test_phones import MAC, MAC2, SN2, add, agent, connect, due, connected, extension_password_reader, factory, gdms, key_file, published   # noqa: F401 - fixtures
 
 BARE = "000B82ED16CF"
 
@@ -115,7 +115,7 @@ def test_grandstream_never_answers(client, world, asked, gdms, factory):
     for _ in range(service.MAX_TRIES + 2):
         tick(factory)
     got = phones(client, world)[asked]
-    assert (got["state"], got["differs"], got["known"]) == ("failed", True, False) and "didn't answer" in got["words"] and gdms.config_calls == []
+    assert (got["state"], got["differs"], got["known"]) == ("failed", True, False) and "didn't take them" in got["words"] and gdms.config_calls == []
     gdms.fail = []
     assert put_on(client, world, ask(client, world, asked)).json()["phones"][0]["ok"] is True and row(asked).state == "sent"
     gdms.fail = [("device/list", "down")] * 200
@@ -124,7 +124,7 @@ def test_grandstream_never_answers(client, world, asked, gdms, factory):
     assert (row(asked).state, row(asked).why) == ("sent", "not_confirmed")                          # it was sent; whether it arrived nobody knows
 
 
-@pytest.mark.parametrize("path, code, says", [("device/config/xml", 80002, "could not read"), ("device/list", 40003, "signature"), ("device/config/xml", 50023, "would not take")])
+@pytest.mark.parametrize("path, code, says", [("device/config/xml", 80002, "could not read"), ("device/list", 40003, "signature")])
 def test_grandstream_refuses(client, world, asked, gdms, factory, path, code, says):
     gdms.power_on(MAC)
     gdms.fail = [(path, code)]
@@ -212,6 +212,72 @@ class Meddling:
         return client
 
 
+def test_two_people_who_confirm_the_same_send_it_once(client, world, asked, gdms, factory):
+    """The second one's page was open since before: their yes finds the very same buttons on their way. Sent twice, the phone might restart twice."""
+    second = ask(client, world, asked)
+    assert put_on(client, world, second, who="a-admin").json()["phones"][0]["ok"] is True and row(asked).approved_by_label == "Tech"
+    gdms.power_on(MAC)
+    tick(factory)
+    put_on(client, world, second, who="a-admin")
+    assert row(asked).state == "sent" and len(gdms.config_calls) == 1
+    tick(factory)
+    put_on(client, world, {**second, "replace": False}, who="a-admin")                               # on the phone: again, because somebody may have changed one on the phone itself
+    assert row(asked).state == "sent" and row(asked).approved_by_label == "A Admin" and len(gdms.config_calls) == 2
+
+
+def test_what_was_confirmed_may_not_be_on_a_button_any_more(client, world, asked, gdms, factory):
+    """Rules that got stricter while a phone was away: nothing is sent, and it says so. The others go on."""
+    gdms.power_on(MAC)
+    with SystemSession() as s:
+        s.execute(update(PhoneButtons).values(keys=[{"area": "main", "module": 0, "n": 1, "kind": "line"}, {"area": "main", "module": 0, "n": 2, "kind": "dial", "value": "911"}]))
+        s.commit()
+    tick(factory)
+    assert row(asked).state == "failed" and "can't be on a phone any more" in phones(client, world)[asked]["words"] and gdms.config_calls == []
+
+
+def test_a_phone_that_breaks_holds_up_no_other(client, world, asked, gdms, factory, monkeypatch):
+    ps = ps_row(world)
+    broken = uuid.uuid4()                       # a row whose phone is gone
+    with SystemSession() as s:
+        s.add(PhoneButtons(phone_id=broken, tenant_id=ps.tenant_id, phone_system_id=ps.id, keys=[], digest="x", state="waiting", next_try_at=utcnow() - timedelta(hours=1)))
+        s.commit()
+    gdms.power_on(MAC)
+    assert tick(factory) == 2 and row(asked).state == "sent" and row(str(broken)).state == "waiting"
+
+
+def test_one_silence_ends_the_turn_and_one_sign_in_serves_it(client, world, asked, gdms, factory, connect):
+    """The worker's one thread publishes for everybody too: five hundred phones don't each wait for a service that doesn't answer, and don't each sign in to it."""
+    ben = add(client, f"/tenants/{world.a}", mac=MAC2, sn=SN2, site=world.a1, kind="user", user=BEN).json()["id"]
+    gdms.power_on(MAC), gdms.power_on(MAC2)
+    gdms.models[MAC2] = "GRP2612"
+    due(factory, connect)
+    with SystemSession() as s:
+        first = s.get(PhoneButtons, uuid.UUID(asked))
+        s.add(PhoneButtons(phone_id=uuid.UUID(ben), tenant_id=first.tenant_id, phone_system_id=first.phone_system_id, keys=first.keys, digest=first.digest, state="waiting", next_try_at=utcnow()))
+        s.commit()
+    gdms.fail = [("device/list", "down")] * 3
+    assert tick(factory) == 1 and sorted(row(p).why for p in (asked, ben)) == ["", "service"]
+    made = []
+
+    def counted(creds):
+        made.append(1)
+        return factory(creds)
+    with SystemSession() as s:
+        s.execute(update(PhoneButtons).values(next_try_at=utcnow()))
+        s.commit()
+        assert service.run_due(s, counted) == 2
+    assert [row(p).state for p in (asked, ben)] == ["sent", "sent"] and made == [1]
+
+
+def test_too_many_files_at_once_are_tried_again(client, world, asked, gdms, factory):
+    gdms.power_on(MAC)
+    gdms.fail = [("device/config/xml", 50023)]
+    tick(factory)
+    assert (row(asked).state, row(asked).why, row(asked).tries) == ("waiting", "service", 1)
+    tick(factory)
+    assert row(asked).state == "sent"
+
+
 def test_taken_back_at_the_last_moment(client, world, asked, gdms, factory):
     gdms.power_on(MAC)
     back = lambda: client.post(url(world, f"/phones/{asked}/take-back"), headers=auth("tech"))      # noqa: E731
@@ -253,6 +319,21 @@ def test_a_side_module_that_had_buttons_is_emptied(client, world, ada_phone, gdm
     assert phones(client, world)[ada_phone]["offer"] is True                                        # nothing set any more, but the phone still has them
     put_on(client, world, ask(client, world, ada_phone, replace=False))
     assert gdms.settings(MAC)["P23000"] == "-1"
+
+
+def test_a_side_module_is_emptied_also_when_nobody_ever_said_that_the_phone_had_it(client, world, ada_phone, gdms, factory):
+    with SystemSession() as s:
+        s.execute(update(Phone).values(model="GRP2650"))
+        s.commit()
+    gdms.config_reaches = False                                                                      # GDMS takes it, and never says that the phone has it
+    save(client, world, "person", {"2": {"kind": "voicemail"}, "m2.1": {"kind": "voicemail"}}, ref=ADA)
+    put_on(client, world, ask(client, world, ada_phone))
+    for _ in range(8):
+        tick(factory)
+    assert (row(ada_phone).why, row(ada_phone).on_phone) == ("not_confirmed", None) and gdms.settings(MAC)["P23200"] == "6"
+    save(client, world, "person", {"2": {"kind": "voicemail"}}, ref=ADA, base=1)
+    put_on(client, world, ask(client, world, ada_phone))
+    assert gdms.settings(MAC)["P23200"] == "-1"
 
 
 def test_a_make_that_fetches_its_settings_gets_what_was_confirmed(client, world, asked, gdms, factory):

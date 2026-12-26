@@ -75,7 +75,7 @@ def _people(sys: service.System, sites: Set[str]) -> List[Dict[str, Any]]:
         if site in sites:
             own = sys.layouts.get(("person", key))
             out.append({"key": key, "name": p.name, "extension": p.extension, "site_id": site, "live": p.live, "private": key in sys.private, "own": len(own.buttons) if own else 0,
-                        "refused": f"{p.name} {rules.EXTENSION_112}" if rules.service(p.extension) else ""})
+                        "refused": rules.not_an_extension(p.name, p.extension) if rules.service(p.extension) else ""})
     return sorted(out, key=lambda x: (x["name"].lower(), x["extension"]))
 
 
