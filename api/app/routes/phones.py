@@ -11,7 +11,7 @@ import json
 import re
 import uuid
 from datetime import timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,10 +30,12 @@ from app.gdms import credentials
 from app.gdms.client import colon
 from app.gdms.errors import GdmsError
 from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
-from app.phones import enroll, paging, retire, rules
+from app.phones import enroll, paging, retire, rules, yealink
+from app.phones.provider import GRANDSTREAM, YEALINK
 from app.routes.phone_system import not_held
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
+from app.yealink import access, catalog
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
 notify = APIRouter()
@@ -76,9 +78,9 @@ def _instance(ps: PhoneSystem) -> PbxInstance:
 
 
 class _Site:
-    """One site's facts for the rules, gathered once per request."""
+    """One site's facts for the rules, gathered once per request. `vendor`: whose phone is to be added (what has to be connected for it differs)."""
 
-    def __init__(self, db: Session, ctx: Ctx, site_id: uuid.UUID) -> None:
+    def __init__(self, db: Session, ctx: Ctx, site_id: uuid.UUID, vendor: str = GRANDSTREAM) -> None:
         reached = {s.id: s for s in visible_sites(db, ctx, ENROLL)}
         self.site = reached.get(site_id)
         self.ps = _ps(db, ctx)
@@ -93,7 +95,7 @@ class _Site:
             validated = loc is not None
             self.address = _address(loc.address) if loc is not None else ""
         instance = _instance(self.ps) if self.ps is not None else None
-        self.facts = rules.Facts(site_reached=self.site is not None and ctx.can(ENROLL, site_id), gdms=_connected(),
+        self.facts = rules.Facts(site_reached=self.site is not None and ctx.can(ENROLL, site_id), gdms=_connected() if vendor == GRANDSTREAM else access.on(),
                                  published=self.doc is not None, simulated=bool(instance is not None and instance.simulated),
                                  address_validated=validated)
 
@@ -161,18 +163,29 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
            "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
            "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
            "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
-           "warnings": _warnings(p.mac)}
+           "warnings": _warnings(p.mac, p.vendor)}
+    if p.vendor == YEALINK:             # (a Grandstream phone's card is as it always was: a card that names no vendor is one)
+        out["vendor"], out["steps"]["online"], out["yealink"] = YEALINK, p.online_at is not None, yealink_view(p)
     if enrollment is not None:
         out["enrollment"] = {"state": enrollment.state, "kind": enrollment.kind, "steps": list(enrollment.steps or []), "retrying": enrollment.error_code == "retrying",
                              "waiting_for_publish": enrollment.wait_version is not None and enrollment.state == "queued"
                              and not ({"published", "user_unpublished"} & set(enrollment.steps or [])),
                              "removal_stopped": enrollment.kind == "remove" and enrollment.state == "failed",
-                             "result": retire.words(enrollment.result or {}) if enrollment.kind == "remove" else {},
+                             "result": (yealink if p.vendor == YEALINK else retire).words(enrollment.result or {}) if enrollment.kind == "remove" else {},
                              "progress": retire.progress(enrollment)}
     return out
 
 
-def _warnings(mac: str) -> List[str]:
+def yealink_view(p: Phone) -> Dict[str, Any]:
+    """What a Yealink phone's card says besides: when it last fetched its settings, and whether it would find them again after a factory reset."""
+    v = p.provision or {}
+    return {"last_at": v.get("last_at"), "firmware": v.get("firmware", ""), "redirect": v.get("rps", ""), "redirect_words": v.get("rps_words", ""),
+            "note": catalog.redirect_problem(p.model, v.get("firmware", ""))}
+
+
+def _warnings(mac: str, vendor: str = GRANDSTREAM) -> List[str]:
+    if vendor == YEALINK:
+        return [] if catalog.is_yealink(mac) else ["This MAC is not one of Yealink's. Check it against the label."]
     return [] if rules.is_grandstream(mac) else ["This MAC is not one of Grandstream's. Check it against the label."]
 
 
@@ -192,17 +205,21 @@ def _run_now(enrollment_id: uuid.UUID, factory: enroll.ClientFactory, connect: s
 # ---- the scan screen ----
 
 @router.get("/phones/setup")
-def setup(site_id: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def setup(site_id: Optional[uuid.UUID] = Query(None), vendor: Literal["grandstream", "yealink"] = Query(GRANDSTREAM),
+          ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The sites this person may add phones at, each with whether phones can be added there now and, if not, why (the 911 rule is said
-    here, before any scan); for the chosen site, its users and the next free extension."""
+    here, before any scan); for the chosen site, its users and the next free extension. `vendor`: for phones of which make; `vendors` in the answer
+    lists them when there is a choice (docs/YEALINK.md; without that setting there is none)."""
     sites = []
     for s in visible_sites(db, ctx, ENROLL):
-        refused = rules.site_refusal(_Site(db, ctx, s.id).facts)
+        refused = rules.site_refusal(_Site(db, ctx, s.id, vendor).facts)
         sites.append({"id": str(s.id), "slug": s.slug, "name": s.name, "ready": refused is None,
                       "code": refused[1] if refused else "", "reason": refused[2] if refused else ""})
     out: Dict[str, Any] = {"sites": sites, "site": None, "users": [], "next_extension": None, "address": "", "taken_over": False}
+    if access.on():
+        out["vendors"] = [GRANDSTREAM, YEALINK]
     if site_id is not None and any(x["id"] == str(site_id) for x in sites):
-        f = _Site(db, ctx, site_id)
+        f = _Site(db, ctx, site_id, vendor)
         out["site"], out["address"], out["taken_over"] = str(site_id), f.address, f.taken_over
         if f.doc is not None:
             models: Dict[Optional[str], List[str]] = {}
@@ -485,9 +502,15 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
     if serial is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_serial", "detail": "That is not a serial number (letters and digits)."})
     f = _Site(db, ctx, body.site_id)
-    with SystemSession() as s:          # a MAC is one live phone in all of PhotonVox, whichever organization holds it
-        taken = s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
-    a = body.assign
+    phone, e = place(db, ctx, f, body, mac, serial)
+    db.commit()
+    if e.wait_version is None:
+        background.add_task(_run_now, e.id, factory, connect)
+    return _view(phone, f.doc, e)
+
+
+def choice_of(db: Session, ctx: Ctx, f: _Site, site_id: uuid.UUID, a: Assign) -> Tuple[rules.Choice, str, str]:
+    """Who the phone is for, as the rules judge it, with the address a 911 call from it is registered at and the person's own number when the call shows one."""
     u = f.doc.users.get(a.user) if (f.doc is not None and a.user) else None
     address, own, safety, leaving, pending, going = f.address, "", False, False, False, False
     if u is not None and f.ps is not None:
@@ -495,26 +518,39 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
         models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == f.ps.id, Phone.user_key == a.user, Phone.state != "removed")).all()]
         safety, leaving, going = rules.is_safety(u.name, models), _leaving(db, f.ps, a.user), _phone_leaving(db, f.ps, a.user)
         pending = a.user not in (f.ps.draft.get("users") or {})       # taken off the Users page, and not published yet: the next publish deletes their extension
-    choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(body.site_id),
-                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, removal_pending=pending, address_unknown=bool(own) and not address,
+    choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(site_id),
+                          can_build=ctx.can(BUILD, site_id), safety_user=safety, user_leaving=leaving, removal_pending=pending, address_unknown=bool(own) and not address,
                           phone_leaving=going)
-    _refuse(rules.enroll_refusal(f.facts, taken, choice, body.location_confirmed))
-    key, ext, wait = (a.user, u.extension, None) if a.kind == "user" else (None, None, None)
+    return choice, address, own
+
+
+def mac_taken(mac: str) -> bool:
+    with SystemSession() as s:          # a MAC is one live phone in all of PhotonVox, whichever organization holds it
+        return s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
+
+
+def place(db: Session, ctx: Ctx, f: _Site, body: EnrollIn, mac: str, serial: str, vendor: str = GRANDSTREAM, model: str = "",
+          provision: Optional[Dict[str, Any]] = None) -> Tuple[Phone, Enrollment]:
+    """The phone and its enrollment, once every rule allows it (else its refusal is raised); the caller commits and starts it. The same for every make: a new
+    make brings its own route, never its own rules."""
+    a = body.assign
+    choice, address, own = choice_of(db, ctx, f, body.site_id, a)
+    _refuse(rules.enroll_refusal(f.facts, mac_taken(mac), choice, body.location_confirmed))
+    key, ext, wait = (a.user, f.doc.users[a.user].extension, None) if a.kind == "user" else (None, None, None)
     if a.kind == "new":
         key, ext, wait = _new_user(db, ctx, f, body)
-    phone = Phone(tenant_id=ctx.tenant_id, site_id=body.site_id, phone_system_id=f.ps.id, mac=mac, serial=serial, user_key=key, extension=ext,
-                  created_user=a.kind == "new", location_confirmed=True, created_by=ctx.who.id, created_by_label=ctx.who.label[:320])
+    phone = Phone(tenant_id=ctx.tenant_id, site_id=body.site_id, phone_system_id=f.ps.id, mac=mac, serial=serial, user_key=key, extension=ext, vendor=vendor,
+                  model=model, provision=provision or {}, created_user=a.kind == "new", location_confirmed=True, created_by=ctx.who.id,
+                  created_by_label=ctx.who.label[:320])
     db.add(phone)
     db.flush()
     e = Enrollment(tenant_id=ctx.tenant_id, phone_id=phone.id, kind="add", wait_version=wait)
     db.add(e)
     db.flush()
     audit.record(db, **_who(ctx), action="phone.add_requested", target_type="phone", target_id=phone.id, mac=mac, site=body.site_id, user=key,
-                 new_user=a.kind == "new", location_confirmed=True, address=address, own_number=own or None, taken_over=f.taken_over)
-    db.commit()
-    if wait is None:
-        background.add_task(_run_now, e.id, factory, connect)
-    return _view(phone, f.doc, e)
+                 new_user=a.kind == "new", location_confirmed=True, address=address, own_number=own or None, taken_over=f.taken_over,
+                 **({} if vendor == GRANDSTREAM else {"vendor": vendor}))
+    return phone, e
 
 
 @router.post("/phones/{phone_id}/retry", status_code=202)

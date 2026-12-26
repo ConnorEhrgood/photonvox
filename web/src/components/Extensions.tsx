@@ -106,7 +106,7 @@ export function Extensions() {
       {rows.length === 0 ? <p className="ph-hint">No extensions{data.site ? ' at this site' : ''} yet.</p> : (
         <div className="ph-table-wrap">
           <table className="ph-table pv-table pv-ext-table">
-            <thead><tr><th>Extension</th><th>Status</th><th>Phone system</th><th>Grandstream</th></tr></thead>
+            <thead><tr><th>Extension</th><th>Status</th><th>Phone system</th><th>{rows.some((r) => r.gdms.vendor) ? 'Its settings' : 'Grandstream'}</th></tr></thead>
             <tbody>{rows.map((r) => <Row key={r.id} r={r} tz={tz} site={many && !data.site} to={at(`/phones/ext/${r.extension}`)} />)}</tbody>
           </table>
         </div>
@@ -129,8 +129,8 @@ function Row({ r, tz, site, to }: { r: ExtensionRow; tz?: string; site: boolean;
         <br /><small className="ph-hint">{plain ? (r.verdict.since ? `Since ${whenIn(r.verdict.since, tz)}` : null) : <>{r.verdict.words}{since(r.verdict.since, tz)}</>}</small>
       </td>
       <td data-label="Phone system">{r.engine.words ?? '—'}{devices && <><br /><small className="ph-hint">{devices}</small></>}</td>
-      <td data-label="Grandstream"><ToneBadge tone={r.gdms.tone}>{r.gdms.words}</ToneBadge>
-        {r.gdms.since && <><br /><small className="ph-hint">Last read {whenIn(r.gdms.since, tz)}</small></>}</td>
+      <td data-label={r.gdms.vendor ? 'Yealink' : 'Grandstream'}><ToneBadge tone={r.gdms.tone}>{r.gdms.words}</ToneBadge>
+        {r.gdms.since && <><br /><small className="ph-hint">{r.gdms.vendor ? 'Last here' : 'Last read'} {whenIn(r.gdms.since, tz)}</small></>}</td>
     </tr>
   )
 }

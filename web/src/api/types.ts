@@ -1,5 +1,6 @@
 // The shapes the PhotonVox API returns (api/app/routes). Kept by hand next to the routes they describe.
 import type { PhonesCard, Sources, Trouble } from './monitor'
+import type { YealinkFacts } from './yealink'
 
 export type Role = 'user' | 'admin' | 'owner'
 export type Scope = { all: true } | { sites: string[] }
@@ -405,6 +406,8 @@ export interface PhonesSetup {
   address?: string
   /** The phone system was taken over as it was (Hickory's): phones added here join its existing GDMS site and accounts. */
   taken_over?: boolean
+  /** The makes of phone that can be added, when there is a choice (Yealink phones are switched on: docs/YEALINK.md). */
+  vendors?: ('grandstream' | 'yealink')[]
 }
 /** One number on a paging speaker's allow list. */
 export interface PagingEntry { number: string; name?: string }
@@ -455,6 +458,9 @@ export interface PhoneCard {
   error: string
   created_at: string | null
   warnings: string[]
+  /** Whose phone it is; absent for a Grandstream. `yealink`: what is known of a Yealink phone's settings. */
+  vendor?: 'yealink'
+  yealink?: YealinkFacts
   enrollment?: {
     state: string; kind?: 'add' | 'remove'; steps: string[]; waiting_for_publish: boolean; retrying: boolean; removal_stopped?: boolean
     /** What a removal came to (the API's own sentences): what happened to the phone's memory, and to the password it held. */
@@ -483,7 +489,7 @@ export interface RemovalProgress {
   phone_online: boolean
 }
 export interface RemovalResult {
-  reset?: { code: 'reset' | 'requested' | 'not_reset'; text: string }
+  reset?: { code: 'reset' | 'requested' | 'not_reset' | 'clears_itself' | 'never_here'; text: string }
   credential?: { code: string; text: string }
 }
 export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }

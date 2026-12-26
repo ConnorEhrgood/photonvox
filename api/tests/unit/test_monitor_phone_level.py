@@ -484,3 +484,35 @@ def test_check_now_classes_a_door_station_and_never_returns_an_address():
 def test_a_check_that_failed_says_so_with_the_failures_kind_only():
     assert pl.check_failed("AgentTimeout", T0) == {"at": "2026-12-14T15:00:00Z", "ok": False, "registered": None, "state": None,
                                                    "words": pl.CHECK_FAILED, "error": "AgentTimeout", "devices": []}
+
+
+# ---- Yealink phones (docs/YEALINK.md): PhotonVox's own files instead of GDMS ----
+
+def yealink(state="ready", seen=-3600, **kw):
+    return DeskPhone(kw.pop("id", "y1"), "k101", A, "00:15:65:AB:CD:EF", "T46S", state, "unknown", "66.86.0.15", None, vendor="yealink",
+                     seen_at=at(seen) if seen is not None else None, **kw)
+
+
+@pytest.mark.parametrize("phones, state, tone, since", [
+    ((yealink(),), "set_up", "good", -3600), ((yealink(seen=None),), "waiting", "info", None), ((yealink(seen=-4 * 86400),), "quiet", "warning", -4 * 86400),
+    ((yealink("enrolling", None),), "adding", "info", None), ((yealink("removing"),), "removing", "info", -3600), ((yealink("failed", None),), "failed", "error", None),
+    ((yealink(), yealink(seen=-4 * 86400, id="y2")), "quiet", "warning", -3600),
+])
+def test_an_extension_with_only_yealinks_says_whether_they_fetched_their_settings(phones, state, tone, since):
+    row = pl.row(level(ep("101")), spec("101"), phones)
+    assert (row["gdms"]["state"], row["gdms"]["tone"], row["gdms"]["phones"], row["gdms"]["vendor"]) == (state, tone, len(phones), "yealink")
+    assert row["gdms"]["since"] == (pl._iso(at(since)) if since is not None else None)
+    assert row["verdict"]["code"] == "working"                      # the engine's word alone decides, with GDMS connected or not
+    assert pl.row(level(ep("101"), gdms=True), spec("101"), phones)["verdict"] == row["verdict"]
+
+
+def test_beside_a_grandstream_the_column_stays_gdmss():
+    lv = level(ep("101"), gdms=True)
+    alone, both = pl.row(lv, spec("101"), (phone(),)), pl.row(lv, spec("101"), (phone(), yealink()))
+    assert both["gdms"] == alone["gdms"] and "vendor" not in alone["gdms"]
+
+
+def test_the_extensions_page_names_a_yealink_and_when_it_was_here():
+    mine, theirs = pl.desk_phone_json(yealink(), False, T0), pl.desk_phone_json(phone(), True, T0)
+    assert (mine["vendor"], mine["words"], mine["checked_at"], mine["firmware"]) == ("yealink", "Set up", pl._iso(at(-3600)), "66.86.0.15")
+    assert "vendor" not in theirs and theirs["words"] == "Online"

@@ -1,8 +1,5 @@
 """The buttons on desk phones (docs/PHONE-BUTTONS.md): the layouts people make, two choices of the organization about them, and what each phone was given.
 
-Its number: 0032 is feature/911-backup's and 0033 feature/yealink's, written beside this one. They are merged in that order, 0032, 0033, 0034: whoever merges
-this one then sets `down_revision` to "0033" (to the head they find).
-
 Expand only, three new tables; no existing table, row or phone changes, and nothing writes them while PHONE_BUTTONS is off.
   button_layout   one row per saved version of one layout (everybody's, a site's, a phone model's, a person's); a version is never changed, the newest counts
   button_setting  one row per phone system: whether people may change their own buttons, and who nobody may watch. No row: no, and nobody
@@ -11,14 +8,14 @@ Expand only, three new tables; no existing table, row or phone changes, and noth
 The API's role reads them for the organization's admins and owners, and Photon staff; it adds versions but can't change or delete one.
 
 Revision ID: 0034
-Revises: 0031
+Revises: 0033
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql as pg
 
 revision = "0034"
-down_revision = "0031"
+down_revision = "0033"
 branch_labels = None
 depends_on = None
 

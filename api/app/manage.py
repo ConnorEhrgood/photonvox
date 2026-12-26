@@ -210,6 +210,12 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     it) recorded as the organization's phones at that site, each on
                                                                                     the user whose extension is on its line 1; nothing is pushed to
                                                                                     them. Run again to update; prints what matched and what did not
+    yealink set < key-file                                                          Photon's account at Yealink's redirect service (docs/YEALINK.md §8):
+                                                                                    YEALINK_API_HOST, YEALINK_CLIENT_ID, YEALINK_CLIENT_SECRET; proved by a
+                                                                                    read-only call, then sealed. Never printed
+    yealink check | off                                                             read only: how many phones the account holds; or the account removed
+                                                                                    (the phones keep getting their settings from PhotonVox)
+    yealink firmware [<version> <https url of the .rom> | <family> off]             the version Yealink phones of one family (66: the T4 S) load at night
 """
 from __future__ import annotations
 
@@ -1300,6 +1306,9 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump(carrier_operate.show_routing(s, _ps(s, args[0])), out, indent=1)
         elif cmd == "gdms":
             rc = _gdms(s, args, stdin, out, gdms_client, connect)
+        elif cmd == "yealink":
+            from app.yealink import operator as yealink_operator
+            json.dump(yealink_operator.run(s, args, stdin), out, indent=1)
         elif cmd == "busy":
             out.write(str(len(s.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state.in_(service.BUSY))).all())))
         elif cmd == "recover":

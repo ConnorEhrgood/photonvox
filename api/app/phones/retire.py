@@ -74,6 +74,7 @@ from app.gdms.client import TASK_FINISHED, GdmsClient
 from app.gdms.errors import GdmsError
 from app.models import EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, PasswordRotation, PbxInstance, Phone, PhoneSystem, utcnow
 from app.phones import convert, enroll, rules
+from app.phones.provider import GRANDSTREAM
 
 log = logging.getLogger("photonvox.phones")
 
@@ -484,15 +485,18 @@ def _refused(ext: str, kind: str) -> enroll.StepFailed:
 
 def account_origin(db: Session, ps: PhoneSystem, phone: Phone) -> str:
     """Where the GDMS account recorded for the phone's extension came from (`created` by PhotonVox, `existing` before it), or "" when none is recorded: what the
-    card's plan needs to say what a removal will do (`rules.with_account`)."""
+    card's plan needs to say what a removal will do (`rules.with_account`). A phone GDMS never held has none to think of (as `credential` with no `conn`)."""
+    if phone.vendor != GRANDSTREAM:
+        return ""
     row = db.execute(select(GdmsSipAccount.origin).where(GdmsSipAccount.phone_system_id == ps.id, GdmsSipAccount.extension == (phone.extension or ""))).scalars().first()
     return row or ""
 
 
-def credential(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: GdmsConnection, connect: service.Connect,
+def credential(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: Optional[GdmsConnection], connect: service.Connect,
                leave: rules.Leaving, mark: Mark, who: Dict[str, Any]) -> None:
     """What becomes of the password the phone holds (the module's words), recorded in the removal's result as `credential`; the step is `credential_done`.
-    `who`: the audit's actor (actor_id, actor_label, actor_source). Raises what `_rotate` raises."""
+    `who`: the audit's actor (actor_id, actor_label, actor_source). `conn`: None for a phone GDMS never held (a Yealink: app/phones/yealink.py), whose extension
+    has no GDMS account to think of. Raises what `_rotate` raises."""
     leave = replace(leave, others=others_on(db, ps, phone))      # asked again: a phone added since the removal began (the reset wait, the publish) is on the extension now
     plan = rules.credential_plan(leave)
     live = _live_rotation(db, ps, phone.extension or "") if phone.extension else None
@@ -500,7 +504,7 @@ def credential(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: 
         plan = "rotate"                         # one that has begun is finished, whoever else is on the extension now: the engine may already hold the new password
                                                 # (a try that wrote nothing left no record, `_rotate`: this is only a rotation a write may have reached)
     if plan == "rotate":
-        acct = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
+        acct = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id)) if conn is not None else None
         plan = rules.with_account(plan, acct.origin if acct is not None else "")
         if plan == "rotate":
             _rotate(db, e, ps, phone, connect, live)

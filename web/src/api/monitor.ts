@@ -250,6 +250,8 @@ export interface GdmsColumn {
   words: string
   since: string | null
   phones: number
+  /** The extension has only Yealink phones: the state says whether they fetched their settings (PhotonVox's own files, docs/YEALINK.md). */
+  vendor?: 'yealink'
 }
 
 /** One extension on the Phones page (a user's or a door station's), worst first. `listed` false: the monitor has not read it yet. */
@@ -314,6 +316,7 @@ export interface ExtensionPhone {
   error: string | null
   words: string
   tone: Tone
+  vendor?: 'yealink'
 }
 
 /** What may be done on an extension (rules.actions_for): only what the person's role allows; one that needs what is not built yet is

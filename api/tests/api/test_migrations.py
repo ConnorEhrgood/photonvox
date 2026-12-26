@@ -29,6 +29,7 @@ from app.db import engine, owner_engine, system_engine
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
     "0034": ({"button_layout", "button_setting", "phone_buttons"}, set(), set()),
+    "0033": ({"yealink_connection", "yealink_device", "yealink_move"}, {("phone", "vendor"), ("phone", "provision")}, set()),
     "0031": (set(), set(), set()),
     "0030": (set(), {("integration_token", "expires_at"), ("integration_token", "staff_told")}, set()),
     "0029": (set(), {("app_device_event", "line_ended_at")}, set()),
@@ -58,7 +59,9 @@ ADDED = {
 }
 # A constraint a migration widened rather than added: (table, name) -> what the downgrade puts back, which differs from the schema at head by
 # this alone. 0023 allows `wake = 'fcm'` (0011 allowed only 'none').
-CHANGED = {# 0031 allows emergency_read_differs and carrier_balance_low.
+CHANGED = {# 0033 added a check on phone (which makes; the downgrade drops it).
+           "0033": {("phone", "ck_phone_vendor")},
+           # 0031 allows emergency_read_differs and carrier_balance_low.
            "0031": {("problem", "ck_problem_kind")},
            "0023": {("app_device", "ck_app_device_wake")},
            # 0026 allows two more problem kinds (carrier_key_refused, e911_lost).
@@ -71,8 +74,8 @@ CHANGED = {# 0031 allows emergency_read_differs and carrier_balance_low.
            "0024": {("held_number", "ck_held_number_state"), ("held_number", "ck_held_number_e911_status"), ("held_number", "ck_held_number_e911_provider")}}
 # Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
 # merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
-# 0032 is feature/911-backup's, 0033 feature/yealink's.
-HELD_ELSEWHERE = {"0012", "0013", "0014", "0032", "0033"}
+# 0032 is feature/911-backup's: when both are merged, take it out of here and chain the later one to the earlier.
+HELD_ELSEWHERE = {"0012", "0013", "0014", "0032"}
 # Every revision merged on main, and the one it follows: never changed again. A merge adds its own line.
 MERGED = {"0002": "0001", "0003": "0002", "0004": "0003", "0005": "0004", "0006": "0005", "0007": "0006", "0008": "0007", "0009": "0008",
           "0010": "0009", "0011": "0010", "0017": "0011", "0015": "0017", "0016": "0015"}
@@ -173,7 +176,31 @@ def test_a_downgrade_never_deletes_the_kept_911_confirmations():
             c.execute(text("delete from app_device_event"))
 
 
-@pytest.mark.parametrize("undo", ["0034", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+def test_going_back_from_0033_takes_yealink_phones_out_and_leaves_grandstreams_alone():
+    """The version before knows no other make: it would ask GDMS about them. The phones' extensions and users are elsewhere and stay."""
+    phone = ("insert into phone (id, tenant_id, site_id, phone_system_id, mac, serial, state, created_by_label{c}) values "
+             "(:i, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), :m, 'S', 'ready', 'x'{v})")
+    ids = {"000B82000001": "11111111-1111-1111-1111-111111111111", "001565000001": "22222222-2222-2222-2222-222222222222"}
+    with owner_engine.begin() as c:
+        for mac, i in ids.items():
+            other = mac.startswith("0015")
+            c.execute(text(phone.format(c=", vendor" if other else "", v=", 'yealink'" if other else "")), {"i": i, "m": mac})
+            c.execute(text("insert into enrollment (id, tenant_id, phone_id) values (gen_random_uuid(), gen_random_uuid(), :i)"), {"i": i})
+        assert c.execute(text("select vendor from phone where mac = '000B82000001'")).scalar() == "grandstream"        # what an older version writes is one of GDMS's
+    try:
+        command.downgrade(_cfg(), "0031")
+        with owner_engine.connect() as c:
+            assert c.execute(text("select mac from phone")).scalars().all() == ["000B82000001"]
+            assert [str(x) for x in c.execute(text("select phone_id from enrollment")).scalars()] == [ids["000B82000001"]]
+    finally:
+        command.upgrade(_cfg(), "head")
+        for e in (engine, system_engine, owner_engine):
+            e.dispose()
+    with owner_engine.connect() as c:
+        assert c.execute(text("select vendor, provision from phone")).all() == [("grandstream", {})]
+
+
+@pytest.mark.parametrize("undo", ["0034", "0033", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -203,8 +230,8 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
         old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
         assert all("none" in d and "fcm" not in d for n, d in old.items() if n == "ck_app_device_wake"), old               # the old rule is back: `wake in ('none')`
         assert all("carrier_balance_low" not in d and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030", "0031")) for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030", "0031")) for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030", "0031", "0033")) for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030", "0031", "0033")) for n, d in old.items() if n == "ck_problem_kind"), old
         assert not {c for c in changed if c[0] == "held_number"} & {(r[0], r[1]) for r in down["constraints"]}      # 0024's checks are gone
     finally:
         command.upgrade(_cfg(), "head")

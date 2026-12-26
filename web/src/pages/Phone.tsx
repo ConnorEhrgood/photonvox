@@ -11,6 +11,7 @@ import { timeIn, whenIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 import { usePolling } from '../lib/usePolling'
 import { NotForYou } from './Hubs'
+import { phoneName } from './Yealink'
 
 const VIEW = 'vox.phone_system.view'
 /** The expectation's choices as the select says them (rules.EXPECT), short enough to read closed on a phone; the hint under the select
@@ -83,8 +84,8 @@ function Extension() {
         <p className="pv-ext-verdict-head"><VerdictBadge v={x.verdict} /> <span>{x.verdict.words}<span className="ph-hint">{since(x.verdict.since, tz)}</span></span></p>
         <dl className="pv-ext-sources">
           <div><dt>Phone system</dt><dd>{x.engine.words ?? '—'}</dd></div>
-          <div><dt>Grandstream</dt><dd><ToneBadge tone={x.gdms.tone}>{x.gdms.words}</ToneBadge>
-            {x.gdms.since && <small className="ph-hint"> Last read {whenIn(x.gdms.since, tz)}</small>}</dd></div>
+          <div><dt>{x.gdms.vendor ? 'Yealink' : 'Grandstream'}</dt><dd><ToneBadge tone={x.gdms.tone}>{x.gdms.words}</ToneBadge>
+            {x.gdms.since && <small className="ph-hint"> {x.gdms.vendor ? 'Last here' : 'Last read'} {whenIn(x.gdms.since, tz)}</small>}</dd></div>
         </dl>
         <FromLine sources={x.sources} tz={tz} />
       </div>
@@ -116,8 +117,8 @@ function Extension() {
       </section>
 
       <section className="pv-ext-part" aria-labelledby="grandstream">
-        <h2 id="grandstream" className="pv-h">Grandstream</h2>
-        {x.gdms.state === 'not_connected'
+        <h2 id="grandstream" className="pv-h">{x.phones.some((p) => p.vendor) ? 'Phones' : 'Grandstream'}</h2>
+        {x.gdms.state === 'not_connected' && !x.phones.some((p) => p.vendor)
           ? <p className="ph-hint">Not connected yet. Each phone’s own status shows here once Photon’s Grandstream GDMS account is connected.</p>
           : x.phones.length === 0
             ? <p className="ph-hint">No phone was added on this extension through Grandstream GDMS. {can('vox.phone.enroll') && <Link to={at('/phones/add')}>Add phones</Link>}</p>
@@ -125,9 +126,9 @@ function Extension() {
               <ul className="pv-plain">
                 {x.phones.map((p) => (
                   <li key={p.id} className="ph-card pv-ext-gdms">
-                    <strong>{p.model || 'Grandstream phone'}</strong> <span className="ph-hint">MAC {p.mac}</span> <ToneBadge tone={p.tone}>{p.words}</ToneBadge>
+                    <strong>{phoneName(p)}</strong> <span className="ph-hint">MAC {p.mac}</span> <ToneBadge tone={p.tone}>{p.words}</ToneBadge>
                     {p.adopted && <> <ToneBadge tone="info">Not taken over yet</ToneBadge></>}
-                    <br /><small className="ph-hint">{[p.firmware && `Firmware ${p.firmware}`, p.checked_at && `read ${whenIn(p.checked_at, tz)}`].filter(Boolean).join(' · ')}</small>
+                    <br /><small className="ph-hint">{[p.firmware && `Firmware ${p.firmware}`, p.checked_at && `${p.vendor ? 'fetched its settings' : 'read'} ${whenIn(p.checked_at, tz)}`].filter(Boolean).join(' · ')}</small>
                     {p.error && <small className="ph-error">{p.error}</small>}
                   </li>
                 ))}

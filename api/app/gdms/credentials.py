@@ -13,7 +13,7 @@ import hashlib
 import hmac
 import secrets
 import stat
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,7 +33,7 @@ class CredentialError(ValueError):
     """A key file or a stored connection that cannot be used. The message never holds a value."""
 
 
-def parse_env(text: str) -> Dict[str, str]:
+def parse_env(text: str, names: Sequence[str] = NAMES) -> Dict[str, str]:
     """KEY=VALUE lines (blank lines and # comments skipped; optional `export `; one pair of surrounding quotes removed). Unknown names are
     ignored, so a file may hold other things."""
     out: Dict[str, str] = {}
@@ -47,7 +47,7 @@ def parse_env(text: str) -> Dict[str, str]:
         key, value = key.strip(), value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        if key in NAMES:
+        if key in names:
             out[key] = value
     return out
 

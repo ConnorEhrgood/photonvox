@@ -16,6 +16,7 @@ from app.gdms import credentials
 from app.gdms.client import colon
 from app.models import EngineSecret, Enrollment, GdmsSipAccount, Phone, PhoneSystem, PhoneSystemVersion, utcnow
 from app.phones import enroll, retire, rules
+from app.phones.provider import GRANDSTREAM
 
 OPERATOR = "operator (app.manage)"
 WAIT_S, LIMIT_S = 5, 1200         # how often a waiting removal is looked at again, and how long the command waits for it (the reset's wait is up to 330 s, a publish comes besides)
@@ -26,6 +27,8 @@ def _phone(db: Session, ps: PhoneSystem, mac: str) -> Phone:
     row = db.execute(select(Phone).where(Phone.phone_system_id == ps.id, Phone.mac == (bare or ""), Phone.state != "removed")).scalar_one_or_none() if bare else None
     if row is None:
         raise SystemExit("this organization has no such phone (a MAC like 00:0B:82:ED:16:CF, not removed yet)")
+    if row.vendor != GRANDSTREAM:
+        raise SystemExit("that is not one of GDMS's phones: remove it on the Phones page")
     return row
 
 

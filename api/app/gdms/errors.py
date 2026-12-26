@@ -5,15 +5,26 @@ from __future__ import annotations
 from typing import Dict, Optional, Tuple
 
 from app.config import settings
+from app.phones.provider import ProviderError
 
 
-class GdmsError(Exception):
+class GdmsError(ProviderError):
     """GDMS refused (a `retCode` other than 0, or a device's own `errorMsg` in a batch), or could not be reached (`code` None).
     `transient`: worth trying again later (network, GDMS's own service errors, a clock that drifted)."""
+    who = "GDMS"
 
     def __init__(self, code: Optional[int], message: str = "", transient: bool = False) -> None:
         super().__init__(f"GDMS {code}: {message}" if code is not None else f"GDMS unreachable: {message}")
         self.code, self.message, self.transient = code, message, transient
+
+    def tag(self) -> str:
+        return f"gdms_{self.code}"
+
+    def sentence(self) -> str:
+        return plain(self.code)
+
+    def gave_up(self) -> Tuple[str, str]:
+        return "gdms_unreachable", "PhotonVox could not reach GDMS after several tries. Try again in a few minutes."
 
 
 # code -> (what the integrator is told, transient)

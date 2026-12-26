@@ -21,6 +21,7 @@ import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
 import { phonesAddFixtures, phonesConvertedFixtures, phonesRemoveFixtures, phonesRemovingFixtures } from './fixtures/phones-add.mjs'
+import { yealinkFixtures } from './fixtures/yealink.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
@@ -204,6 +205,12 @@ const PAGES = [
   ['phones-remove-reset', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
   ['phones-remove-offline', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('offline')],
   ['phones-remove-stopped', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('stopped')],
+  // Yealink phones (docs/YEALINK.md): beside a Grandstream on the list, how one gets its settings, a pasted list with a wrong row, and a site's move.
+  ['phones-yealink', '/org/cedar-works/phones', 'owner', [], {}, yealinkFixtures()],
+  ['phones-yealink-settings', '/org/cedar-works/phones', 'owner', [['click', 'button', 'How Yealink T48S 80:5E:C0:A1:B2:C3 gets its settings'], ['click', 'button', 'Show the address'], ['wait', 300]], {}, yealinkFixtures()],
+  ['phones-yealink-add', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Yealink'], ['wait', 300],
+    ['fill', 'Phones, one per line', '00:15:65:AB:CD:EF 1106312113402006 T46S 101\n80:5E:C0:A1:B2:C3 803050E072200145 T48S 199\n80:5E:C0:A1:B2:C4 803050E072200146 CP960'], ['wait', 900]], {}, yealinkFixtures()],
+  ['phones-yealink-move', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Yealink'], ['wait', 300], ['click', 'button', 'Open a new address'], ['wait', 300]], {}, yealinkFixtures()],
   // A user's change puts itself on the phones (BUILD-LOG 2026-12-14): Add user in each state (form, adding, on the phone system, did not go through, other changes
   // waiting: asked, sent, saved only; cannot be published yet; the phone tick going on to Add phones; the dialog closed meanwhile), then Edit and Remove.
   ['uauto-page', '/org/cedar-works/users', 'owner', [], {}, UA.done],

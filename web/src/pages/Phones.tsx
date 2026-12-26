@@ -10,6 +10,7 @@ import { formatMac, type Label, parsePasted, readLabel } from '../phones/label'
 import { beep, type Camera, type Detector, openCamera, pickDetector, scanLoop } from '../phones/scanner'
 import { NotForYou } from './Hubs'
 import { isPagingSpeaker, PagingListDialog } from './PagingList'
+import { AddYealink, isYealink, MoveSite, phoneName, removeYealinkSentence, YealinkDialog, yealinkHint } from './Yealink'
 
 const ENROLL = 'vox.phone.enroll'
 const CONTROL = 'vox.phone.control'       // what the API needs to change a paging speaker's list
@@ -24,7 +25,7 @@ export function PhoneProgress({ card }: { card: PhoneCard }) {
     const why = card.enrollment?.waiting_for_publish ? 'Adding the user first' : card.enrollment?.retrying ? 'Retrying' : 'Adding'
     return <StatusBadge tone="info">{why}…</StatusBadge>
   }
-  const steps: [boolean, string][] = [[card.steps.added, 'Added'], [card.steps.online, 'Online'], [card.steps.registered, 'Registered']]
+  const steps: [boolean, string][] = [[card.steps.added, 'Added'], [card.steps.online, isYealink(card) ? 'Has its settings' : 'Online'], [card.steps.registered, 'Registered']]
   return (
     <ol className="pv-steps" aria-label="Progress">
       {steps.map(([done, word]) => <li key={word} className={done ? 'pv-step-done' : 'pv-step-todo'}>{done ? '✓ ' : '○ '}{word}</li>)}
@@ -67,6 +68,7 @@ function RemovingProgress({ card }: { card: PhoneCard }) {
 /** What to tell the integrator when a phone is added but not yet working. */
 export function nextHint(card: PhoneCard): string {
   if (card.state !== 'ready') return ''
+  if (isYealink(card)) return yealinkHint(card)
   if (!card.steps.online) return 'Plug the phone into the network. It sets itself up in a minute or two.'
   if (!card.steps.registered) return card.user ? 'Online. Waiting for it to sign in to the phone system.' : 'Online. It has no line until a user is chosen.'
   return 'Ready: it can make and take calls.'
@@ -82,7 +84,7 @@ export const LOCKED_WORDS = {
 const PAGING_LOCKED = 'This speaker was set up before PhotonVox took over. Only who can page it can be changed here.'
 /** The button for a paging speaker's allow list: on a ready speaker, taken over or not (not on a safety line). */
 /** A ready phone whose model GDMS has not told PhotonVox yet (the status job fills it): it may be a speaker, so it says so instead of showing nothing. */
-const pagingChecking = (p: PhoneCard) => p.state === 'ready' && !p.model && lockOf(p) !== 'safety'
+const pagingChecking = (p: PhoneCard) => p.state === 'ready' && !p.model && !isYealink(p) && lockOf(p) !== 'safety'
 const pagingSpeaker = (p: PhoneCard) => isPagingSpeaker(p) && p.state === 'ready' && lockOf(p) !== 'safety'
 export const lockOf = (p: PhoneCard): '' | 'adopted' | 'safety' => p.locked ?? (p.adopted ? 'adopted' : '')
 
@@ -103,8 +105,8 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
   return (
     <div className="ph-card pv-phone-card" data-testid="phone-card">
       <div className="pv-phone-head">
-        <strong>{card.model || 'Grandstream phone'}</strong>
-        <span className="ph-hint">MAC {card.mac} · SN {card.serial}</span>
+        <strong>{phoneName(card)}</strong>
+        <span className="ph-hint">MAC {card.mac}{card.serial && ` · SN ${card.serial}`}</span>
       </div>
       <p className="pv-phone-user">{card.user ? `${card.user.name} (${card.user.extension})` : 'No user yet'}</p>
       <PhoneProgress card={card} />
@@ -124,6 +126,7 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
 
 /** What the Remove dialog says will happen (plain words; the API's `removal` says which case it is, and the result afterwards says what did happen). */
 export function removeSentence(card: PhoneCard, withUser: boolean): string {
+  if (isYealink(card)) return removeYealinkSentence(card, withUser)
   const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again. The password stops working at once; waiting for the reset to finish can take up to 5 minutes.'
   if (withUser && card.user) {
     return `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? ${reset} The user, their extension, voicemail box and Grandstream account `
@@ -249,6 +252,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
   const shown = (phones.data ?? []).filter((p) => !chosen || p.site_id === chosen)
   const removals = useRecentRemovals(base, current!.id)
   const [paging, setPaging] = useState<PhoneCard | null>(null)
+  const [settings, setSettings] = useState<PhoneCard | null>(null)
   const reloadPhones = phones.reload
   const reloadRemovals = removals.reload
   const reload = useCallback(() => { void reloadPhones(); void reloadRemovals() }, [reloadPhones, reloadRemovals])
@@ -279,7 +283,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
       </PageHeader>
       <Extensions />
       <section className="pv-added" aria-labelledby="added">
-        <h2 id="added" className="pv-h" tabIndex={-1}>Added through Grandstream GDMS</h2>
+        <h2 id="added" className="pv-h" tabIndex={-1}>{shown.some(isYealink) ? 'Added phones' : 'Added through Grandstream GDMS'}</h2>
         <ErrorText>{phones.error ?? actions.error}</ErrorText>
         <RemovalResults ref={region} done={removals.shown} onDismiss={dismiss} />
         {phones.loading && !phones.data && <Loading what="phones" />}
@@ -293,7 +297,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
               <tbody>
                 {shown.map((p) => (
                   <tr key={p.id}>
-                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{lockOf(p) === 'safety' && <> <StatusBadge tone="warning">Photon staff only</StatusBadge></>}{lockOf(p) === 'adopted' && <> <StatusBadge tone="info">Not taken over yet</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
+                    <td data-label="Phone"><strong>{phoneName(p)}</strong>{lockOf(p) === 'safety' && <> <StatusBadge tone="warning">Photon staff only</StatusBadge></>}{lockOf(p) === 'adopted' && <> <StatusBadge tone="info">Not taken over yet</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
                     <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
                     <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
                     <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
@@ -301,6 +305,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
                       <td data-label="">
                         {pagingChecking(p) && <small className="ph-hint">Checking what this phone is…</small>}
                         {can(CONTROL) && pagingSpeaker(p) && <button className="ph-btn ph-btn-sm ph-btn-secondary" aria-label={`Who can page ${p.model} ${p.mac}`} onClick={() => setPaging(p)}>Who can page it</button>}
+                        {isYealink(p) && p.state === 'ready' && <button className="ph-btn ph-btn-sm ph-btn-secondary" aria-label={`How ${phoneName(p)} ${p.mac} gets its settings`} onClick={() => setSettings(p)}>How it gets its settings</button>}
                         {lockOf(p) ? <small className="ph-hint pv-locked">{can(CONTROL) && pagingSpeaker(p) ? PAGING_LOCKED : LOCKED_WORDS[lockOf(p) as 'adopted' | 'safety']}</small> : <>
                         {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
                         <RemoveButtons card={p} busy={actions.busy} onRemove={(withUser) => actions.remove(p, withUser)} />
@@ -315,6 +320,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
         )}
       </section>
       {paging && <PagingListDialog phone={paging} onClose={() => setPaging(null)} />}
+      {settings && <YealinkDialog phone={settings} onClose={() => setSettings(null)} onChanged={reload} />}
     </>
   )
 }
@@ -342,7 +348,11 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   // "Add a phone for <name>" on the Users page arrives with the user's site and key: that site is chosen and "A user" is that person.
   const [params] = useSearchParams()
   const [siteId, setSiteId] = useState<string | null>(params.get('site') || remembered(tid))
-  const setup = useLoad(() => api.get<PhonesSetup>(`${base}/phones/setup${siteId ? `?site_id=${siteId}` : ''}`), [api, base, siteId])
+  // Whose phones are added here: asked only where there is a choice (the API's `vendors`); a site may be ready for one make and not for the other.
+  const [make, setMake] = useState<'grandstream' | 'yealink'>('grandstream')
+  const [added, setAdded] = useState(0)
+  const query = [siteId && `site_id=${siteId}`, make === 'yealink' && 'vendor=yealink'].filter(Boolean).join('&')
+  const setup = useLoad(() => api.get<PhonesSetup>(`${base}/phones/setup${query ? `?${query}` : ''}`), [api, base, query])
   const sites = setup.data?.sites ?? []
   const address = setup.data?.address ?? ''
   const site = sites.find((s) => s.id === siteId) ?? null
@@ -431,7 +441,18 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
                 <span className="ph-hint pv-block"> Its other calls follow the organization’s calling settings, like every phone here. Limiting one phone’s calling is not available.</span>
               </div>)
             : <div className="ph-banner ph-banner-warning" role="alert">{site.reason}</div>}
-          {site.ready && (
+          {setup.data?.vendors && (
+            <div className="ph-tabs" role="tablist" aria-label="Make of phone">
+              {setup.data.vendors.map((v) => <button key={v} role="tab" aria-selected={make === v} className={make === v ? 'active' : ''} onClick={() => setMake(v)}>{v === 'yealink' ? 'Yealink' : 'Grandstream'}</button>)}
+            </div>
+          )}
+          {site.ready && make === 'yealink' && setup.data?.site === site.id && (
+            <>
+              <AddYealink base={base} siteId={site.id} setup={setup.data} onAdded={(cs) => { setCards((c) => [...cs, ...c]); setAdded((n) => n + 1); void setup.reload() }} />
+              <MoveSite base={base} siteId={site.id} siteName={site.name} refresh={added} />
+            </>
+          )}
+          {site.ready && make === 'grandstream' && (
             <>
               <div className="ph-tabs" role="tablist">
                 <button role="tab" aria-selected={mode === 'scan'} className={mode === 'scan' ? 'active' : ''} onClick={() => setMode('scan')}>Scan</button>

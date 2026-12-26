@@ -633,7 +633,9 @@ class Phone(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     mac: Mapped[str] = mapped_column(String(12))                 # 12 upper-case hex digits, no separators
-    serial: Mapped[str] = mapped_column(String(40))
+    serial: Mapped[str] = mapped_column(String(40))              # '' only for a Yealink phone whose serial was not given
+    # Who manages its settings: grandstream (GDMS) or yealink (PhotonVox's own files: docs/YEALINK.md, app/phones/provider.py).
+    vendor: Mapped[str] = mapped_column(String(20), default="grandstream", server_default="grandstream")
     model: Mapped[str] = mapped_column(String(40), default="")
     user_key: Mapped[Optional[str]] = mapped_column(String(40))
     extension: Mapped[Optional[str]] = mapped_column(String(10))
@@ -653,6 +655,8 @@ class Phone(Base):
     # The person who added it confirmed the phone will sit at its site's validated 911 address (the add screen asks; recorded for the audit).
     location_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     gdms: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # A Yealink phone: what may be shown of its settings files ({first_at, last_at, firmware, rps, rps_words}); {} for a Grandstream phone.
+    provision: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     gdms_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     status_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # a GDMS push notice asked for a fresh look
     online_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))       # first seen online in GDMS
@@ -673,6 +677,7 @@ class Phone(Base):
     paging_push_detail: Mapped[str] = mapped_column(String(300), default="", server_default="")
     __table_args__ = (CheckConstraint("state in ('enrolling', 'ready', 'failed', 'removing', 'removed')", name="ck_phone_state"),
                       CheckConstraint("mac ~ '^[0-9A-F]{12}$'", name="ck_phone_mac"),
+                      CheckConstraint("vendor in ('grandstream', 'yealink')", name="ck_phone_vendor"),
                       Index("uq_phone_live_mac", "mac", unique=True, postgresql_where=text("state <> 'removed'")))
 
 
@@ -767,6 +772,65 @@ class PhoneButtons(Base):
     on_phone_digest: Mapped[str] = mapped_column(String(64), default="", server_default="")
     done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     __table_args__ = (CheckConstraint("state in ('waiting', 'sent', 'done', 'failed', 'stopped')", name="ck_phone_buttons_state"),)
+
+
+# ---- Yealink phones (docs/YEALINK.md; migration 0033) ----
+# All three hold secrets: the system's own, the API's role has no policy on them.
+
+class YealinkConnection(Base):
+    """Photon's account at Yealink (their management cloud's API, used for the redirect service only), and per firmware family the version staff chose
+    ({"66": {"version", "url"}}). No row, or an empty host: phones still get their files, only the redirect service is not told."""
+    __tablename__ = "yealink_connection"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True, default="default")
+    host: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    client_id: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    client_secret_sealed: Mapped[str] = mapped_column(Text, default="", server_default="")
+    firmware: Mapped[Dict[str, Dict[str, str]]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class YealinkDevice(Base):
+    """One Yealink phone's own address on PhotonVox's file server and the user name and password it shows there (app/yealink/access.py), and its web page's
+    admin password. The address is found by its SHA-256; it, and both passwords, are sealed, because the
+    phone is told them again in every file. `closed_at`: a removal closed it, and from then on it never answers a password again."""
+    __tablename__ = "yealink_device"
+    phone_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_sealed: Mapped[str] = mapped_column(Text)
+    username: Mapped[str] = mapped_column(String(32))
+    password_sealed: Mapped[str] = mapped_column(Text)
+    admin_password_sealed: Mapped[str] = mapped_column(Text)
+    first_fetch_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))      # the phone fetched its settings from its own address
+    last_fetch_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_address: Mapped[str] = mapped_column(String(64), default="", server_default="")     # where from; never shown to a customer
+    refused_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))          # the last refusal that was put in the audit log
+    handed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))           # it was told its own address through a site's move address
+    handed_address: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    cleared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))          # the removed phone fetched the file that clears it
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class YealinkMove(Base):
+    """One address for a whole site's phones, for the previous provider to put into them: open for a few days, one open per site. All it ever gives a
+    phone is that phone's own address and credentials, once, and only for a phone that was added at that site (app/yealink/access.py)."""
+    __tablename__ = "yealink_move"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)         # shown once, when it is opened: only the hashes are kept
+    username: Mapped[str] = mapped_column(String(32))
+    password_hash: Mapped[str] = mapped_column(String(64))
+    # The site's internet addresses, as networks: only a request from there is answered. The person who opens it names them; else the first phone told here does.
+    networks: Mapped[List[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 # ---- monitoring (docs/STEP5-PLAN.md §3.9; migration 0015) ----
