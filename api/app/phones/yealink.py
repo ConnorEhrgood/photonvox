@@ -32,12 +32,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
+from app.buttons import rules as button_rules, service as phone_buttons
+from app.buttons.rules import Key
 from app.engine import service
 from app.models import Enrollment, PbxInstance, Phone, PhoneSystem, Site, YealinkConnection, YealinkDevice, utcnow
 from app.phones import enroll, retire, rules
 from app.phones.provider import YEALINK
 from app.yealink import access, catalog, files, rps
-from app.yealink.buttons import Button
+from app.yealink import buttons as layout
 
 log = logging.getLogger("photonvox.phones")
 NIGHT = range(1, 5)             # the hours, at the phone's site, in which it may be told to load newer firmware: it is out of order for some minutes, 911 included
@@ -65,10 +67,19 @@ def note(phone: Phone, **facts: Any) -> None:
 
 # ---- what goes into a phone's file ----
 
-def buttons_of(db: Session, phone: Phone) -> Sequence[Button]:
-    """The phone's buttons. **Provisional: none but its own line**, until the brand-neutral layout of feature/phone-buttons is merged; this is where it joins
-    (its layout for this phone, turned into what app/yealink/buttons.py `lines` writes)."""
-    return ()
+def buttons_of(db: Session, phone: Phone, model: str) -> Sequence[Key]:
+    """What somebody confirmed for this phone on the page for phone buttons (docs/PHONE-BUTTONS.md), and nothing newer; none but its own line when nobody did.
+    **Buttons never keep a phone from its line:** what its file couldn't hold (they were looked at before, so this is for what changes later) is left out, all of
+    it, and the page says so."""
+    keys = phone_buttons.keys_for(db, phone)
+    try:
+        button_rules.guard(keys)
+        layout.lines(catalog.of(model), keys)       # type: ignore[arg-type]
+    except ValueError as err:                       # (ButtonError is one)
+        log.error("phone %s gets its settings without its buttons: %s", phone.id, err)
+        phone_buttons.spoiled(db, phone)
+        return ()
+    return keys
 
 
 def firmware_for(db: Session, has: str, timezone: str, now: datetime) -> str:
@@ -117,7 +128,7 @@ def facts(db: Session, phone: Phone, device: YealinkDevice, agent: catalog.Agent
                           port=int(sip.get("port") or 5060), transport=str(sip.get("transport") or "udp"), proxy=str(sip.get("outbound_proxy") or ""),
                           voicemail=user.voicemail)
     return files.Phone(mac=phone.mac, home=access.home(device), admin_password=crypto.unseal(device.admin_password_sealed), model=agent.model or phone.model,
-                       timezone=timezone, line=line, buttons=buttons_of(db, phone), firmware_url=firmware_for(db, agent.firmware, timezone, now))
+                       timezone=timezone, line=line, buttons=buttons_of(db, phone, agent.model or phone.model), firmware_url=firmware_for(db, agent.firmware, timezone, now))
 
 
 # ---- the redirect service ----

@@ -14,6 +14,7 @@ from app.buttons.rules import ButtonError, Directory, Engine, Key, Person
 from app.buttons.shapes import MODELS, Block, Shape
 from app.compiler import classes
 from app.document.model import Blocking, Calling
+from app.yealink import catalog
 
 CASES = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "button_rules.json").read_text())
 WHO = Directory(people={"ada": Person("Ada Front", "101"), "ben": Person("Ben Office", "102"), "new": Person("New Person", "103", live=False), "odd": Person("Odd One", "112")},
@@ -321,14 +322,27 @@ def test_the_fingerprint_is_of_what_the_phone_gets_not_of_whose_layout_it_was():
 
 # ---- the phones ----
 
+GRANDSTREAMS = {m: s for m, s in MODELS.items() if s.vendor == "grandstream"}
+
+
+def test_every_yealink_with_keys_is_drawn_as_its_catalog_says():
+    for name, m in catalog.MODELS.items():
+        s = MODELS.get(name)
+        assert (s is None) == (m.keys == 0), name
+        if s is not None:
+            assert (s.vendor, s.main.keys, s.main.left + s.main.right, s.modules, s.module_name, s.module.keys if s.module else 0) == (
+                "yealink", m.keys, m.page, m.modules, m.module, catalog.MODULE_KEYS.get(m.module, 0)), name
+    assert [shapes.clean(x) for x in ("SIP-T46S", "t42s", "Yealink T54W", "CP960")] == ["T46S", "T42S", "T54W", "CP960"] and shapes.of("yealink", "CP960") is None
+
+
 def test_the_grandstream_models_have_the_keys_their_guides_say():
     """Grandstream's VPK guide (2026-01): fixed and dynamic keys together."""
-    assert {m: s.main.keys for m, s in MODELS.items()} == {
+    assert {m: s.main.keys for m, s in GRANDSTREAMS.items()} == {
         "GRP2602": 8, "GRP2603": 12, "GRP2604": 12, "GRP2610": 8, "GRP2611": 12, "GRP2612": 16, "GRP2613": 24, "GRP2614": 16, "GRP2615": 40, "GRP2616": 24, "GRP2624": 32, "GRP2634": 32, "GRP2636": 48,
         "GRP2650": 56, "GRP2670": 48}
-    assert {m: s.extra.keys for m, s in MODELS.items() if s.extra} == {"GRP2604": 10, "GRP2614": 24, "GRP2616": 24, "GRP2634": 10, "GRP2636": 24}
-    assert {m for m, s in MODELS.items() if s.modules} == {"GRP2615", "GRP2624", "GRP2650", "GRP2670"} and MODELS["GRP2650"].module.keys == 40
-    assert all(1 <= s.lines <= s.main.keys for s in MODELS.values())
+    assert {m: s.extra.keys for m, s in GRANDSTREAMS.items() if s.extra} == {"GRP2604": 10, "GRP2614": 24, "GRP2616": 24, "GRP2634": 10, "GRP2636": 24}
+    assert {m for m, s in GRANDSTREAMS.items() if s.modules} == {"GRP2615", "GRP2624", "GRP2650", "GRP2670"} and MODELS["GRP2650"].module.keys == 40
+    assert all(1 <= s.lines <= s.main.keys for s in GRANDSTREAMS.values())
 
 
 def test_a_models_name_with_its_network_letters_is_the_same_phone_and_another_phone_is_not_guessed():

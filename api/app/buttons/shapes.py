@@ -10,7 +10,9 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-GRANDSTREAM = "grandstream"
+from app.yealink import catalog
+
+GRANDSTREAM, YEALINK = "grandstream", "yealink"
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,16 @@ def _grp(number: int, left: int, right: int, lines: int, screen: str = "color", 
                  Block(10, 10, 2) if gbx20 else None, 4 if gbx20 else 0, "GBX20" if gbx20 else "")
 
 
+def _yealink(name: str, left: int, right: int, pages: int, screen: str = "color") -> Shape:
+    """A Yealink, its keys and modules from its own catalog (app/yealink/catalog.py; the two sides: docs/YEALINK.md, section 5). Any key can be a line."""
+    m = catalog.MODELS[name]
+    return Shape(YEALINK, name, Block(left, right, pages), m.keys, screen, None, Block(10, 10, catalog.MODULE_KEYS[m.module] // 20) if m.module else None, m.modules, m.module)
+
+
+YEALINKS = ([_yealink(n, 3, 2, 3, "mono") for n in ("T41S", "T42S", "T42G", "T42U")] + [_yealink(n, 5, 4, 3) for n in ("T46S", "T46G", "T46U", "T54W")]
+            + [_yealink(n, 15, 14, 1, "touch") for n in ("T48S", "T48G", "T48U", "T57W")] + [_yealink(n, 4, 3, 3, "mono") for n in ("T43U", "T53", "T53W")]
+            + [_yealink(n, 4, 3, 3) for n in ("T44U", "T44W")] + [_yealink(n, 2, 2, 3) for n in ("T33G", "T33P", "T34W")] + [_yealink("T40G", 3, 0, 1, "mono")]
+            + [_yealink(n, 1, 1, 1, "mono") for n in ("T31", "T31G", "T31P", "T31W")])         # (a T30 and the conference phones have no keys)
 MODELS: Dict[str, Shape] = {s.model: s for s in (
     _grp(2602, 2, 0, 4, "mono"),
     _grp(2603, 3, 0, 6, "mono"),
@@ -74,6 +86,7 @@ MODELS: Dict[str, Shape] = {s.model: s for s in (
     _grp(2636, 6, 6, 12, extra=Block(12, 12, 1, paper=True)),
     _grp(2650, 7, 7, 12, gbx20=True),
     _grp(2670, 6, 6, 12, "touch", gbx20=True),
+    *YEALINKS,
 )}
 # "GRP2602G", "GRP2612W" and "GRP2602P" are the same phone with another network or power supply: the same keys. (GDMS says "GRP2602" for a GRP2602G anyway.)
 # Anything else after the number ("Pro", "Lite") is another phone, and is not known here.
@@ -84,7 +97,7 @@ def clean(model: str) -> str:
     """The name a model's layout goes by: "GRP2612W" is "GRP2612". The model as it came when it isn't one of these."""
     name = (model or "").strip().upper()
     m = VARIANT.fullmatch(name)
-    return m[1] if m else name
+    return m[1] if m else catalog.clean_model(name) if catalog.clean_model(name) in catalog.MODELS else name
 
 
 def of(vendor: str, model: str) -> Optional[Shape]:

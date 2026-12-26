@@ -10,13 +10,14 @@ import pytest
 from app.buttons import grandstream as g
 from app.buttons import model, rules
 from app.buttons.rules import Directory, Engine, Key, Person
-from app.buttons.shapes import MODELS
+from app.buttons.shapes import MODELS as ALL
 from app.document.model import Calling
 from app.gdms.client import Credentials, GdmsClient
 from tests.fake_gdms import FakeGdms
 
 PINS = json.loads((Path(__file__).resolve().parents[3] / "contract" / "gdms" / "grandstream-keys.json").read_text())
 WHO = Directory(people={"ada": Person("Ada & Co <1>", "101"), "ben": Person("Ben", "102")}, groups={"all": Person("Everybody", "700")})
+MODELS = {n: s for n, s in ALL.items() if s.vendor == "grandstream"}
 MAC = "00:0B:82:ED:16:CF"
 EVERY_KIND = {"2": {"kind": "watch", "person": "ben"}, "3": {"kind": "park", "slot": 7}, "4": {"kind": "voicemail"}, "5": {"kind": "transfer", "number": "+17245550123"}, "6": {"kind": "page", "group": "all"},
               "7": {"kind": "dial", "person": "ada"}, "8": {"kind": "dial", "number": "+442079460000", "label": "London"}}

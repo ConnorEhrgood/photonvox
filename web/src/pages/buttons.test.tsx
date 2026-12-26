@@ -545,6 +545,19 @@ describe('putting them on the phones', () => {
     expect(screen.getByRole('checkbox', { name: /Cleo Annex/ })).not.toBeChecked()
   })
 
+  it('says of a Yealink that it fetches its buttons itself, and keeps what somebody set on it', async () => {
+    const user = userEvent.setup()
+    open({ phones: [phone('p1', 'ada', { vendor: 'yealink', model: 'T46S' }), phone('p2', 'ben', { ...NEW, vendor: 'yealink', model: 'T42S' })] })
+    await user.click(await screen.findByRole('checkbox', { name: 'Put the buttons on Ada Front’s T46S' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Replace the buttons on Ben Office’s T42S' }))
+    await user.click(screen.getByRole('button', { name: 'Put on 2 phones' }))
+    const box = screen.getByRole('dialog')
+    expect(box).toHaveTextContent('at night, or whenever it starts')
+    expect(box).toHaveTextContent('stays as it is until it is cleared there')
+    expect(box).not.toHaveTextContent('may restart')
+    expect(box).not.toHaveTextContent('PhotonVox can’t see whether there is one')
+  })
+
   it('finds one of many phones, and a tick stays while one looks for the next', async () => {
     const user = userEvent.setup()
     open({ phones: [...Array.from({ length: 12 }, (_, i) => phone(`x${i}`, 'ada', { user: { key: `x${i}`, name: `Person ${i}`, extension: `${300 + i}` } })), phone('p9', 'cleo', { site_id: 's2', model: 'GRP2602' })] })

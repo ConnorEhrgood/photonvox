@@ -173,7 +173,7 @@ def test_who_may_change_which_layout(client, world, published, on):
     for who, scope, ref, code in (
         ("a-admin-s1", "org", "", 403), ("a-admin-s1", "model", "GRP2612", 403), ("a-admin-s1", "site", world.a1, 200), ("a-admin-s1", "site", world.a2, 404), ("a-admin-s1", "person", ADA, 200),
         ("a-admin-s1", "person", cleo, 404), ("a-user", "org", "", 403), ("a-user", "person", ADA, 403), ("b-owner", "org", "", 404), ("b-owner", "person", ADA, 404),
-        ("a-admin", "org", "", 200), ("a-admin", "model", "grp2612w", 200), ("a-admin", "model", "T46S", 404), ("a-admin", "site", world.b1, 404), ("a-admin", "site", "nowhere", 404),
+        ("a-admin", "org", "", 200), ("a-admin", "model", "grp2612w", 200), ("a-admin", "model", "HT801", 404), ("a-admin", "site", world.b1, 404), ("a-admin", "site", "nowhere", 404),
         ("a-admin", "person", "u-nobody", 404), ("a-admin", "planet", "", 404), ("tech", "person", cleo, 200),
     ):
         assert save(client, world, scope, b, who, ref).status_code == code, (who, scope, ref)

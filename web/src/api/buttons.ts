@@ -31,6 +31,8 @@ export interface LayoutDetail extends LayerView { elsewhere: Record<string, Name
 export interface ButtonProblem { place: string; field: string; code: string; message: string }
 export type PhoneState = '' | 'waiting' | 'sent' | 'done' | 'failed' | 'stopped'
 export interface ButtonPhone {
+  /** `grandstream` unless it says otherwise. A `yealink` fetches its settings itself. */
+  vendor?: string
   id: string; mac: string; model: string; site_id: string; online: boolean; user: { key: string; name: string; extension: string } | null
   refused: { code: string; detail: string } | null
   /** What it would get now, as a fingerprint: sent back with "put it on", so that nobody confirms something they didn't see. */
