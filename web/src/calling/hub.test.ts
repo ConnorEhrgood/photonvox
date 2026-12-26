@@ -8,6 +8,7 @@ import { OWNER, TECH_A, USER } from '../test/helpers'
 import { FAKE_ORIGIN, FAKE_URL, fakeCalling, type FakeCalling } from './fakeEngine'
 import { Hub, lineTenants, ROUTE, type SessionView } from './hub'
 import { lockName } from './lock'
+import { rememberSignedOut, wasSignedOut } from './signedOut'
 
 // vox-api's answers are src/api/fixtures.ts's (as the API answers, src/api/devices.test.ts), with this test's names.
 const LINE: Line = { ...API.LINE, phone_system_id: 'ps1', user: 'u-ada', extension: '201', name: 'Ada Park', site_id: 's1', device_url: FAKE_URL }
@@ -155,6 +156,22 @@ describe('the hub', () => {
     f.gateway.signOut()
     await waitFor(() => expect(phase()).toBe('signed_out'))
     await waitFor(() => expect(f.store.records.size).toBe(0))
+    expect(wasSignedOut(SLOT)).toBe(true)
+  })
+
+  it('what the page remembers of a sign-out goes once the line is set up again, and rubbish in the storage says nothing', async () => {
+    rememberSignedOut(SLOT)
+    rememberSignedOut('t9:u-else')
+    const { hub, phase, session } = start(fakeCalling(), [LINE], [OWNER], { 'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000009') })
+    await waitFor(() => expect(phase()).toBe('signed_out'))
+    await hub.enroll(SLOT)
+    await waitFor(() => expect(phase()).toBe('available'))
+    expect(wasSignedOut(SLOT)).toBe(false)
+    hub.dismissSignedOut(SLOT)                    // nothing to dismiss: the line goes on
+    expect(session()!.phase).toBe('available')
+    expect(wasSignedOut('t9:u-else')).toBe(true)
+    for (const bad of ['{', '"x"', '{"a":1}']) { localStorage.setItem('pv.signed-out', bad); expect(wasSignedOut(SLOT)).toBe(false) }
+    localStorage.removeItem('pv.signed-out')
   })
 
   it('another tab holds the device: nothing connects until "Use here"', async () => {

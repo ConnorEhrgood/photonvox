@@ -8,10 +8,10 @@ import { Link, useMatch } from 'react-router-dom'
 import type { ActionResult } from '@photonvox/calling'
 import { useOrgPath } from '../auth/TenantContext'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { SIGN_IN_AFTER_911, SIGN_IN_AFTER_CALL, SOUND, noticeText, showNumber, stateText, who } from '../calling/copy'
+import { SIGNED_OUT, SIGN_IN_AFTER_911, SIGN_IN_AFTER_CALL, SOUND, noticeText, showNumber, stateText, who } from '../calling/copy'
 import { isAnswered, type LiveCall } from '../calling/hub'
 
-/** Whether the banner has anything to show: a call, or sound to turn on (Layout leaves its banner slot empty otherwise). */
+/** Whether the banner has anything to show: a call, sound to turn on, or that this browser was signed out (Layout leaves its banner slot empty otherwise). */
 export function useCallBanner(): boolean {
   const calling = useCalling()
   const onCalls = useMatch('/org/:orgSlug/calls') !== null
@@ -19,7 +19,7 @@ export function useCallBanner(): boolean {
 }
 
 const shown = (calling: Calling | null, onCalls: boolean): boolean =>
-  calling !== null && !onCalls && (calling.soundLocked || calling.sessions.some((s) => s.calls.length > 0))
+  calling !== null && !onCalls && (calling.soundLocked || calling.sessions.some((s) => s.calls.length > 0 || s.phase === 'signed_out'))
 
 /** Layout shows it only when useCallBanner() says there is something to show. */
 export function CallBanner({ calling }: { calling: Calling }) {
@@ -94,6 +94,15 @@ function CallRows({ calling, link }: { calling: Calling; link?: ReactNode }) {
           <button className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => hub.unlockSound()}>{SOUND}</button>
         </div>
       )}
+      {link && calling.sessions.filter((s) => s.phase === 'signed_out' && s.calls.length === 0).map((s) => (
+        <div key={s.slot} className="ph-banner ph-banner-warning pv-callbar" role="alert">
+          <div className="pv-callbar-text">{SIGNED_OUT}</div>
+          <div className="ph-actions">
+            {link}
+            <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={() => hub.dismissSignedOut(s.slot)}>Dismiss</button>
+          </div>
+        </div>
+      ))}
       {error && <p className="ph-error" role="alert">{error}</p>}
     </div>
   )

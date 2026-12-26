@@ -53,7 +53,8 @@ export const CODES_TOO_MANY = 'Too many pairing codes were made in this organiza
 export const NO_PAIRING = 'The PhotonVox app isn’t available on this phone system yet, so no phone can be paired.'
 export const NOT_IN_BUILD = 'Calling isn’t available in this build.'
 export const OTHER_TAB = 'Calls are open in another tab.'
-export const SIGNED_OUT = 'This browser was signed out of calls.'
+/** (An admin, or "Sign out everywhere": the person may not have done it, and counts on being reachable and on 911.) */
+export const SIGNED_OUT = 'This browser was signed out of calls: it doesn’t ring and can’t call, 911 included. Set it up again to use calls here. In an emergency, use another phone.'
 export const NOT_RECOGNIZED = 'This browser isn’t recognized. Set it up again.'
 /** The line's gateway moved (a new address) since this browser was set up: its device still names the old one. */
 export const MOVED = 'The phone system’s address for calls changed since this browser was set up. Set it up again to use calls here.'

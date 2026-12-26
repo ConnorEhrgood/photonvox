@@ -6,7 +6,7 @@ import * as API from '../api/fixtures'
 import type { Line, Links, MyDevice, PairingCode, TeamDevice } from '../api/types'
 import { FAKE_URL, FakeGateway, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
 import { lockName } from '../calling/lock'
-import { PRESENCE_STALE } from '../calling/copy'
+import { PRESENCE_STALE, SIGNED_OUT } from '../calling/copy'
 import { FakeSource, meWith, OWNER, renderApp, USER } from '../test/helpers'
 
 // The browser softphone through the whole app (docs/A1-PLAN.md §13.5): the real SignalingClient and CallingEngine of @photonvox/calling
@@ -449,9 +449,28 @@ describe('the session ends', () => {
     const { f } = app('/org/t1/calls')
     await available()
     f.gateway.signOut()
-    expect(await screen.findByText('This browser was signed out of calls.', {}, { timeout: 8000 })).toBeInTheDocument()
+    expect(await screen.findByText(SIGNED_OUT, {}, { timeout: 8000 })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Set up again' })).toBeInTheDocument()
     await waitFor(() => expect(f.store.records.size).toBe(0))
+  })
+
+  it('signed out by somebody else: every page says that this browser no longer rings or calls 911, also after signing in again, until it is set up or dismissed', async () => {
+    const routes = { 'GET /me/devices': { devices: [] } }
+    const banner = () => screen.queryAllByRole('alert').find((x) => x.textContent?.includes(SIGNED_OUT))
+    const { f, unmount } = app('/org/t1/my-phone', { routes })
+    await waitFor(() => expect(screen.getAllByText('Available').length).toBeGreaterThan(0), { timeout: 5000 })
+    expect(banner()).toBeUndefined()
+    f.gateway.signOut()
+    await waitFor(() => expect(banner()).toBeDefined(), { timeout: 5000 })
+    expect(SIGNED_OUT).toMatch(/911 included/)
+    await waitFor(() => expect(f.store.records.size).toBe(0))
+    unmount()                                     // on to PhotonID, and back: the key is gone, and nothing else would say why it is quiet here
+    app('/org/t1/my-phone', { enrolled: false, routes })
+    await waitFor(() => expect(banner()).toBeDefined(), { timeout: 5000 })
+    await userEvent.click(within(banner()!).getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(banner()).toBeUndefined())
+    expect(await screen.findByRole('button', { name: 'Turn on calls' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(localStorage.getItem('pv.signed-out')).toBeNull()
   })
 
   it('another tab has the device: "Use here" takes it', async () => {

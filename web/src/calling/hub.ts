@@ -28,6 +28,7 @@ import { wsOrigin } from '../config'
 import { ENROLL_LINE_FULL, ENROLL_TOO_MANY, ENROLL_UNREADABLE, SETTING_UP_ELSEWHERE } from './copy'
 import type { BrowserInfo, CallingDeps } from './deps'
 import { enrollLockName, lockName, type Held } from './lock'
+import { forgetSignedOut, rememberSignedOut, wasSignedOut } from './signedOut'
 
 /** Where a line stands in this browser. */
 export type Phase =
@@ -310,6 +311,7 @@ export class Hub {
       enrolled = await api.post<Enrolled>(`/tenants/${s.tenantId}/me/devices`, body)
       const record: DeviceRecord<unknown> = { device_id: enrolled.device_id, gateway_url: enrolled.gateway_url, keys, created_at: new Date(this.deps.clock.now()).toISOString() }
       await this.deps.store.put(s.slot, record)
+      forgetSignedOut(s.slot)
       if (old !== undefined) {
         s.dropped.add(old)
         void api.del(`/me/devices/${old}`).catch(ignore)
@@ -353,6 +355,15 @@ export class Hub {
     this.shut(s)
     await this.deps.store.remove(s.slot).catch(ignore)
     s.record = undefined
+    s.fixed = 'not_enrolled'
+    this.changed()
+  }
+
+  /** The person has read that this browser was signed out, and does not want calls here (again) now. */
+  dismissSignedOut(slot: string): void {
+    const s = this.sessions.get(slot)
+    forgetSignedOut(slot)
+    if (s?.fixed !== 'signed_out' || s.record !== undefined) return
     s.fixed = 'not_enrolled'
     this.changed()
   }
@@ -591,7 +602,7 @@ export class Hub {
     }
     if (s.closed) return
     s.record = record
-    if (record === undefined) return this.fix(s, 'not_enrolled')
+    if (record === undefined) return this.fix(s, wasSignedOut(s.slot) ? 'signed_out' : 'not_enrolled')
     // The device dials and signs the URL it stored at enrollment (D9), so one stored before the gateway moved is set up again ("Set up
     // again" signs it out once the new one is enrolled); it is never pointed at the new address.
     if (!sameUrl(record.gateway_url, s.line.device_url)) return this.fix(s, 'moved')
@@ -732,6 +743,7 @@ export class Hub {
     this.shut(s)
     s.record = undefined
     s.fixed = 'signed_out'
+    rememberSignedOut(s.slot)
     this.changed()
     await this.deps.store.remove(s.slot).catch(ignore) // a key left behind is refused (4410) again on the next connect
   }
