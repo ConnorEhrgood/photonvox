@@ -58,6 +58,9 @@ CRITICAL = [
     "app/token_age.py",         # when an integration token has ended, and what is said of one that ends soon or that nobody uses
     "app/monitor/feed.py",      # what PhotonConsole records of an organization's phones: nulls never false or zero, its point keys kept (WP10)
     "app/routes/console.py",    # the PhotonConsole feed: one organization's stored readings only, its timezone, the throttle (WP10)
+    "app/carrier/__init__.py",  # what is known of each carrier, and why 911 may not leave through one as the second way
+    "app/ways911.py",           # which way a 911 call went: staff learn from it that a carrier did not take one
+    "app/routes/backup911.py",  # who sets a second way out for 911, and that it is refused where a publish would refuse it
     "app/carrier/telnyx.py",    # Telnyx's client: what is retried (never a POST), the sentence each failure becomes, the key in no message, "registered" (docs/TELNYX.md)
     "app/carrier/e911.py",      # the same 911 address however typed, a registered number's address changed ("stale"), what staff and customers are told
     "app/carrier/gate.py",      # the proofs a Telnyx phone system's publish needs, read fresh from the database at each compile

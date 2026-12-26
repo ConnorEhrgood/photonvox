@@ -46,7 +46,7 @@ from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadA
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
 from app.carrier import PROVIDER_CARRIERS
-from app.carrier.gate import carrier_gate
+from app.carrier.gate import backup_gates, carrier_gate
 from app.models import (EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
                         SpeechAudio, Tenant, utcnow)
 
@@ -348,7 +348,8 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: b
     return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=routing,
                    emergency_gateway=emergency, validated_locations=validated, assigned_numbers=assigned,
                    adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance), carrier_gate=gate,
-                   applied_carrier=applied, enforce_carrier=enforced, unconfirmed_911=_unconfirmed_911(db, ps, held) if first else frozenset(), provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
+                   applied_carrier=applied, enforce_carrier=enforced, unconfirmed_911=_unconfirmed_911(db, ps, held) if first else frozenset(), provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS),
+                   backup_gates=backup_gates(db, ps, instance, (c for _, c in held)) if enforced else {}, backup_after_s=settings.emergency_backup_after_s)
 
 
 def _unconfirmed_911(db: Session, ps: PhoneSystem, held: Collection[Any]) -> FrozenSet[str]:
@@ -386,10 +387,16 @@ def adoption(ps: PhoneSystem) -> Optional[fusionpbx.Adoption]:
                               retired_rows=a.get("retired_rows") or {}, kept=a.get("kept") or {})
 
 
+def gateways(instance: PbxInstance) -> Dict[str, str]:
+    """The engine's carrier gateways, key -> id: PhotonVox's upstreams, and the engine's own by their ids (decision 32). Each engine has its own ids for
+    the same keys, so one plan is built for any engine that has them."""
+    out = {u["key"]: upstreams.gateway_uuid(str(instance.id), u["key"]) for u in instance.upstreams}
+    out.update(instance.own_gateways or {})
+    return out
+
+
 def target(ps: PhoneSystem, instance: PbxInstance, speech_on: bool = False) -> fusionpbx.Target:
-    gateways = {u["key"]: upstreams.gateway_uuid(str(instance.id), u["key"]) for u in instance.upstreams}
-    gateways.update(instance.own_gateways or {})            # the engine's own gateways, by their ids (decision 32)
-    return fusionpbx.Target(str(ps.id), str(ps.domain_uuid), gateways, speech_on, adoption(ps))
+    return fusionpbx.Target(str(ps.id), str(ps.domain_uuid), gateways(instance), speech_on, adoption(ps))
 
 
 NOT_SPOKEN = "a new greeting could not be spoken right now. Nothing on the phones was touched. Try again in a few minutes"
@@ -645,7 +652,8 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
             raise _Kept()           # a demo's numbers are fictional: never registered, never sent to a carrier (docs/DEMO.md; audit DEMO-1)
         with db.begin_nested():
             sync_numbers(db, ps, v.document)
-            sync_provider_numbers(db, ps, v.document)
+            for provider in sorted(PROVIDER_CARRIERS):
+                sync_provider_numbers(db, ps, v.document, provider)
     except _Kept:
         pass
     except Exception:  # noqa: BLE001 - the engine is published; a 911 bookkeeping error must not leave it "publishing"

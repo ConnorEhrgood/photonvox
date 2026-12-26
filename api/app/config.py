@@ -6,6 +6,7 @@ import uuid
 from typing import Dict, FrozenSet, List, Literal, Optional
 from urllib.parse import urlsplit
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -96,6 +97,10 @@ class Settings(BaseSettings):
     # phone system taken over and protected is refused, or put back, when a way to dial 911 would not go through PhotonVox's emergency route. For the ones
     # PhotonVox built, `report` (the default) publishes all the same and tells Photon staff; `block` refuses those too.
     live_911_check: Literal["report", "block"] = "report"
+    # A phone with a second way out for 911 (docs/911-SECOND-WAY-OUT.md): how many seconds the first carrier may say nothing at all before the call goes to
+    # the second. Too short, and a call the first was about to connect is dropped and made again; measure the first carrier before changing it. Takes
+    # effect for each phone system at its next publish.
+    emergency_backup_after_s: int = Field(6, ge=3, le=20)
     # Organizations (ids, separated by commas or spaces) whose phone systems are not published to until staff take them off this list: for a release
     # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
     # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.

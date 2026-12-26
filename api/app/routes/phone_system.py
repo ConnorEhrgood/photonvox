@@ -14,15 +14,16 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import audit
-from app.carrier import service as carrier_service
-from app.compiler.compile import CompileError, compile_plan, unconfirmed_911_problems
+from app import audit, ways911
+from app.carrier import carrier, of_gateway, service as carrier_service
+from app.compiler.compile import CompileError, backup_problems, compile_plan, unconfirmed_911_problems
+from app.config import settings
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
 from app.document import calls, clone as cloning, importer, names, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
-from app.document.validate import notes, problems
-from app.emergency import not_checked
+from app.document.validate import emergency_lines, notes, problems
+from app.emergency import not_checked, second_ways
 from app.engine import service
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
@@ -55,6 +56,7 @@ def _who(ctx: Ctx) -> Dict[str, Any]:
 def _problems(db: Session, ps: PhoneSystem, doc: Document) -> List[Dict[str, str]]:
     ctx = service.context(db, ps, _instance(ps))
     found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps) + unconfirmed_911_problems(doc, ctx)
+    found += backup_problems(doc, ctx) if not any(p.code == "unknown_site" for p in found) else []
     return [{"path": p.path, "code": p.code, "message": p.message} for p in found]
 
 
@@ -186,10 +188,13 @@ def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document, undo: bool = Fals
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_name", "detail": bad_name})
 
 
-def _kept(doc: Document, value: Optional[bool]) -> Document:
-    """The document with `protections` as stored (audit VOX-A-1): switching an adopted system's protections on or off is Photon staff's step
-    (`manage protect-apply`, `manage republish`), never a customer route's, whatever the document sent says or leaves out."""
-    return doc if doc.protections == value else doc.model_copy(update={"protections": value})
+def _kept(doc: Document, *, stored: Optional[Dict[str, Any]]) -> Document:
+    """The document with what is Photon staff's as stored, never a customer route's, whatever the document sent says or leaves out: `protections` (audit
+    VOX-A-1: `manage protect-apply`, `manage republish`), and the second ways out for 911 (app/routes/backup911.py; policy.keep_backups).
+    `stored`: the whole stored document, by its name, so nobody hands over its `protections` alone as before 2026-12-23."""
+    value = _stored(stored)
+    doc = doc if doc.protections == value else doc.model_copy(update={"protections": value})
+    return policy.keep_backups(doc, Document.model_validate(stored or {"version": 1}))
 
 
 def _stored(raw: Optional[Dict[str, Any]]) -> Optional[bool]:
@@ -209,7 +214,7 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
     """Save the draft. Problems (an unvalidated address, a dangling reference) do not stop saving; they stop publishing."""
     ps = _to_change(db, ctx, body.based_on)
     served = service.numbered(db, ps, ps.draft)          # what the page was shown: its boxes' numbers are kept where it sends none back
-    doc = _kept(_document(keep_box_numbers(body.document, served)), _stored(ps.draft))
+    doc = _kept(_document(keep_box_numbers(body.document, served)), stored=ps.draft)
     _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.draft_saved", target_type="phone_system", target_id=ps.id)
@@ -361,7 +366,7 @@ def save_organization_call_rules(body: OrganizationCallRulesIn, ctx: Ctx = Depen
     hours, menus and groups are). A person's own settings ride on the draft save (their `call_rules`). Saved, not published."""
     ps = _to_change(db, ctx, body.based_on)
     served = service.numbered(db, ps, ps.draft)
-    doc = _kept(_document({**served, "call_rules": body.call_rules}), _stored(ps.draft))
+    doc = _kept(_document({**served, "call_rules": body.call_rules}), stored=ps.draft)
     _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.call_rules_saved", target_type="phone_system", target_id=ps.id)
@@ -465,12 +470,19 @@ def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Ses
     if old is None or old.state not in ("ready", "superseded"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_version", "detail": f"There is no published version {number}."})
     not_held(db, ctx, ps, HELD_RESTORE)
-    # The undo brings back the earlier version's phone system, never its protections: those stay as the live version has them (VOX-A-1).
+    # The undo brings back the earlier version's phone system, never what is Photon staff's: its protections (VOX-A-1) and 911's second ways out stay as the
+    # live version has them.
     live = _live(db, ps)
     document = {**old.document, "protections": _stored(live.document if live else ps.draft)}
-    _allowed(ctx, {**(ps.draft or {"version": 1}), "protections": document["protections"]}, _document(document), undo=True)
+    before = _document(document)
+    kept = policy.keep_backups(before, _document(live.document if live else ps.draft))
+    if kept is not before:
+        document = kept.model_dump(mode="json")
+    _allowed(ctx, policy.keep_backups(_document({**(ps.draft or {"version": 1}), "protections": document["protections"]}), kept).model_dump(mode="json"), kept,
+             undo=True)
     out = _queue(db, ctx, ps, document, f"restored from version {number}", connect)
-    ps.draft, ps.draft_updated_at = document, utcnow()
+    draft = policy.keep_backups(kept, _document(ps.draft or {"version": 1}))          # (one staff set and nobody published yet stays in the draft)
+    ps.draft, ps.draft_updated_at = document if draft == kept else draft.model_dump(mode="json"), utcnow()
     db.commit()
     return out
 
@@ -515,7 +527,7 @@ def _removal(db: Session, ps: PhoneSystem, key: str, user: Any, connect: service
 
 def _removed(ctx: Ctx, ps: PhoneSystem, key: str, db: Session) -> Document:
     """The document without the user, as this person may save it (a ring group's members are the whole organization's, not a site's)."""
-    doc = _kept(_document(_without(db, ps, key)), _stored(ps.draft))
+    doc = _kept(_document(_without(db, ps, key)), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     return doc
 
@@ -606,7 +618,7 @@ def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=Tru
     users = {r["id"]: r["user"] for r in rows if not r["problems"]}
     if not users:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_users", "detail": "Add at least one person.", "rows": rows})
-    doc = _kept(_document(service.numbered(db, ps, templates.build(body.template, body.site_id, body.location, number, users))), _stored(ps.draft))
+    doc = _kept(_document(service.numbered(db, ps, templates.build(body.template, body.site_id, body.location, number, users))), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.template_applied", target_type="phone_system", target_id=ps.id, template=body.template,
@@ -627,7 +639,7 @@ def clone_draft(body: CloneIn, ctx: Ctx = Depends(require(BUILD, sites=True)), d
     source = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == body.from_tenant_id)).scalar_one_or_none() if other else None
     if other is None or not other.can(VIEW) or source is None or body.from_tenant_id == ctx.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_source", "detail": "There is no such phone system to copy from."})
-    doc = _kept(_document(service.numbered(db, ps, cloning.clone(source.draft, ps.draft))), _stored(ps.draft))
+    doc = _kept(_document(service.numbered(db, ps, cloning.clone(source.draft, ps.draft))), stored=ps.draft)
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.cloned", target_type="phone_system", target_id=ps.id, source=str(body.from_tenant_id))
@@ -658,7 +670,7 @@ def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)),
         full = importer.no_room(ps.draft, rows, body.group)
         if full:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_room", "detail": full})
-        doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), _stored(ps.draft))
+        doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), stored=ps.draft)
         _allowed(ctx, ps.draft, doc)
         ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
         audit.record(db, **_who(ctx), action="phone_system.users_imported", target_type="phone_system", target_id=ps.id, users=out["ready"])
@@ -736,10 +748,31 @@ def emergency(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depen
         reqs = [r for r in ({**_request(r), "items": [i for i in r.items if i["number"] in numbers]} for r in reqs) if r["items"]]
     else:
         reqs = [_request(r) for r in reqs]
+    ways = _ways(db, ctx)
     return {"locations": [_location(x) for x in locs],
             "numbers": [{"number": n.number, "status": n.status, "location_id": str(n.location_id) if n.location_id else None,
                          "confirmed_at": n.confirmed_at.isoformat() if n.confirmed_at else None} for n in nums],
-            "not_checked": unchecked, "requests": reqs}
+            "not_checked": unchecked, "requests": reqs, **({"ways": ways} if ways else {})}
+
+
+def _ways(db: Session, ctx: Ctx) -> List[Dict[str, Any]]:
+    """How 911 leaves the phones now, line by line at the person's sites, once some line has a second way out (docs/911-SECOND-WAY-OUT.md): the carriers in
+    the order they are tried, and the number each shows. Of the published version, not the draft: what a call would do."""
+    ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == ctx.tenant_id)).scalar_one_or_none()
+    live = _live(db, ps) if ps is not None else None
+    if live is None or not second_ways(live.document):
+        return []                           # nobody has one: the 911 page is what it was, and reads no more than it did
+    doc = Document.model_validate(live.document)
+    seconds = ways911.seconds(doc)
+    sites = {str(s.id) for s in visible_sites(db, ctx, VIEW)}
+    first = of_gateway((live.carrier or {}).get("emergency_gateway") or _instance(ps).emergency_upstream).label
+    out = []
+    for ln in emergency_lines(doc):
+        if ln.site in sites:
+            b = seconds.get(ln.number)
+            ways = [{"carrier": first, "number": ln.number}, *([{"carrier": carrier(b.carrier).label, "number": b.number}] if b else [])]
+            out.append({"site_id": ln.site, "name": ln.name, "ways": ways[::-1] if b and b.leads else ways, "after_s": settings.emergency_backup_after_s})
+    return out
 
 
 def _request(r: CarrierRequest) -> Dict[str, Any]:

@@ -736,7 +736,8 @@ reviews of 2026-12-11 are folded in; "round 2" marks what the second one changed
   event: gateway states come from `live`, and the call-record leg (`outbound_failing`) from the call records, neither of which a restart,
   an unanswered `status`, a crash loop or an inference makes untrustworthy. When every `live` read fails, the gateways are read from that
   cycle's `status` answer (vox-agent's `status` already lists `sofia status gateway`'s states: `StatusRead.gateways`).
-  - **The 911 gateway** (`cycle(..., emergency=<pbx_instance.emergency_upstream>)`): 911 and 933 go only there, with no failover. When it is
+  - **The 911 gateway** (`cycle(..., emergency=<pbx_instance.emergency_upstream>)`): 911 and 933 go only there, with no failover (*2026-12-23: unless a site has a second way out,
+    docs/911-SECOND-WAY-OUT.md; then only the phones with no way left are told*). When it is
     down (2 reads, or `MISSING`), every organization on the instance gets a customer problem of the new kind `emergency_route_down` (subject
     `emergency:<instance>:<tenant>`, whose `carrier`): "911 calls will not go through right now: Photon's emergency carrier line is down.
     Photon is on it. Use a mobile phone for 911 until this clears." §3.7 gains this kind; WP4's check constraint lists it; **WP7 mails it at

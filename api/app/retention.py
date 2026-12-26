@@ -2,7 +2,7 @@
 
 | Kind (`RETENTION_DELETE`'s word) | Rows | Kept |
 |---|---|---|
-| `911-calls` | closed problems `emergency_call` (911 and 933 dialed) and `app_dialer_failed`; what an app told of 911 dialed in it (`emergency_dial`) | `RETENTION_911_MONTHS` after the call |
+| `911-calls` | closed problems `emergency_call` (911 and 933 dialed), `emergency_second_way` and `app_dialer_failed`; what an app told of 911 dialed in it (`emergency_dial`) | `RETENTION_911_MONTHS` after the call |
 | `911-confirmations` | the 911 notice a person confirmed (`emergency_notice`) | `RETENTION_911_CONFIRMATION_MONTHS` after the person no longer has the line |
 | `911-mail` | alert email that tells of 911 (`exempt`, or about a problem that is, or that is not there any more) | `RETENTION_911_MONTHS` |
 | `alert-mail` | every other alert email, the daily summary too | `RETENTION_ALERT_MAIL_DAYS` |
@@ -63,6 +63,8 @@ class Kind:
 def _call(p: MonitorProblem) -> str:
     if p.kind == "app_dialer_failed":
         return "The app could not open the phone's dialer for 911"
+    if p.kind == "emergency_second_way":
+        return "A carrier did not take a 911 call"
     return f"{(p.data or {}).get('dialed') or '911'} was dialed"
 
 
@@ -76,7 +78,7 @@ def _kinds() -> List[Kind]:
     months = lambda n: f"{n // 12} year{'s' if n != 12 else ''}" if n % 12 == 0 else f"{n} months"  # noqa: E731
     return [
         Kind(CALLS, "911 calls", "the call", lambda: months(settings.retention_911_months), lambda now: months_before(now, settings.retention_911_months),
-             (Rows(P, and_(P.kind.in_(("emergency_call", "app_dialer_failed")), P.closed_at.is_not(None)), P.closed_at, _call),
+             (Rows(P, and_(P.kind.in_(("emergency_call", "emergency_second_way", "app_dialer_failed")), P.closed_at.is_not(None)), P.closed_at, _call),
               Rows(E, E.type == "emergency_dial", E.received_at, lambda e: "911 was dialed in the app"))),
         Kind(CONFIRMATIONS, "Confirmations of the 911 notice", "the person no longer having the line", lambda: months(settings.retention_911_confirmation_months),
              lambda now: months_before(now, settings.retention_911_confirmation_months),

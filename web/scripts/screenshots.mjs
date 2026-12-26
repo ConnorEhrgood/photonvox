@@ -28,6 +28,7 @@ import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 import { usersAutoFixtures } from './fixtures/users-autopublish.mjs'
 import { callRulesFixtures } from './fixtures/callrules.mjs'
 import { peopleFixtures } from './fixtures/people.mjs'
+import { twoWays, ways911Fixtures } from './fixtures/ways911.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 /** What a request sent, as JSON, for a fixture that answers by it (undefined when it sent nothing or something that is not JSON: an SDP offer). */
@@ -115,6 +116,7 @@ const answers = (who) => ({
       { since: '2026-09-02T15:10:00Z', organization: null, what: 'PhotonVox: the daily summary' }] : [] })) }],
   '/tenants/t1/phone-system': [200, PHONE_SYSTEM], '/tenants/t1/phone-system/versions': [200, VERSIONS],
   '/tenants/t1/emergency': [200, E911], '/tenants/t1/phone-system/templates': [200, TEMPLATES],
+  '/platform/911-ways': [200, { carriers: [], organizations: [] }],
   '/platform/emergency-locations': [200, [{ id: 'l1', organization: 'Elm Street Dental', site_id: 's9', key: 'main', address: ADDR }]],
   '/platform/carrier-requests': [200, [{ id: 'r1', organization: 'Cedar Works', carrier: 'htc', method: 'email', status: 'sent', reference: 'pm-3f2a', created_at: '2026-11-13T12:00:00Z',
     sent_at: new Date(Date.now() - 3 * 3600e3).toISOString(), items: [{ number: '+17245550100', action: 'add', address: ADDR }, { number: '+17245550111', action: 'remove', address: null }],
@@ -280,6 +282,11 @@ const PAGES = [
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // Many people at once (BUILD-LOG 2026-12-23): the wizard's last step empty, with three people, with errors, after a paste, with two sites; and Import users.
   ...peopleFixtures(PHONE_SYSTEM),
+  // the second way out for 911 (docs/911-SECOND-WAY-OUT.md, part 2)
+  ['ways911-platform', '/platform/911', 'staff', [], {}, ways911Fixtures()], ['ways911-change', '/platform/911', 'staff', ['Second way out for Elevator, Main office, Cedar Works'], {}, ways911Fixtures()],
+  ['ways911-setup', '/platform/911', 'staff', ['Second way out for Annex, Cedar Works', ['select', 'Number for the second way out', '+18285550153']], {}, ways911Fixtures()],
+  ['ways911-none', '/platform/911', 'staff', ['Second way out for Elm Street, Elm Street Dental'], {}, ways911Fixtures()],
+  ['ways911-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, twoWays(E911)],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
   ['calls-setup', '/org/cedar-works/calls', 'user', [], {}],

@@ -573,6 +573,29 @@ writes no outbound route there). Until a system is published again, its drift ch
 what the last publish wrote (the manifest's fingerprints), and this PhotonVox writes it differently. That is no hand edit, so the phone system stays
 "ready" (docs/DEPLOY.md, "The December audit's release").
 
+### The second way out for 911 (2026-12-23, branch `feature/911-backup`; not deployed, not on staging)
+
+The whole of it, with the staging plan: docs/911-SECOND-WAY-OUT.md, part 2. What is on an engine:
+- **One more dial plan per number**, only where a site or line has a second way: `photonvox.emergency-<digits of its 911 number>`, order 99, on the same pattern,
+  and only for a phone whose `emergency_caller_id_number` is that number. `photonvox.emergency` (100) keeps every character. Nobody with a second way: the same rows as before.
+- **Two bridges in one route.** Before the first: `continue_on_fail=true` (whatever ends the attempt moves the call on), `leg_progress_timeout` (for the carrier's leg only: exported
+  `nolocal:`), `outbound_redirect_fatal=true` (a 302 is no answer: FreeSWITCH would call the address in it, again and again if it is the carrier's own), and the hook `api_on_media`, which runs
+  `uuid_setvar ${uuid} continue_on_fail <AFTER_SOUND>`: once the first leg has sound, only a network's failure moves the call on. The last three are exported to the leg alone and taken back before the
+  second bridge, which has a minute of silence of its own. `call_timeout=300`: without it FreeSWITCH gives up on a leg that rings after 60 seconds, and a ringing 911 center with it.
+  Between the two: the second carrier's number, its `sip_cid_type`, and no privacy again.
+- **Why `true` and not a list:** a carrier's own reason counts more than its status in FreeSWITCH. `503` with `Reason: Q.850;cause=47` (no resource, what a gateway to the telephone network says when its lines are
+  full) has no name there; with 16, 19, 21, 57 or 96 it is "hung up", "no answer", "refused"... Tried on 1.11.1: with a list of causes, each of these ended a 911 call with nobody, while a second carrier stood ready.
+- **`sip_cid_type` in the route does nothing on a call through a gateway** (`cid_locked` in mod_sofia.c): the header a carrier gets is the gateway's own setting (FusionPBX's "Sip CID Type" on its row: `pid` for Telnyx since
+  `telnyx-gateway.sh`), beside the number in `From` (`caller_id_in_from`). Both must be right on the row of a second carrier.
+- **Read in the source of FreeSWITCH 1.11.1 and 1.11.5:** 180, 182 and 183 end the `leg_progress_timeout` clock; 100 and 181 don't. The clock counts whole seconds, so 6 is 6 to 7.
+  1.11 gave some causes new numbers (PROGRESS_TIMEOUT 607 became 807, ALLOTTED_TIMEOUT 602 became 802, GATEWAY_DOWN is 809): that is why `AFTER_SOUND` has names.
+- **Found, not changed:** `CONTINUE_ON_FAIL` of the ordinary outbound routes still has the numbers of 1.10 (602, 607). An ordinary call has one gateway today, so nothing depends on it; before it gets a second one the
+  list needs the new numbers, and 102 and 808.
+- **Call records:** `last_app` is `bridge` and `last_arg` names the gateway the call went to last: that is how the monitor and the Dashboard know the way, each call by the version it began under (`ways911.history`:
+  the order may have been turned around since). The adapter's
+  read login needs both columns (`engine/staging/dashboard-grants.sql`; on the live engine the read role has them since gate 1c).
+- **The engine's own refusal of commands** (`engine/live/gate-rw-commands.sql`) lets the hook through (`engine/tests/test_rw_commands.py` writes this phone system's rows too).
+
 ### The change set: one dry run, one apply, one publish, one undo
 
 1. **The document** (`takeover.with_outside_prefix`): the site's `outside_prefix` set to 9. `manage protect` (dry run) and `manage protect-apply`

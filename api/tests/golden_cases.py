@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import pathlib
+from dataclasses import replace
 from typing import Any, Dict, Mapping, Optional
 
 from app.compiler.compile import CarrierGate, Context, compile_plan
@@ -45,6 +46,24 @@ TELNYX_CTX = Context(domain="k3x9q2.sip.photoninfra.xyz", timezones={S1: "Americ
                      apps=True, carrier_gate=CarrierGate(provider="telnyx", gateway_keys=frozenset({"telnyx"}), known_gateways=frozenset({"htc", "telnyx"}),
                                                          held=TELNYX_HELD, registered={"+17245550100": "hash-main", "+17245550110": "hash-annex"},
                                                          location_hashes={S1: {"loc-main": "hash-main"}, S2: {"loc-annex": "hash-annex"}}))
+
+# The small office where 911 has a second way out (docs/911-SECOND-WAY-OUT.md): from the main office through Telnyx, showing a Telnyx number registered at
+# the same address, and from its elevator, which shows a number of its own, through Telnyx with another. The annex has none.
+SECOND, LIFT, SECOND_LIFT = "+17245550190", "+17245550180", "+17245550191"
+SECOND_GATE = CarrierGate(provider="telnyx", gateway_keys=frozenset({"telnyx"}), known_gateways=frozenset({"htc", "telnyx"}), held=frozenset({SECOND, SECOND_LIFT}),
+                          registered={SECOND: "hash-main", SECOND_LIFT: "hash-main"}, location_hashes={S1: {"loc-main": "hash-main"}, S2: {"loc-annex": "hash-annex"}})
+SECOND_CTX = replace(CTX, backup_gates={"telnyx": SECOND_GATE})
+
+
+def second_way_doc() -> Dict[str, Any]:
+    d = copy.deepcopy(_doc("small-office"))
+    d["users"]["u-lift"] = {"name": "Elevator", "site": S1, "extension": "701", "caller_id": LIFT, "voicemail": False, "emergency_backup": {"carrier": "telnyx", "number": SECOND_LIFT}}
+    d["sites"][S1]["emergency_backup"] = {"carrier": "telnyx", "number": SECOND}
+    d["numbers"][SECOND] = copy.deepcopy(d["numbers"][d["sites"][S1]["emergency_number"]])
+    d["numbers"][LIFT] = {"site": S1, "open": {"user": "u-lift"}}
+    d["numbers"][SECOND_LIFT] = {"site": S1, "open": {"user": "u-lift"}}
+    return d
+
 
 # The Hickory-shaped domain: the takeover fixture's site, phone system id and gateway, and what a live church has by hand on some extensions.
 HICKORY_SITE = "5c0a0000-0000-4000-8000-0000000000a1"
@@ -101,7 +120,7 @@ def _doc(name: str) -> Dict[str, Any]:
 
 
 # case -> (the document's file, how it is compiled and built)
-CASES = ("small-office", "app-users", "everything", "hickory-shaped", "telnyx-office")
+CASES = ("small-office", "app-users", "everything", "hickory-shaped", "telnyx-office", "second-way-office")
 
 
 def plan_and_build(name: str):
@@ -113,6 +132,9 @@ def plan_and_build(name: str):
         d["calling"]["international"] = []                      # the carrier's profile is US only: the gate refuses an international country
         doc = PhoneSystem.model_validate(d)
         plan = compile_plan(doc, TELNYX_CTX)
+        return plan, fusionpbx.build(plan, fusionpbx.Target(PS, DOMAIN_UUID, TELNYX_GATEWAYS))
+    if name == "second-way-office":
+        plan = compile_plan(PhoneSystem.model_validate(second_way_doc()), SECOND_CTX)
         return plan, fusionpbx.build(plan, fusionpbx.Target(PS, DOMAIN_UUID, TELNYX_GATEWAYS))
     sample = {"small-office": "small-office", "app-users": "app-users"}.get(name, name)
     doc = PhoneSystem.model_validate(_doc(sample))

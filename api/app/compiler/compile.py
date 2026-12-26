@@ -13,10 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional
 
+from app.carrier import carrier
 from app.compiler import blocking, classes
 from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
-from app.document.validate import Problem, emergency_caller_id, problems
+from app.document.validate import Problem, emergency_caller_id, emergency_lines, problems
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,10 @@ class Context:
     # The numbers whose carrier has never confirmed a 911 address for them and that the running version does not already use for 911: none of them may
     # start being what a 911 call shows (December audit VOX-A-7; app/engine/service.py says when this applies).
     unconfirmed_911: FrozenSet[str] = frozenset()
+    # The second way out for 911 (docs/911-SECOND-WAY-OUT.md): for each carrier with an API that holds numbers of the organization, the same proofs a
+    # carrier's own routes need (app/carrier/gate.py), and how long the first carrier may say nothing before the second is tried.
+    backup_gates: Mapping[str, CarrierGate] = field(default_factory=dict)
+    backup_after_s: int = 6
     # The carrier override these routes are built from, as a version keeps it (`phone_system_version.carrier`), or None: read once with the rest of the
     # context, so a publish stores exactly what it compiled (app/engine/service.py).
     applied_carrier: Optional[Mapping[str, Any]] = None
@@ -97,14 +102,56 @@ def _send(ctx: Context, cls: str) -> str:
     return "$1" if gws and all(ctx.dial_formats.get(g) == "nanp10" for g in gws) else "+1$1"
 
 
-def _e911_reason(g: CarrierGate, number: str, site_hash: Optional[str]) -> Optional[str]:
+def _e911_reason(g: CarrierGate, number: str, site_hash: Optional[str], lead: str = "911 can't be published for this site yet") -> Optional[str]:
     """Why a 911 caller ID is not ready at this site, in the words staff and admins read; None when the carrier has it registered at the site's address."""
     if number not in g.registered:
-        return (f"911 can't be published for this site yet: {number} is not registered for 911 at the site's 911 address with the carrier. "
-                "Photon staff register it (Platform, Number stock).")
+        return f"{lead}: {number} is not registered for 911 at the site's 911 address with the carrier. Photon staff register it (Platform, Number stock)."
     if g.registered[number] != site_hash:
-        return f"911 can't be published for this site yet: the site's 911 address changed after {number} was registered; Photon staff must register it again."
+        return f"{lead}: the site's 911 address changed after {number} was registered; Photon staff must register it again."
     return None
+
+
+def backup_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """What a second way out for 911 must prove at every publish (docs/911-SECOND-WAY-OUT.md): another carrier than the first, one whose 911 reaches the
+    site, which holds the number and has it registered at the site's address, and whose gateway this engine has. A 911 call with a wrong address, or
+    none, is worse than one that fails fast and says so."""
+    out: List[Problem] = []
+    hand_built = ctx.adopted and doc.protections is not True
+    for ln in emergency_lines(doc):
+        if ln.backup is None:
+            continue
+        c, number = carrier(ln.backup.carrier), ln.backup.number
+        g = ctx.backup_gates.get(c.key)
+
+        def no(code: str, why: str) -> None:
+            out.append(Problem(f"{ln.path}.emergency_backup", code, why))
+        if hand_built:
+            no("backup_adopted", "This phone system still has its hand-built 911 route, so PhotonVox can't give it a second way out.")
+        elif c.no_backup:
+            no("backup_carrier", c.no_backup)
+        elif c.gateway == ctx.emergency_gateway:
+            no("backup_same_carrier", f"911 already goes out through {c.label} here. The second way out must be another carrier: choose one, or take the second way out.")
+        elif g is None or number not in g.held:
+            no("backup_not_held", f"{number} is not a number this organization has with {c.label}, so 911 can't go out through {c.label} with it.")
+        elif not g.gateway_keys <= g.known_gateways:
+            no("backup_gateway_missing", f"This engine has no {c.label} gateway, so 911 has no second way out through it. Photon staff must add it first.")
+        elif reason := _e911_reason(g, number, g.location_hashes.get(ln.site, {}).get(doc.sites[ln.site].emergency_location), "The second way out for 911 isn't ready"):
+            no("backup_not_registered", reason)
+    return out
+
+
+def _emergency_backups(doc: PhoneSystem, ctx: Context, emergency: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The 911 route of every number that has a second way out: the phones whose 911 calls show it try the two carriers one after the other, each with
+    its own number. Beside the emergency route, which stays as it is for everybody else, and takes these phones' calls too should this one not match."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for ln in emergency_lines(doc):
+        if ln.backup is not None:
+            c = carrier(ln.backup.carrier)
+            legs = [{"gateway": ctx.emergency_gateway, "caller_id": ln.number, "sip_cid_type": emergency.get("sip_cid_type")},
+                    {"gateway": c.gateway, "caller_id": ln.backup.number, "sip_cid_type": c.cid_type}]
+            out[ln.number] = {"key": f"emergency-{ln.number.lstrip('+')}", "locked": True, "pattern": emergency["pattern"], "for": ln.number,
+                              "legs": legs[::-1] if ln.backup.leads else legs, "answer_within_s": ctx.backup_after_s, "send": emergency["send"], "clear_privacy": True}
+    return [out[k] for k in sorted(out)]
 
 
 def carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
@@ -190,9 +237,9 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
     if not ctx.emergency_gateway or not ctx.upstreams.get("national"):
         raise CompileError([Problem("instance", "no_upstream", "This instance has no upstream for 911 or national calls; nothing can be published to it.")])
     if ctx.enforce_carrier:
-        carrier = carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)
-        if carrier:
-            raise CompileError(carrier)
+        unproven = (carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)) + backup_problems(doc, ctx)
+        if unproven:
+            raise CompileError(unproven)
     unconfirmed = unconfirmed_911_problems(doc, ctx)
     if unconfirmed:
         raise CompileError(unconfirmed)
@@ -302,6 +349,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         for r in routes:
             if r.get("gateways") and all(gw in ctx.carrier_gate.gateway_keys for gw in r["gateways"]):
                 r["sip_cid_type"] = "pid"
+    backups = _emergency_backups(doc, ctx, routes[0])
 
     return {
         "domain": ctx.domain,
@@ -314,6 +362,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         **({"doors": doors} if doors else {}),       # only when there are doors, so the plans of documents without stay as they were
         **({"pages": pages} if pages else {}),       # the same for paging groups
         "outbound_routes": routes,
+        **({"emergency_backups": backups} if backups else {}),       # only when somebody has one, so every other plan stays as it was
         "outside_prefixes": prefixes,
         "voice": doc.voice,
         "spend_limit_usd": doc.calling.spend_limit_usd,

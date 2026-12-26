@@ -10,6 +10,7 @@ import { PublishStatus, usePublish } from '../components/publish'
 import { ChangeStatus, useUserChange, type UserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
+import { followers, inOrder } from '../lib/ways911'
 import { reaches } from './UsersApp'
 
 const LOCATION = { pending: ['info', 'Waiting for Photon to check'], validated: ['ok', 'Validated'], rejected: ['error', 'Not valid'] } as const
@@ -65,7 +66,10 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
                     <td data-label="Address">{s.address || '—'}</td>
                     <td data-label="Time zone">{s.timezone} <a className="ph-hint" href={DIRECTORY_URL} target="_blank" rel="noopener noreferrer" aria-label={`Change the time zone of ${s.name}`}>Change</a></td>
                     <td data-label="Emergency address"><StatusBadge tone={tone}>{text}</StatusBadge>{loc?.note && loc.status !== 'validated' && <><br /><small className={loc.status === 'rejected' ? 'ph-error' : 'ph-hint'}>{loc.note}</small></>}</td>
-                    <td data-label="Phones">{inDraft ? <>911 shows {inDraft.emergency_number}<br /><small className="ph-hint">calls show {inDraft.caller_id}</small></> : '—'}</td>
+                    <td data-label="Phones">{inDraft ? <>911 shows {inDraft.emergency_number}<br /><small className="ph-hint">calls show {inDraft.caller_id}</small></> : '—'}
+                      {(e911.data?.ways ?? []).filter((w) => w.site_id === s.id).map((w) => (
+                        <p key={w.name} className="ph-hint">{w.name ? `911 from ${w.name}` : '911 from here'} {w.ways.length > 1 ? 'has two ways out' : 'has one way out'}. {inOrder(w.ways)}</p>
+                      ))}</td>
                     <td data-label="When nobody answers">{inDraft && rules.data?.site_views[s.id]
                       ? <>{rules.data.sites[s.id] ? 'Its own setting' : 'Same as the organization'}<br /><small className="ph-hint">{rules.data.site_views[s.id].sentence.text}</small>
                         {build && current && reaches(current.scope, s.id) && <><br /><button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Edit when nobody answers at ${s.name}`}
@@ -127,7 +131,8 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   onSave: (key: string, address: typeof EMPTY | null, emergency: string, caller: string, hours: string, unreachable: Unreachable) => Promise<void>
 }) {
   const was = draft.sites?.[site.id]
-  const numbers = Object.keys(draft.numbers ?? {}).sort()
+  const follow = followers(draft)                     // (a number of 911's second way out is no choice here: Photon staff's, and not this carrier's)
+  const numbers = Object.keys(draft.numbers ?? {}).filter((n) => !follow[n]).sort()
   const [address, setAddress] = useState(EMPTY)
   const [emergency, setEmergency] = useState(was?.emergency_number ?? numbers[0] ?? '')
   const [caller, setCaller] = useState(was?.caller_id ?? numbers[0] ?? '')

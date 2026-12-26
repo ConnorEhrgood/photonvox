@@ -279,3 +279,52 @@ def test_nothing_published_yet(client, world, built):
     r = client.get(f"/tenants/{world.a}/dashboard", headers=auth("a-admin"))
     assert r.status_code == 200 and r.json()["published"] is False
     assert client.get(f"/tenants/{world.b}/dashboard", headers=auth("b-owner")).json()["detail"]["code"] == "no_phone_system"
+
+
+def test_a_911_call_says_which_way_it_went_only_for_a_phone_with_a_second_way_out(client, world, board, monkeypatch):
+    """docs/911-SECOND-WAY-OUT.md: the call record's last bridge names the carrier tried last."""
+    import copy
+    import uuid
+
+    from app.models import PbxInstance, PhoneSystemVersion
+    ps, eng = board["ps"], board["eng"]
+    telnyx = "30b9acea-fc2f-5621-bef1-a22cd9b70c0a"
+    with eng.begin() as c:
+        ext = c.execute(text("select extension_uuid from v_extensions where extension = '100' and domain_uuid = :d"), {"d": str(ps.domain_uuid)}).scalar()
+        c.execute(text("alter table v_xml_cdr add column if not exists last_app text, add column if not exists last_arg text"))
+    calls = [("d1", 120, "NORMAL_CLEARING"), ("d2", 0, "NORMAL_TEMPORARY_FAILURE"), ("d3", 0, "ORIGINATOR_CANCEL")]
+    with eng.begin() as c:
+        for n, (cid, b, cause) in enumerate(calls):
+            now = max(int(time.time()), _today_in_the_sites_zone() + 700)
+            c.execute(text("insert into v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, leg, caller_id_number, destination_number, start_epoch, end_epoch, billsec, status, extension_uuid, "
+                           "hangup_cause, last_app, last_arg) values (:i, :d, 'outbound', 'a', '100', '911', :s, :e, :b, 'answered', :x, :h, 'bridge', :a)"),
+                      {"i": str(uuid.uuid4()), "d": str(ps.domain_uuid), "s": now - 600 + n, "e": now - 400, "b": b, "x": ext, "h": cause, "a": f"sofia/gateway/{telnyx}/911"})
+
+    def shown():
+        route._cache.clear()
+        route._raw.clear()
+        return sorted((e["at"], e["answered"], e.get("way", "not said"), e.get("hung_up")) for e in client.get(f"{board['base']}/dashboard", headers=auth("a-admin")).json()["emergency"])
+    assert [x[1:] for x in shown()] == [(True, "not said", None), (False, "not said", None), (False, "not said", None)]
+    with SystemSession() as s:
+        s.get(PbxInstance, ps.instance_id).own_gateways = {"telnyx": telnyx}
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id)).scalar_one()
+        d = copy.deepcopy(v.document)
+        d["sites"][world.a1]["emergency_backup"] = {"carrier": "telnyx", "number": "+17245550190"}
+        d["numbers"]["+17245550190"] = d["numbers"]["+17245550100"]
+        v.document = d
+        s.commit()
+    assert [x[2] for x in shown()] == ["not said"] * 3                             # (published after these calls began: they had one way)
+    from datetime import timedelta
+
+    from app.models import PhoneSystemVersion as V, utcnow
+    with SystemSession() as s:
+        s.execute(select(V).where(V.phone_system_id == ps.id)).scalar_one().published_at = utcnow() - timedelta(days=3)
+        s.commit()
+    assert [x[1:] for x in shown()] == [(True, "second", False), (False, "second", False), (False, "second", True)]
+    with SystemSession() as s:                                                    # the order turned around a moment ago: today's earlier calls are what they were
+        turned = copy.deepcopy(d)
+        turned["sites"][world.a1]["emergency_backup"]["leads"] = True
+        s.add(V(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=ps.published_version + 1, state="ready", published_at=utcnow() + timedelta(hours=1), document=turned))
+        s.get(type(ps), ps.id).published_version = ps.published_version + 1
+        s.commit()
+    assert [x[2] for x in shown()] == ["second"] * 3

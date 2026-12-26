@@ -67,7 +67,8 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
   `staff`: every one to `OPS_ALERT_EMAIL` only, the shadow week; `on`), `POSTMARK_TOKEN` (`on` refuses to start without it),
   `ALERT_MAIL_STREAM` (Postmark's stream for alerts, default `outbound`), `ALERT_PHONE_OR_SITE` (default false: a site's last working
   phone dropping is mailed only by the per-phone alert), `WEB_URL` (the link in alert email, default `https://vox.photonind.com`).
-  `RETENTION_DELETE` and the `RETENTION_…` periods (§12: nothing is deleted by default), `LIVE_911_CHECK` (§13: `report` by default) and
+  `RETENTION_DELETE` and the `RETENTION_…` periods (§12: nothing is deleted by default), `LIVE_911_CHECK` (§13: `report` by default),
+  `EMERGENCY_BACKUP_AFTER_S` (§14: how long the first carrier may say nothing to a 911 call that has a second way out, 6 seconds) and
   `CARRIER_LOW_BALANCE` (dollars at Telnyx under which staff are told, default 15; TELNYX.md, "The balance").
   `MAIL_SINK=file:<folder>` (every email to files) is for development; production refuses it. An instance's monitoring settings are in the
   database: `manage set-monitor <instance> [pinging=…] [trunk=<profile>:<key>,…] [app=…] [required=…] [live-every=…]` and
@@ -301,7 +302,7 @@ staff) and `manage retention` show how many records are past their period and th
 
 | `RETENTION_DELETE` | What | Kept | Setting |
 |---|---|---|---|
-| `911-calls` | 911 and 933 dialed (the closed problem: who, where, when), and 911 dialed in the app | 5 years after the call | `RETENTION_911_MONTHS=60` |
+| `911-calls` | 911 and 933 dialed (the closed problem: who, where, when; also the one that a carrier did not take such a call), and 911 dialed in the app | 5 years after the call | `RETENTION_911_MONTHS=60` |
 | `911-confirmations` | the 911 notice a person confirmed | 5 years after the person no longer has the line | `RETENTION_911_CONFIRMATION_MONTHS=60` |
 | `911-mail` | alert email that tells of 911 | 5 years | `RETENTION_911_MONTHS=60` |
 | `alert-mail` | every other alert email, the daily summary too | 90 days | `RETENTION_ALERT_MAIL_DAYS=90` |
@@ -336,3 +337,18 @@ a 9), from every extension, on a first try and on a transfer. This finds what th
 - **Before `LIVE_911_CHECK=block`:** `manage check-911` shows nothing, and a few weeks of publishes brought no such email. "911 is right, so
   LIVE_911_CHECK=block would have refused a good version" means that the read before the write was wrong: find out why first. On the golden phone systems,
   with all 32 standard dial plans on, it finds nothing (`tests/unit/test_live911_golden.py`).
+
+## 14. When a carrier does not take a 911 call
+
+For the phones that have a second way out for 911 (docs/911-SECOND-WAY-OUT.md): Platform, 911 shows which do, and through which carriers. Staff get one email
+the moment a call goes the second way ("a carrier did not take a 911 call", `emergency_second_way`; for 933 too), and one more if the second carrier did not take
+it either. The problem puts itself away after an hour. What to do:
+
+1. **Neither carrier took it:** call the site now. Tell them to use a cell phone for 911 until it is put right.
+2. **The second carrier took it:** the call went through, but 911 there now depends on one carrier. Find out what is wrong with the first: its trunk on Platform,
+   Instances (`gateway-probe.sh check <gateway>` on the engine), then the carrier's support.
+3. **If it will take the first carrier hours:** Platform, 911, "Change", the second carrier first, then publish. A 911 call then no longer waits for the one that is
+   down. Turn it back when it works.
+
+How long the first carrier may say nothing (6 to 7 seconds in practice, `EMERGENCY_BACKUP_AFTER_S`, 3 to 20) takes effect for a phone system at its next publish;
+until then its drift check lists the route as `waiting`. Before changing it, measure how long the first carrier takes to say anything on ordinary calls.

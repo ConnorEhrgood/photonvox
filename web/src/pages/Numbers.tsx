@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { useLoad } from '../lib/useLoad'
+import { followers } from '../lib/ways911'
 import type { CustomerNumber, Draft, DraftNumber } from '../api/types'
 import { TargetPicker, targetText, targetValue, toTarget, useDraft, useSiteNames } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
@@ -23,6 +24,7 @@ export function NumbersPage() {
   if (!draft) return <><PageHeader title="Numbers" /><ErrorText>{ps.error}</ErrorText><div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div></>
   const sites = Object.keys(draft.sites ?? {})
   const numbers = Object.entries(draft.numbers ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  const follow = followers(draft)                     // 911's second way out: the 911 center may call it back, so it rings what the site's 911 number rings
   return (
     <>
       <PageHeader title="Numbers">{canBuild && sites.length > 0 && <button className="ph-btn" onClick={() => setEditing('')}>Add a number</button>}</PageHeader>
@@ -34,12 +36,12 @@ export function NumbersPage() {
             <tbody>
               {numbers.map(([num, n]) => (
                 <tr key={num}>
-                  <td data-label="Number" className="pv-who"><strong>{num}</strong></td>
+                  <td data-label="Number" className="pv-who"><strong>{num}</strong>{follow[num] && <><br /><small className="ph-hint">911’s second way out: rings what {follow[num]} rings</small></>}</td>
                   <td data-label="Site">{names[n.site] ?? '—'}</td>
                   <td data-label="Rings">{targetText(draft, n.open)}</td>
                   <td data-label="After hours">{n.closed ? targetText(draft, n.closed) : 'the same, at all hours'}</td>
                   <td data-label="Hours">{n.closed ? (n.hours ?? draft.sites?.[n.site]?.hours ?? '—') : '—'}</td>
-                  <td data-label="">{canBuild && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Change ${num}`} onClick={() => setEditing(num)}>Change</button>}</td>
+                  <td data-label="">{canBuild && !follow[num] && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Change ${num}`} onClick={() => setEditing(num)}>Change</button>}</td>
                 </tr>
               ))}
             </tbody>

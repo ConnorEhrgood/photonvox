@@ -12,20 +12,20 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import dashboard
+from app import dashboard, ways911
 from app.db import get_db
 from app.deps import Ctx, require
 from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
-from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion
+from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion, utcnow
 from app.monitor import pane, reads
 from app.routes import alerts as alert_routes
 from app.routes.phone_system import VIEW, _instance
@@ -106,10 +106,13 @@ def _where(db: Session, ctx: Ctx, site: Optional[str]) -> Tuple[List[Dict[str, A
     return sites, chosen, ps
 
 
+def _running(db: Session, ps: PhoneSystem) -> PhoneSystemVersion:
+    return db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                       PhoneSystemVersion.number == ps.published_version)).scalar_one()
+
+
 def _published(db: Session, ps: PhoneSystem) -> Document:
-    v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
-                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one()
-    return Document.model_validate(v.document)
+    return Document.model_validate(_running(db, ps).document)
 
 
 @router.get("/dashboard")
@@ -123,8 +126,10 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
         hit = _cache.get(key)
         if hit and time.monotonic() - hit[0] < CACHE_S:
             return _personal(db, ctx, hit[1])
-    doc = _published(db, ps)
+    v = _running(db, ps)
+    doc = Document.model_validate(v.document)
     instance = _instance(ps)
+    ways = ways911.history(db, ps, doc, (v.carrier or {}).get("emergency_gateway") or instance.emergency_upstream, service.gateways(instance), utcnow() - timedelta(days=2))
     carrier = {upstreams.gateway_uuid(str(instance.id), u["key"]) for u in instance.upstreams} | set((instance.own_gateways or {}).values())
     address = {}
     for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ctx.tenant_id)).scalars():
@@ -134,10 +139,10 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
 
     def fetch(at: datetime) -> Any:
         with connect(instance) as (eng, agent):
-            return dashboard.gather(eng, agent, ps.domain_name, str(ps.domain_uuid), at)
+            return dashboard.gather(eng, agent, ps.domain_name, str(ps.domain_uuid), at, bool(ways))
     db.commit()                 # the request's database connection goes back to the pool: the engine's answer is not waited for with it
     now, raw = _gathered(str(ctx.tenant_id), str(ps.instance_id), fetch)
-    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier, alert_routes.trunk_told(ctx.tenant_id))
+    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier, alert_routes.trunk_told(ctx.tenant_id), ways)
     out.update({"published": True, "phone_system": {"status": ps.status, "version": ps.published_version}})
     out.update(_monitored(db, ctx, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])], actions=False))
     with _lock:

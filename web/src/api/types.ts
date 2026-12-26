@@ -84,7 +84,7 @@ export type CallOutcome = DraftTarget | { hangup: true }
 /** What happens to a call nobody picks up (docs/CALL-HANDLING-PLAN.md): how long the phones ring and where it goes then; each part absent until set. `no_answer` also
  *  covers a busy line, Do Not Disturb and a phone that is off, until `busy` or `offline` says otherwise. On the organization, a site or a person; the most specific wins. */
 export interface CallRules { ring_seconds?: number | null; no_answer?: CallOutcome | null; busy?: CallOutcome | null; offline?: CallOutcome | null }
-export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null; ring?: Ring; call_rules?: CallRules | null }
+export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null; ring?: Ring; call_rules?: CallRules | null; emergency_backup?: EmergencyBackup }
 
 /** The document being built (api/app/document/model.py). A target is one of {user}, {group}, {menu}, {voicemail}. */
 export type DraftTarget = Record<string, string>
@@ -96,7 +96,9 @@ export interface DraftHours { week: Partial<Record<'mon' | 'tue' | 'wed' | 'thu'
 /** A paging group: dialing its extension speaks one way through every member's phone at once. */
 export interface DraftPage { name: string; site: string; extension: string; members: string[] }
 export interface DraftDoor { name: string; site: string; extension: string; open: DraftTarget; closed?: DraftTarget | null; hours?: string | null }
-export interface DraftSite { emergency_location: string; emergency_number: string; caller_id: string; hours?: string | null; unreachable?: 'voicemail' | 'none'; outside_prefix?: '8' | '9' | null; call_rules?: CallRules | null }
+export interface DraftSite { emergency_location: string; emergency_number: string; caller_id: string; hours?: string | null; unreachable?: 'voicemail' | 'none'; outside_prefix?: '8' | '9' | null; call_rules?: CallRules | null; emergency_backup?: EmergencyBackup }
+/** A second way out for 911 (docs/911-SECOND-WAY-OUT.md): set by Photon staff, kept by the server whatever a page saves. Absent: none. */
+export interface EmergencyBackup { carrier: string; number: string; leads: boolean }
 export interface Draft {
   version: 1
   voice?: string
@@ -179,7 +181,20 @@ export interface EmergencyState {
   /** Published numbers PhotonVox doesn't compare with the carrier (a phone system taken over in place). Absent from an older server. */
   not_checked?: { number: string; site_id: string; location_id: string | null }[]
   requests: { id: string; status: string; items: { number: string; action: string }[]; reference: string; sent_at: string | null }[]
+  /** How 911 leaves the phones now, per site (name empty) and per line with a 911 number of its own, in the order tried. Absent: no line has a second way out. */
+  ways?: { site_id: string; name: string; ways: { carrier: string; number: string }[]; after_s: number }[]
 }
+
+/** Platform > 911, the second way out (GET /platform/911-ways). */
+export interface SecondWay { carrier: string; carrier_label: string; number: string; leads: boolean }
+export interface EmergencyLineRow {
+  path: string; site: string; name: string; number: string; address: string | null; second: SecondWay | null; live: SecondWay | null; waiting: boolean
+  problems: string[]; choices: { number: string; carrier: string; carrier_label: string; problem: string | null }[]
+}
+export interface EmergencyWaysOrganization {
+  tenant_id: string; organization: string; published: boolean; held: boolean; first: { carrier: string; carrier_label: string }; after_s: number; lines: EmergencyLineRow[]
+}
+export interface EmergencyWays { carriers: { key: string; label: string; test: string | null; why_not: string | null }[]; organizations: EmergencyWaysOrganization[] }
 
 export interface CarrierRequestRow {
   id: string
@@ -225,7 +240,9 @@ export interface Dashboard {
   typical?: { days: number; weekday: string; by_hour: number[]; calls_so_far: number | null; minutes_so_far: number | null; missed_so_far: number | null } | null
   busiest?: { grid: number[][]; top: { weekday: number; hour: number; calls: number } | null } | null
   week?: HourMix | null
-  emergency?: { at: string; dialed: string; extension: string | null; who: string | null; site: string | null; address: string | null; answered: boolean; seconds: number }[] | null
+  emergency?: { at: string; dialed: string; extension: string | null; who: string | null; site: string | null; address: string | null; answered: boolean; seconds: number
+    /** Only for a phone with a second way out: "second" when the first carrier did not take the call. */
+    way?: 'first' | 'second' | null; hung_up?: boolean }[] | null
   voicemail?: { new: number; boxes: { box: string; extension: string | null; name: string; new: number; oldest_new: string | null }[] } | null
   numbers?: { number: string; site: string | null; rings: string; closed: string | null; calls_today: number; last_call: string | null }[]
 }

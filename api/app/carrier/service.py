@@ -24,8 +24,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
-from app.carrier import balance as balances, e911
-from app.emergency import address_line, refresh_provider_number
+from app.carrier import balance as balances, carrier, e911
+from app.emergency import address_line, refresh_provider_number, second_ways
 from app.carrier.telnyx import REFUSED_KEY, AccountNumber, Address, Balance, EmergencyState, NumberQuery, TelnyxClient, TelnyxError, is_registered
 from app.config import settings
 from app.models import (CarrierConnection, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
@@ -271,8 +271,9 @@ def order_number(s: Session, who: Actor, number: str, tenant_id: Optional[uuid.U
 # ---- 911 ----
 
 def _document_names(doc: Dict[str, Any], number: str) -> bool:
-    """Whether a phone system document uses the number: an inbound number, a site's 911 number or caller ID, a user's caller ID or direct number."""
-    return (number in (doc.get("numbers") or {})
+    """Whether a phone system document uses the number: an inbound number, a site's 911 number or caller ID, a user's caller ID or direct number, a second
+    way out for 911."""
+    return (number in (doc.get("numbers") or {}) or number in second_ways(doc)
             or any(number in (site.get("emergency_number"), site.get("caller_id")) for site in (doc.get("sites") or {}).values())
             or any(number in (user.get("caller_id"), user.get("direct_number")) for user in (doc.get("users") or {}).values()))
 
@@ -581,6 +582,5 @@ def customer_rows(db: Session, tenant_id: uuid.UUID) -> List[Dict[str, Any]]:
     rows = db.execute(select(HeldNumber).where(HeldNumber.tenant_id == tenant_id).order_by(HeldNumber.number)).scalars().all()
     wanted = {n.e911_location_id for n in rows if n.e911_location_id}
     addresses = {loc.id: dict(loc.address) for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.id.in_(wanted))).scalars()} if wanted else {}
-    label = {PROVIDER: "Telnyx", "htc": "Hickory Telephone"}
-    return [{"number": n.number, "carrier": n.carrier, "carrier_label": label.get(n.carrier, n.carrier),
+    return [{"number": n.number, "carrier": n.carrier, "carrier_label": carrier(n.carrier).label,
              "e911": e911.customer_view(n, addresses.get(n.e911_location_id)) if n.carrier == PROVIDER else None} for n in rows]

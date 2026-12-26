@@ -506,6 +506,7 @@ describe('the 911 queue (Photon staff)', () => {
     const { calls } = renderApp(<Emergency911Page />, { routes: {
       'GET /platform/emergency-locations': () => (open ? [{ id: 'l1', organization: 'Cedar Works', site_id: 's1', key: 'main', address: ADDR }] : []),
       'POST /platform/emergency-locations/l1/validate': () => { open = false; return { id: 'l1', status: 'validated' } },
+      'GET /platform/911-ways': { carriers: [], organizations: [] },
       'GET /platform/carrier-requests': [
         { id: 'r1', organization: 'Cedar Works', carrier: 'htc', method: 'email', status: 'open', reference: '', created_at: 'x', sent_at: null,
           items: [{ number: '+17245550100', action: 'add', address: ADDR }, { number: '+17245550111', action: 'remove', address: null }],
@@ -538,6 +539,7 @@ describe('the 911 queue (Photon staff)', () => {
     const { calls } = renderApp(<Emergency911Page />, { routes: {
       'GET /platform/emergency-locations': [{ id: 'l1', organization: 'Cedar Works', site_id: 's1', key: 'main', address: { ...ADDR, unit: '' } }],
       'POST /platform/emergency-locations/l1/validate': { id: 'l1', status: 'rejected' },
+      'GET /platform/911-ways': { carriers: [], organizations: [] },
       'GET /platform/carrier-requests': [{ id: 'r1', organization: 'Cedar Works', carrier: 'htc', method: 'email', status: 'sent', reference: '', created_at: 'x', sent_at: null,
         items: [], email: { subject: 's', body: 'b' } }],
       'POST /platform/carrier-requests/r1/close': { id: 'r1', status: 'rejected' },
@@ -547,7 +549,7 @@ describe('the 911 queue (Photon staff)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Carrier rejected' }))
     expect(screen.getByText(/Sent/)).toBeInTheDocument()
     expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ ok: false, note: 'No such street' }, { ok: false, note: '' }])
-    renderApp(<Emergency911Page />, { routes: { 'GET /platform/emergency-locations': [], 'GET /platform/carrier-requests': [] } })
+    renderApp(<Emergency911Page />, { routes: { 'GET /platform/emergency-locations': [], 'GET /platform/carrier-requests': [], 'GET /platform/911-ways': { carriers: [], organizations: [] } } })
     expect(await screen.findByText('Nothing waiting for a carrier.')).toBeInTheDocument()
   })
 })

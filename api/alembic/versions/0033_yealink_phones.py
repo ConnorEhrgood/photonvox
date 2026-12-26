@@ -1,7 +1,5 @@
 """Yealink phones (docs/YEALINK.md): which make a phone is, and the address and credentials of each Yealink phone's own settings files.
 
-Its number: 0032 is held by feature/911-backup, which was written beside this one. Whoever merges second sets `down_revision` to the head they find.
-
 `phone.vendor` says who manages a phone's settings: `grandstream` (GDMS; every row there was before, by the default) or `yealink` (PhotonVox's own files).
 `phone.provision` holds what may be shown of a Yealink phone (when it last fetched its files, its firmware, whether Yealink's redirect service knows it);
 it stays empty for a Grandstream phone, whose `gdms` column is as it was. Three new tables hold secrets, so the API's role has no policy on them (only the
@@ -12,14 +10,14 @@ Expand only. Code before 0033 never writes another vendor. It doesn't know them 
 deletes Yealink phones' rows; their extensions and users stay (docs/YEALINK.md, "The way back").
 
 Revision ID: 0033
-Revises: 0031
+Revises: 0032
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql as pg
 
 revision = "0033"
-down_revision = "0031"
+down_revision = "0032"
 branch_labels = None
 depends_on = None
 

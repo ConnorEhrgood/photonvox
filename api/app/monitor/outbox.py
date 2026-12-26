@@ -34,14 +34,14 @@ from sqlalchemy.orm import Session
 
 from app import alerts, mail, token_age
 from app.access import Grant, is_active
-from app.carrier import balance
+from app.carrier import PROVIDER_CARRIERS, balance, carrier
 from app.carrier.e911 import address_hash, state_for_staff
 from app.carrier.telnyx import REFUSED_KEY
 from app.config import settings
 from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
-from app.document.validate import emergency_caller_id
+from app.document.validate import emergency_caller_id, emergency_lines
 from app.emergency import not_checked, unsent
 from app.engine import service
 from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, AuditLog, CarrierConnection, EmergencyLocation, EmergencyNumber,
@@ -338,28 +338,31 @@ class Outbox:
             db.commit()
 
     def _lost_911(self, db: Session, open_subjects: Set[str], now: datetime) -> List[rules.Want]:
-        """A want for each Telnyx number that a published phone system uses for 911 (a site's 911 number, or a user's caller ID) and that is no
-        longer registered for it: Telnyx lost it or refused it, its site's address changed after it was registered, or Telnyx no longer has the
-        number. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until it is registered."""
-        numbers = db.execute(select(HeldNumber).where(HeldNumber.carrier == "telnyx", HeldNumber.tenant_id.is_not(None),
+        """A want for each number of a carrier with an API that a published phone system uses for 911 (a site's 911 number, a user's caller ID, or the
+        number of a second way out) and that is no longer registered for it: the carrier lost it or refused it, its site's address changed after it was
+        registered, or the carrier no longer has the number. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until it is registered."""
+        numbers = db.execute(select(HeldNumber).where(HeldNumber.carrier.in_(PROVIDER_CARRIERS), HeldNumber.tenant_id.is_not(None),
                                                       HeldNumber.e911_status != "none").order_by(HeldNumber.number)).scalars().all()
         out: List[rules.Want] = []
         for n in numbers:
             tenant = db.get(Tenant, n.tenant_id)
             doc = self._doc(db, str(n.tenant_id))                      # the published document; None before the first publish
-            if tenant is None or tenant.status == "removed" or doc is None or not self._uses_for_911(doc, n.number):
+            second = doc is not None and any(ln.backup and ln.backup.number == n.number for ln in emergency_lines(doc))
+            if tenant is None or tenant.status == "removed" or doc is None or not (second or self._uses_for_911(doc, n.number)):
                 continue
+            label = carrier(n.carrier).label
             ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == n.tenant_id)).scalar_one()
             loc = db.get(EmergencyLocation, n.e911_location_id) if n.e911_location_id else None
             state = state_for_staff(n, address_hash(loc.address) if loc is not None else None)
             subject = f"number:{n.number}"
-            why = ("Telnyx no longer has the number" if n.state == "failed" else
+            why = (f"{label} no longer has the number" if n.state == "failed" else
                    "its site's 911 address changed after it was registered" if state == "stale" else
-                   "Telnyx does not show it registered" if state == "failed" else
+                   f"{label} does not show it registered" if state == "failed" else
                    "it is being registered again" if state == "provisioning" and subject in open_subjects else None)
             if why is not None:
                 out.append(rules.Want("e911_lost", subject, f"{alerts.clean(tenant.name, 120)}: {n.number} is no longer registered for 911 ({why}), "
-                                      "and a published phone system uses it for 911 calls.", min(n.checked_at or n.e911_at or now, now),
+                                      + ("and it is the second way out for 911 in a published phone system: should the first carrier not take a 911 call, the 911 center "
+                                         "would not see the right address." if second else "and a published phone system uses it for 911 calls."), min(n.checked_at or n.e911_at or now, now),
                                       tenant_id=str(n.tenant_id), instance_id=str(ps.instance_id), data={"number": n.number}))
         return out
 

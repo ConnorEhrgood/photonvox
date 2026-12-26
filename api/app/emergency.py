@@ -40,6 +40,18 @@ def address_line(a: Mapping[str, Any]) -> str:
     return f"{_clean(a.get('street'))}{unit}, {_clean(a.get('city'))}, {_clean(a.get('state'))} {_clean(a.get('zip'))}".strip()
 
 
+def second_ways(document: Mapping[str, Any]) -> Dict[str, str]:
+    """The numbers a document's 911 calls show on their second way out (docs/911-SECOND-WAY-OUT.md), each with its carrier."""
+    return {x["emergency_backup"]["number"]: x["emergency_backup"]["carrier"] for part in ("sites", "users") for x in (document.get(part) or {}).values()
+            if x.get("emergency_backup")}
+
+
+def published(db: Session, ps: Optional[PhoneSystem]) -> Mapping[str, Any]:
+    """The document that runs, as it is stored; empty before the first publish."""
+    return (db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version))
+            .scalar_one_or_none() if ps else None) or {}
+
+
 def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carrier: str = "htc") -> Optional[CarrierRequest]:
     """Register every number of the published document at its site's emergency location; returns the carrier request made, if any."""
     locs = {(str(loc.site_id), loc.key): loc for loc in db.execute(
@@ -108,14 +120,14 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
 
 def not_checked(db: Session, tenant_id: uuid.UUID) -> List[Dict[str, Any]]:
     """The published numbers nothing here compares with the carrier: those with no 911 row. That is every number of a phone system taken over in
-    place (app/engine/service.py leaves its 911 records to Photon, by hand), so a move there reaches no carrier by itself. Read only: it asks
-    nothing and stores nothing; it says which numbers these are and the address PhotonVox has for each."""
+    place (app/engine/service.py leaves its 911 records to Photon, by hand), so a move there reaches no carrier by itself; not the number of a
+    second way out, whose carrier is asked every hour (app/carrier/sweep.py). Read only: it asks nothing and stores nothing; it says which numbers
+    these are and the address PhotonVox has for each."""
     ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tenant_id)).scalar_one_or_none()
-    document = db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id,
-                                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none() if ps else None
+    document = published(db, ps)
     if not document:
         return []
-    checked = set(db.execute(select(EmergencyNumber.number).where(EmergencyNumber.tenant_id == tenant_id)).scalars())
+    checked = set(second_ways(document)) | set(db.execute(select(EmergencyNumber.number).where(EmergencyNumber.tenant_id == tenant_id)).scalars())
     locs = {(str(loc.site_id), loc.key): loc.id for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == tenant_id)).scalars()}
     out = []
     for number, n in sorted(document.get("numbers", {}).items()):
@@ -126,8 +138,9 @@ def not_checked(db: Session, tenant_id: uuid.UUID) -> List[Dict[str, Any]]:
 
 
 def _mirror(row: EmergencyNumber, h: HeldNumber, loc: Optional[EmergencyLocation], on_carrier: bool) -> None:
-    """The mirror row of a carrier-with-an-API number: `confirmed` only when the phone system has the carrier's override AND the number is registered at
-    the address the site has now (a hash of it) and in service, else `unconfirmed`."""
+    """The mirror row of a carrier-with-an-API number: `confirmed` only when 911 leaves through that carrier (`on_carrier`: the phone system has its
+    override, or this is the number of a second way out through it) AND the number is registered at the address the site has now (a hash of it) and
+    in service, else `unconfirmed`."""
     from app.carrier.e911 import address_hash       # (e911 reads address_line from here)
     if loc is not None and on_carrier and h.state == "active" and h.e911_status == "registered" and h.e911_address_hash == address_hash(loc.address):
         row.status, row.confirmed_location_id, row.confirmed_at = "confirmed", loc.id, h.e911_at
@@ -137,15 +150,15 @@ def _mirror(row: EmergencyNumber, h: HeldNumber, loc: Optional[EmergencyLocation
 
 def sync_provider_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], provider: str = "telnyx") -> None:
     """The organization's numbers held through a carrier with an API (Telnyx): each one's 911 record mirrors what the carrier has (the staff route
-    registered it: app/carrier/service.py), so the organization's emergency page is honest. No carrier request and no email: a number is
-    `confirmed` only when the phone system has the carrier's override AND the number is registered at the address its site has now, else `unconfirmed`.
+    registered it: app/carrier/service.py), so the organization's emergency page is honest. No carrier request and no email: `_mirror` says which are
+    `confirmed`.
     Numbers of this provider the document no longer holds are forgotten."""
     held = {h.number: h for h in db.execute(select(HeldNumber).where(HeldNumber.number.in_(list(document.get("numbers", {}))),
                                                                      HeldNumber.carrier == provider)).scalars()}
     locs = {(str(loc.site_id), loc.key): loc for loc in db.execute(
         select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()}
     override = db.get(PhoneSystemCarrier, ps.tenant_id)
-    on_carrier = override is not None and override.provider == provider
+    on_carrier, second = override is not None and override.provider == provider, second_ways(document)
     mine = {r.number: r for r in db.execute(select(EmergencyNumber).where(EmergencyNumber.tenant_id == ps.tenant_id,
                                                                          EmergencyNumber.carrier == provider)).scalars()}
     for number, n in sorted(document.get("numbers", {}).items()):
@@ -158,7 +171,7 @@ def sync_provider_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, A
             row = EmergencyNumber(number=number)
             db.add(row)
         row.tenant_id, row.carrier, row.location_id, row.request_id = ps.tenant_id, provider, loc.id, None
-        _mirror(row, h, loc, on_carrier)
+        _mirror(row, h, loc, on_carrier or number in second)
     for number, row in mine.items():
         if number not in held:
             db.delete(row)
@@ -173,7 +186,9 @@ def refresh_provider_number(db: Session, h: HeldNumber) -> None:
     if h.carrier not in PROVIDER_CARRIERS or row is None or row.carrier != h.carrier or row.tenant_id != h.tenant_id:
         return
     override = db.get(PhoneSystemCarrier, h.tenant_id)
-    _mirror(row, h, db.get(EmergencyLocation, row.location_id) if row.location_id else None, override is not None and override.provider == h.carrier)
+    ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == h.tenant_id)).scalar_one_or_none()
+    leaves = (override is not None and override.provider == h.carrier) or h.number in second_ways(published(db, ps))
+    _mirror(row, h, db.get(EmergencyLocation, row.location_id) if row.location_id else None, leaves)
 
 
 def compose(req: CarrierRequest, organization: str) -> Dict[str, str]:
