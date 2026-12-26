@@ -535,6 +535,8 @@ Guide" (updated 2024-03-15). Nothing was called; there is no GDMS API account ye
   user's name), under that SIP server.
 - **Per phone:** add the device (MAC, serial, the site's GDMS site), put the user's SIP account on line 1 (more lines for shared lines later),
   push the model template, and push the per-phone XML (BLF keys for the user's group, the phone's label).
+- **The buttons** (2026-12-23, built, off: docs/PHONE-BUTTONS.md): people say on a page what the buttons do, for everybody, a site, a phone model or a person, and put them on each phone themselves. This
+  replaces "push the per-phone XML (BLF keys ...)" above: nothing about buttons is pushed when a phone is added.
 - **Photon's model templates** per supported model (security: admin password set, web interface limited, SIP TLS where supported; time zone
   from the site; branding), kept in GDMS by platform staff and referenced by id in PhotonVox.
 - **Status:** the GDMS push subscription (device status, line status, alerts) wakes the worker, which confirms with `device/list` for those MACs;

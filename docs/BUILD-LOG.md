@@ -1575,3 +1575,22 @@ sources and the bench list are docs/YEALINK.md.
 - **Found on the way**: a phone's boot file with `overwrite_mode = 0` *keeps* what our file leaves blank, so clearing a removed phone, or the old provider's dial rules, only works with 1; the phones check a server's
   certificate but not its name by default; and paging may need one more header for Yealink (docs/YEALINK.md §6.9).
 - **Buttons** beside the phone's own line wait for feature/phone-buttons; `app/yealink/buttons.py` `lines` is where it joins, `app/phones/yealink.py` `buttons_of` where it hands over a phone's layout.
+
+
+## 2026-12-23 - The buttons on desk phones (branch feature/phone-buttons, off, not deployed)
+
+Connor: "We might as well start work on it now." The page where people say what the buttons on their desk phones do, and put them on the phones. docs/PHONE-BUTTONS.md has all of it; here is why it is as it is.
+
+- **The layouts are beside the phone system's document, not in it.** A button changes nothing on the engine, so it should not need a publish, wait for a hold, or make a document an older PhotonVox can't read. They have versions of
+  their own, one row per save, that the API's database role can't change.
+- **Nothing reaches a phone but one person's yes for that phone**, on exactly what they were shown. Hickory's buttons were set by hand and GDMS can't be asked for them, so "we don't know what is on it" is a state of its own, and such a phone is never
+  ticked beforehand.
+- **What Grandstream's own parameter lists said that its guides don't:** every key has to be written, also the empty ones ("Skipping one will remove everything after that VPK"); a GRP260x has as many lines as it has line keys unless it is put in account
+  mode, so a phone full of lamps could not have made a second call; a press on a ringing colleague dials `**101` by default, which we left out of the engine on purpose; and a lamp shows who the colleague is talking to unless it is told not to. The file
+  carries four settings for these and nothing else.
+- **911:** refused on a button in any form, for every make, and as a label. A phone may restart when it takes its buttons (Grandstream doesn't say), so the page says that nobody can call meanwhile, and PhotonVox waits while the phone is on a call.
+- **Found while reading:** FreeSWITCH checks the password of a phone that asks for a lamp, but by its source not that the lamp is in its own organization. To be tried on staging; it is so today, without this. `*8<extension>` (one phone's speaker) asks for a
+  PIN nobody has, so intercom isn't offered.
+- **Not proven:** everything about a real phone. The bench list is section 7.
+- **Reviewed 2026-12-26.** No phone is ticked beforehand any more, not even one that has our buttons: somebody may have changed one on the phone itself. Grandstream does document restarts after all: a phone takes a file without one unless it is told to (`P22421`) or a setting needs it. The page keeps its
+  warning until the bench has seen it. Its "User Protection" (`P9996`) keeps a key somebody set by hand from us and from GDMS. GDMS is asked by one client a turn, its silence ends the turn, its upload limit is waited for. Nothing is lost on a slow server.

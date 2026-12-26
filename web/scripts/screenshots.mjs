@@ -30,6 +30,7 @@ import { callRulesFixtures } from './fixtures/callrules.mjs'
 import * as MOVE from './fixtures/moveover.mjs'
 import { peopleFixtures } from './fixtures/people.mjs'
 import { twoWays, ways911Fixtures } from './fixtures/ways911.mjs'
+import { buttonsFixtures } from './fixtures/buttons.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 /** What a request sent, as JSON, for a fixture that answers by it (undefined when it sent nothing or something that is not JSON: an SDP offer). */
@@ -292,6 +293,8 @@ const PAGES = [
   ['ways911-setup', '/platform/911', 'staff', ['Second way out for Annex, Cedar Works', ['select', 'Number for the second way out', '+18285550153']], {}, ways911Fixtures()],
   ['ways911-none', '/platform/911', 'staff', ['Second way out for Elm Street, Elm Street Dental'], {}, ways911Fixtures()],
   ['ways911-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, twoWays(E911)],
+  // The buttons on desk phones (docs/PHONE-BUTTONS.md).
+  ...buttonsFixtures(),
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
   ['calls-setup', '/org/cedar-works/calls', 'user', [], {}],

@@ -19,6 +19,8 @@ export interface TenantAccess {
   source: 'direct' | 'partner'
   expires_at: string | null
   capabilities: string[]
+  /** What is switched on for this organization and not for every one: `phone_buttons` (docs/PHONE-BUTTONS.md). Left out when nothing is. */
+  features?: string[]
 }
 
 export interface Me {

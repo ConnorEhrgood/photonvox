@@ -20,7 +20,7 @@ from app.config import settings
 from app.db import engine, system_engine
 from app.carrier.service import CarrierError
 from app.models import utcnow
-from app.routes import (alerts, backup911, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, move_over, phone_system, phones,
+from app.routes import (alerts, backup911, buttons, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, move_over, phone_system, phones,
                         platform, summary, tenants, yealink)
 
 problem = settings.production_safe()
@@ -50,6 +50,7 @@ app.include_router(devices.me)
 app.include_router(devices.pair)
 app.include_router(extensions.router)     # before phones.router: its /phones/{phone_id} would take /phones/ext
 app.include_router(phones.router)
+app.include_router(buttons.router)
 app.include_router(phones.notify)
 app.include_router(phones.platform)
 app.include_router(yealink.router)

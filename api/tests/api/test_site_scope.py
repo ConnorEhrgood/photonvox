@@ -7,6 +7,7 @@ import uuid
 
 from fastapi.routing import APIRoute
 
+from app.config import settings
 from app.deps import REQUIRED
 from app.main import app
 from tests.api.conftest import auth, pull
@@ -75,6 +76,19 @@ SITE_AWARE = {
     ("GET", T + "/yealink/move"): "not found unless the site is one where they may enroll",
     ("POST", T + "/yealink/move"): "not found unless the site is one where they may enroll",
     ("DELETE", T + "/yealink/move"): "not found unless the site is one where they may enroll",
+    # Phone buttons (docs/PHONE-BUTTONS.md; off unless PHONE_BUTTONS names the organization: tests/api/test_buttons.py walks who may what).
+    ("GET", T + "/buttons"): "the layouts for everybody and for a model, and only the sites, people and groups where they may view",
+    ("GET", T + "/buttons/layouts/{scope}"): "a site's or a person's: not found unless at a site where they may view",
+    ("PUT", T + "/buttons/layouts/{scope}"): "a site's or a person's: only at a site where they may build; everybody's and a model's: 403 without the whole organization",
+    ("POST", T + "/buttons/layouts/{scope}/restore"): "as saving that layout",
+    ("POST", T + "/buttons/copy"): "from somebody at a site where they may view, to people at sites where they may build",
+    ("GET", T + "/buttons/phones"): "only phones at sites where they may view",
+    ("GET", T + "/buttons/phones/{phone_id}"): "not found unless the phone's site is one where they may view",
+    ("POST", T + "/buttons/phones"): "each phone: not found unless its site is one where they may control phones",
+    ("POST", T + "/buttons/phones/{phone_id}/take-back"): "not found unless the phone's site is one where they may control phones",
+    ("GET", T + "/me/buttons"): "only the person's own lines, at sites they reach",
+    ("PUT", T + "/me/buttons/{user_key}"): "not found unless it is the person's own line, at a site they reach",
+    ("POST", T + "/me/buttons/{user_key}/phones"): "not found unless it is the person's own line, at a site they reach",
     # The extension and phone level (STEP5-PLAN §3.12, WP8): each extension is at its site in the published document.
     ("GET", T + "/phones/ext"): "only extensions at the sites where they may view (row-level security too); ?site= 404 unless theirs",
     ("GET", T + "/phones/ext/{extension}"): "not found unless the extension's site is one where they may view",
@@ -105,7 +119,8 @@ def _mixed(fake, world, sub="a-mixed"):
     assert pull(fake).ok
 
 
-def test_every_route_is_organization_wide_or_says_how_it_keeps_to_sites(client, fake, world):
+def test_every_route_is_organization_wide_or_says_how_it_keeps_to_sites(client, fake, world, monkeypatch):
+    monkeypatch.setattr(settings, "phone_buttons", "all")       # switched off its routes are 404s for everybody, and nothing here would be checked
     _mixed(fake, world)
     walked, org_wide = set(), 0
     for route in _routes(app.routes):

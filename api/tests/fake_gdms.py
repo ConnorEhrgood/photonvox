@@ -98,6 +98,8 @@ class FakeGdms:
         self.unassigned: List[Tuple[str, int]] = []         # (bare MAC, line) of every successful clear of a device's line (device/account/configuration with a null account id)
         self.config_calls: List[Dict[str, Any]] = []        # every device/config/xml that was accepted: {mac, values, apply, xml}
         self.device_settings: Dict[str, Dict[str, str]] = {}  # bare MAC -> the P-values GDMS merged into the device (applyConfig true), by name ("P22313")
+        self.config_reaches = True                          # an online phone takes changed settings at once; off: GDMS keeps them and never says that the phone has them
+        self.call_status: Dict[str, str] = {}               # bare MAC -> what its line is doing (device/account/status `callStatus`); Idle when not set
         self.account_delete_refusals: Dict[int, Any] = {}   # account id -> what GDMS answers for it in the batch's errorIdList, a code or words (the account stays)
 
     # ---- helpers for tests ----
@@ -484,7 +486,7 @@ class FakeGdms:
         return {"accountStatus": dev["accountStatus"], "sipAccountInfoList": [
             {"account": idx, "sipUserId": self.accounts[aid]["sipUserId"], "serverName": self.servers[self.accounts[aid]["sipServerId"]]["serverName"],
              "sipServer": self.servers[self.accounts[aid]["sipServerId"]]["sipServer"],
-             "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled", "callStatus": "Idle", "dnd": 0}
+             "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled", "callStatus": self.call_status.get(_bare(d["mac"]), "Idle"), "dnd": 0}
             for idx, aid in sorted(dev["lines"].items())]}
 
     def op_device_config_xml(self, d: Dict[str, Any], q: Mapping[str, str]) -> Any:
@@ -508,7 +510,17 @@ class FakeGdms:
         self.config_calls.append({"mac": mac, "values": values, "apply": apply, "xml": raw})
         if apply:
             self.device_settings.setdefault(mac, {}).update(values)
+            self._configure(mac)
         return ""
+
+    def _configure(self, mac: str) -> None:
+        """A device whose settings changed: an online phone takes them at once (`config_reaches`), and GDMS then says so (`isSynchronized`, and the time of its last configuration); any other has
+        them waiting. Not known of the real one (docs/PHONE-BUTTONS.md, section 7)."""
+        dev = self.devices[mac]
+        if dev["status"] == 1 and self.config_reaches:
+            dev["isSynchronized"], dev["lastTime"] = 1, f"config {self._id()}"
+        else:
+            dev["isSynchronized"] = 0
 
     def op_callback_set_url(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         self.callback = d.get("callbackUrl")

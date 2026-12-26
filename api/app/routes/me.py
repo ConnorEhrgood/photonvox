@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app import access
 from app.access import Grant
+from app.config import settings
 from app.db import get_db
 from app.deps import Who, current_person
 from app.models import Access, Tenant, utcnow
@@ -34,6 +35,8 @@ def me(who: Who = Depends(current_person), db: Session = Depends(get_db)) -> Dic
             "id": str(t.id), "name": t.name, "slug": t.slug, "former_slugs": list(t.former_slugs or []), "status": t.status, "partner_id": str(t.partner_id) if t.partner_id else None, "role": grant.role,
             "scope": scope_json(grant), "source": grant.source, "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
             "capabilities": sorted(access.capabilities(grant, now)),
+            # What is switched on for this organization and not for every one: said only then (docs/PHONE-BUTTONS.md).
+            **({"features": ["phone_buttons"]} if settings.phone_buttons_for(t.id) else {}),
         })
     return {"id": str(who.id), "name": who.name, "email": who.email, "is_staff": who.is_staff, "is_platform_admin": who.is_platform_admin,
             "tenants": tenants}

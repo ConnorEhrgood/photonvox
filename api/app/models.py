@@ -769,6 +769,70 @@ class YealinkMove(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+# ---- the buttons on desk phones (docs/PHONE-BUTTONS.md; migration 0034) ----
+
+class ButtonLayout(Base):
+    """One saved version of one layout of phone buttons (app/buttons/model.py): everybody's (`org`), a site's, a phone model's or a person's (`ref`: the site's id, the
+    model, the user's key). A version is never changed; the one with the highest number counts. A place that is not in `buttons` is the same as in the layouts above."""
+    __tablename__ = "button_layout"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    scope: Mapped[str] = mapped_column(String(10))
+    ref: Mapped[str] = mapped_column(String(60), default="", server_default="")
+    number: Mapped[int] = mapped_column(Integer)
+    buttons: Mapped[Dict[str, Any]] = mapped_column(JSONB)
+    note: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (CheckConstraint("scope in ('org', 'site', 'model', 'person')", name="ck_button_layout_scope"),
+                      CheckConstraint("(scope = 'org') = (ref = '')", name="ck_button_layout_ref"),
+                      Index("uq_button_layout_version", "phone_system_id", "scope", "ref", "number", unique=True))
+
+
+class ButtonSetting(Base):
+    """An organization's two choices about buttons. No row: people don't change their own, and everybody may be watched."""
+    __tablename__ = "button_setting"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    own_buttons: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")          # a person may change the buttons of their own phone
+    private_people: Mapped[List[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))      # the users whose status is on nobody's button
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PhoneButtons(Base):
+    """The buttons somebody put on one phone (app/buttons/service.py): exactly what they confirmed for it (`keys`, worked out), how it is getting there, and what the phone
+    last had from here (`on_phone`, null until its maker's service said so once). No row: PhotonVox never sent this phone a button and doesn't know what is on it.
+      waiting   confirmed, not sent yet (`why`: offline, on_call, service)
+      sent      handed over; the phone hasn't been seen to have it (`why` not_confirmed: and nobody asks any more)
+      done      the phone has it
+      failed    it didn't work (`detail`)
+      stopped   somebody took it back before it was sent"""
+    __tablename__ = "phone_buttons"
+    phone_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    keys: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB)
+    digest: Mapped[str] = mapped_column(String(64))
+    replaced_unknown: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")     # confirmed though PhotonVox didn't know what was on it
+    approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    approved_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    state: Mapped[str] = mapped_column(String(10), default="waiting", server_default="waiting")
+    why: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    detail: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    tries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_try_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)       # null: nobody looks at it by itself any more
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    seen_before: Mapped[str] = mapped_column(String(40), default="", server_default="")                # when the phone last took settings before ours, in the service's words
+    modules: Mapped[int] = mapped_column(Integer, default=0, server_default="0")                       # the highest side module ever sent to it: emptied when nothing is on it any more
+    on_phone: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSONB(none_as_null=True))
+    on_phone_digest: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("state in ('waiting', 'sent', 'done', 'failed', 'stopped')", name="ck_phone_buttons_state"),)
+
+
 # ---- monitoring (docs/STEP5-PLAN.md §3.9; migration 0015) ----
 # The monitor (app/monitor, WP5) writes these as the system; app/monitor/store.py turns the rules' dataclasses into their rows and back. The
 # vocabularies are the rules' own, imported from rules.py (tests/api/test_monitor_models.py holds the migration's check constraints equal to

@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0034": ({"button_layout", "button_setting", "phone_buttons"}, set(), set()),
     "0033": ({"yealink_connection", "yealink_device", "yealink_move"}, {("phone", "vendor"), ("phone", "provision")}, set()),
     "0032": (set(), set(), set()),
     "0031": (set(), set(), set()),
@@ -201,7 +202,7 @@ def test_going_back_from_0033_takes_yealink_phones_out_and_leaves_grandstreams_a
         assert c.execute(text("select vendor, provision from phone")).all() == [("grandstream", {})]
 
 
-@pytest.mark.parametrize("undo", ["0033", "0032", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0034", "0033", "0032", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite

@@ -1,0 +1,17 @@
+[
+  {"vendor": "grandstream", "model": "GRP2602", "main": {"left": 2, "right": 0, "pages": 4, "paper": false}, "lines": 4, "screen": "mono", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2603", "main": {"left": 3, "right": 0, "pages": 4, "paper": false}, "lines": 6, "screen": "mono", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2604", "main": {"left": 3, "right": 0, "pages": 4, "paper": false}, "lines": 6, "screen": "mono", "extra": {"left": 5, "right": 5, "pages": 1, "paper": true}, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2610", "main": {"left": 2, "right": 0, "pages": 4, "paper": false}, "lines": 2, "screen": "color", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2611", "main": {"left": 3, "right": 0, "pages": 4, "paper": false}, "lines": 3, "screen": "color", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2612", "main": {"left": 2, "right": 2, "pages": 4, "paper": false}, "lines": 4, "screen": "color", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2613", "main": {"left": 3, "right": 3, "pages": 4, "paper": false}, "lines": 6, "screen": "color", "extra": null, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2614", "main": {"left": 4, "right": 0, "pages": 4, "paper": false}, "lines": 4, "screen": "color", "extra": {"left": 4, "right": 4, "pages": 3, "paper": false}, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2615", "main": {"left": 5, "right": 5, "pages": 4, "paper": false}, "lines": 5, "screen": "color", "extra": null, "module": {"left": 10, "right": 10, "pages": 2, "paper": false}, "modules": 4, "module_name": "GBX20"},
+  {"vendor": "grandstream", "model": "GRP2616", "main": {"left": 6, "right": 0, "pages": 4, "paper": false}, "lines": 6, "screen": "color", "extra": {"left": 4, "right": 4, "pages": 3, "paper": false}, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2624", "main": {"left": 4, "right": 4, "pages": 4, "paper": false}, "lines": 4, "screen": "color", "extra": null, "module": {"left": 10, "right": 10, "pages": 2, "paper": false}, "modules": 4, "module_name": "GBX20"},
+  {"vendor": "grandstream", "model": "GRP2634", "main": {"left": 4, "right": 4, "pages": 4, "paper": false}, "lines": 4, "screen": "color", "extra": {"left": 5, "right": 5, "pages": 1, "paper": true}, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2636", "main": {"left": 6, "right": 6, "pages": 4, "paper": false}, "lines": 12, "screen": "color", "extra": {"left": 12, "right": 12, "pages": 1, "paper": true}, "module": null, "modules": 0, "module_name": ""},
+  {"vendor": "grandstream", "model": "GRP2650", "main": {"left": 7, "right": 7, "pages": 4, "paper": false}, "lines": 12, "screen": "color", "extra": null, "module": {"left": 10, "right": 10, "pages": 2, "paper": false}, "modules": 4, "module_name": "GBX20"},
+  {"vendor": "grandstream", "model": "GRP2670", "main": {"left": 6, "right": 6, "pages": 4, "paper": false}, "lines": 12, "screen": "touch", "extra": null, "module": {"left": 10, "right": 10, "pages": 2, "paper": false}, "modules": 4, "module_name": "GBX20"}
+]

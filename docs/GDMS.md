@@ -436,3 +436,9 @@ so it only ever shows the list it last sent.
 **Paging groups.** What number a paging GROUP presents to a speaker (the group's extension or the caller's) has not been proven on a real speaker: test a group call before relying on a list of extensions.
 
 **Not done.** Reading the list back from the speaker (GDMS has no read for a P-value here): PhotonVox shows the list it last sent. A list edited on the speaker's own page is replaced by the next send.
+
+## 11. Phone buttons (2026-12-23, off)
+
+The same call (`device/config/xml`) carries the buttons of a GRP26xx: every key's four P-values and four settings they need, one phone at a time, only what somebody confirmed for that phone. Before it, PhotonVox reads
+`device/list` (online?) and `device/account/status` (on a call? then it waits), and after it `device/list` again (`isSynchronized`, `lastTime`). All of it in docs/PHONE-BUTTONS.md; not proven on a real phone. Never for an
+adopted phone (section 4a).
