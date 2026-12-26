@@ -27,6 +27,7 @@ import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 import { usersAutoFixtures } from './fixtures/users-autopublish.mjs'
 import { callRulesFixtures } from './fixtures/callrules.mjs'
+import * as MOVE from './fixtures/moveover.mjs'
 import { peopleFixtures } from './fixtures/people.mjs'
 import { twoWays, ways911Fixtures } from './fixtures/ways911.mjs'
 
@@ -169,6 +170,10 @@ const PAGES = [
   ['login', '/login', 'signedout'], ['pending', '/', 'pending'], ['noaccess', '/', 'noaccess'],
   ['customers-tech', '/', 'tech'], ['overview-owner', '/overview', 'owner'], ['phones-owner', '/phones', 'owner'], ['sites', '/sites', 'owner'],
   ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff', [], {}, CUST.staff], ['platform-gdms', '/platform/gdms', 'staff'], ['platform-records', '/platform/records', 'staff'],
+  // Reading a customer's phone system from a spreadsheet (docs/MOVE-OVER.md): the template, files with nothing wrong, and files with mistakes.
+  ['move-over', '/org/cedar-works/move-over', 'owner', [['text', 'People']], {}, { '/tenants/t1/move-over': [200, MOVE.OFFERED] }],
+  ...[['right', MOVE.RIGHT], ['wrong', MOVE.WRONG]].map(([name, answer]) => [`move-over-${name}`, '/org/cedar-works/move-over', 'owner', [['files', '#pv-mo-choose', answer.files.map((f) => f.name)]], {},
+    { '/tenants/t1/move-over': [200, MOVE.OFFERED], 'POST /tenants/t1/move-over/check': [200, answer] }]),
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
   // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
   ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),
@@ -363,6 +368,7 @@ try {
         else if (Array.isArray(step) && step[0] === 'clicklast') { await page.getByRole(step[1], { name: step[2], exact: true }).last().click(); await page.waitForTimeout(300) }
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'text') { await page.getByText(step[1], { exact: true }).first().click(); await page.waitForTimeout(200) }      // a <summary>, which has no role to ask for
+        else if (Array.isArray(step) && step[0] === 'files') { await page.locator(step[1]).setInputFiles(step[2].map((name) => ({ name, mimeType: 'text/csv', buffer: Buffer.from('x') }))); await page.waitForTimeout(400) }
         else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }
         else if (Array.isArray(step) && step[0] === 'type') {            // by keyboard, where the focus is: words are typed, a key is given as {Enter}
           for (const k of step.slice(1)) await (/^\{\w+\}$/.test(k) ? page.keyboard.press(k.slice(1, -1)) : page.keyboard.type(k))

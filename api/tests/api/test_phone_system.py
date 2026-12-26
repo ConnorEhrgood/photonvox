@@ -167,7 +167,7 @@ def test_the_draft_saves_with_problems_but_does_not_publish(client, world, built
 def test_bulk_import_reviews_then_adds_the_good_rows(client, world, built):
     text_ = "Cy Annex\t200\tcy@example.com\t\tAnnex\nDee\t100\n"
     r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": text_, "site_id": world.a1}).json()
-    assert [row["problems"] for row in r["rows"]] == [[], ["extension 100 is taken"]] and r["rows"][0]["user"]["site"] == world.a2
+    assert [row["problems"] for row in r["rows"]] == [[], ["extension 100 is taken: Ada Front has it"]] and r["rows"][0]["user"]["site"] == world.a2
     r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": text_, "site_id": world.a1, "group": "everyone", "apply": True}).json()
     draft = r["phone_system"]["draft"]
     assert "u-cy-annex" in draft["users"] and "u-dee" not in draft["users"] and "u-cy-annex" in draft["groups"]["everyone"]["members"]
@@ -181,7 +181,7 @@ def test_with_strict_the_rows_are_added_all_or_none(client, world, built):
     body = {"text": head + "Cy Annex,200,cy@example.com,,\nDee,100,,,\n", "site_id": world.a1, "group": "everyone", "apply": True, "strict": True}
     r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "rows_need_attention"
-    assert [row["errors"] for row in r.json()["detail"]["rows"]] == [[], [{"field": "extension", "message": "extension 100 is taken"}]]
+    assert [row["errors"] for row in r.json()["detail"]["rows"]] == [[], [{"field": "extension", "message": "extension 100 is taken: Ada Front has it"}]]
     template = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": head + "Cy,200,,,\nDee,200,,,\n", "strict": True}
     r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json=template)
     assert r.status_code == 422 and [len(row["errors"]) for row in r.json()["detail"]["rows"]] == [0, 1]

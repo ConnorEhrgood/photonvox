@@ -136,6 +136,8 @@ export interface PhoneSystemSummary {
   held?: string | null
   /** Taken over in place (decision 32): where calls ring can't be changed there yet (docs/A1-PLAN.md D11). */
   adopted: boolean
+  /** A customer's spreadsheet can be read into the draft (docs/MOVE-OVER.md; the API's MOVE_OVER_IMPORT). Absent or false: not offered. */
+  move_over?: boolean
   /** The engine serves the PhotonVox app (its instance has a gateway): only then is where calls ring a choice (D10; A1 lands dormant). */
   apps: boolean
   draft: Draft

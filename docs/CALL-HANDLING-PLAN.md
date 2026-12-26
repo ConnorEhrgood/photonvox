@@ -217,7 +217,7 @@ Agent-hours are working time for the build agents, including tests.
 | 1 (**demo slice**) | `CallRules` with `ring_seconds` and `no_answer`, organization and user levels; `effective_calls`; compiler key and builder columns; explicit-set, put-back and manifest in `adopt()`; cycle and switched-off-box validation; Edit user section with live sentence; Call flows "When nobody answers"; monitor and pane wording; plan summary in Publish | 28 to 36 h |
 | 2 | `busy` and `offline` (same code path) and the "More" fold; importer reads call_timeout and forwards into rules for new takeovers; doors and safety exclusion; Users table column | 14 to 18 h |
 | 3 | Site layer and Sites screen; `ORG_WIDE`; clone; voicemail-to-email SMTP confirmed; missed-call email | 14 to 18 h |
-| 4 (each its own go) | Outside number (about 12 h with the gate); per-user hours (about 10 h); ring a mobile at once (about 16 h, needs a grant and gate review); My phone forwarding and Do Not Disturb (about 12 h) | decide later |
+| 4 (each its own go) | Outside number (about 12 h with the gate; worked out in [MOVE-OVER.md, part 14](MOVE-OVER.md#14-build-plan-calls-to-an-outside-number-g1), 2026-12-24); per-user hours (about 10 h); ring a mobile at once (about 16 h, needs a grant and gate review); My phone forwarding and Do Not Disturb (about 12 h) | decide later |
 
 The demo needs phases 0 and 1, about 35 to 45 agent-hours. Demo story on the `demo` org: set 15 seconds and "General mailbox" for one
 person, call them, show it, show the live sentence. On Hickory, publish and show zero rows.

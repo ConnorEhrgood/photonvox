@@ -18,6 +18,7 @@ import { CallFlowsPage } from './pages/CallFlows'
 import { Emergency911Page } from './pages/Emergency911'
 import { NumberStockPage } from './pages/NumberStock'
 import { NumbersPage } from './pages/Numbers'
+import { MoveOverPage } from './pages/MoveOver'
 import { AddPhonesPage, PhonesPage } from './pages/Phones'
 import { PhonePage } from './pages/Phone'
 import { OverviewPage } from './pages/Overview'
@@ -154,6 +155,7 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
             <Route element={<Needs cap="vox.phone_system.view" />}>
               <Route path="phone-system" element={<OverviewPage />} />
               <Route path="overview" element={<Navigate to="../phone-system" replace />} />
+              <Route element={<Needs cap="vox.phone_system.build" />}><Route path="move-over" element={<MoveOverPage />} /></Route>
               <Route path="users" element={<UsersPage />} />
               <Route path="phones" element={<PhonesPage />} />
               <Route path="phones/add" element={<AddPhonesPage />} />

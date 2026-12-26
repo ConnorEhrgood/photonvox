@@ -117,3 +117,9 @@ def test_other_routes_keep_the_input_unless_it_holds_a_secret(probe):
     assert all("input" not in e for e in r.json()["detail"])
     r = c.post("/_probe/other", json={"name": "ok", "password": "hunter2hunter2", "nested": [1]})
     assert "hunter2" not in r.text
+
+
+def test_half_a_character_in_a_malformed_request_is_a_422_and_not_a_500(probe):
+    """JSON can carry one ("\\ud800" alone), and it can't be written back as UTF-8."""
+    r = probe.post("/_probe/other", content=b'{"name": "ok", "password": "ok", "nested": "\\ud800"}', headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and r.headers["content-type"] == "application/json" and r.json()["detail"][0]["loc"] == ["body", "nested"] and "\\ud800" in r.text

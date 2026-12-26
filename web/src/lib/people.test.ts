@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Draft, Site } from '../api/types'
 import { forgetKept, keep, readKept } from './kept'
@@ -92,6 +94,14 @@ describe('what is wrong with a row', () => {
     expect(said([typed('A', '200', { site: 'Warehouse' }), typed('B', '201', { site: 's2' }), typed('C', '202', { site: 's1' })], THERE)).toEqual([
       { site: 'There’s no site called “Warehouse”. Choose one.' }, { site: 'note: This site isn’t in the phone system yet. Add it under Sites before you publish.' }, {}])
   })
+
+  it('never guesses between two sites with one name: a person’s site is where 911 sends help', () => {
+    const twins = [SITES[0], { ...SITES[1], name: 'main OFFICE' }]
+    const put = (site: string) => applyPaste([], 0, readPaste(`Name\tSite\nAda\t${site}`, 'name', ALL)!, twins, 200).rows
+    expect(put('Main office')[0].site).toBe('Main office')
+    expect([...check(put('Main office'), { ...THERE, sites: twins }).values()][0].site).toEqual({ text: 'More than one site is called “Main office”. Choose one.' })
+    expect(put('s2')[0].site).toBe('s2')
+  })
 })
 
 describe('a paste', () => {
@@ -185,6 +195,15 @@ describe('a paste', () => {
     expect(r.rows.slice(0, 2).map((x) => x.id)).toEqual(rows.map((x) => x.id))
     expect(applyPaste(rows, 0, readPaste('a@example.com\nb@example.com', 'email', ALL)!, SITES, 200).rows[0]).toMatchObject({ name: 'Ada', extension: '100', email: 'a@example.com' })
   })
+})
+
+it('knows every heading the API’s importers know (one shared list)', () => {
+  const shared: Record<string, string[]> = JSON.parse(readFileSync(resolve(process.cwd(), '../contract/people/headings.json'), 'utf8'))
+  const field: Record<string, Field> = { name: 'name', extension: 'extension', email: 'email', direct_number: 'direct', site: 'site' }
+  expect(Object.keys(shared).filter((k) => k !== '$comment')).toEqual(Object.keys(field))
+  for (const [column, f] of Object.entries(field)) {
+    for (const h of shared[column]) expect([h, Object.keys(readPaste(`${h}\t${f === 'name' ? 'ext' : 'name'}\nx\ty`, 'name', ALL)!.lines[0])]).toEqual([h, expect.arrayContaining([f])])
+  }
 })
 
 describe('to and from the API', () => {
