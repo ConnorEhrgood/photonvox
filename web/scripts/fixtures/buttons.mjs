@@ -57,7 +57,7 @@ export const buttonsFixtures = () => [
   ['buttons-name', `${P}?for=person&ref=u-dana`, 'owner', [['click', 'button', /^Button 2:/], ['select', /^What it does/, 'watch'], ['click', 'combobox', 'Colleague'], ['type', 'o']], {}, table()],
   ['buttons-small-phone', `${P}?for=model&ref=GRP2602`, 'owner', [['click', 'button', /^Button 2:/]], {}, table()],
   ['buttons-side-module', `${P}?for=person&ref=u-pat`, 'owner', [['click', 'button', /^Side module 1, button 1:/]], {}, table()],
-  ['buttons-put-on', P, 'owner', [['click', 'checkbox', /^Replace the buttons on Ben/], 'Put on 2 phones'], {}, table()],
+  ['buttons-put-on', P, 'owner', [['click', 'checkbox', /^Put the buttons on Dana/], ['click', 'checkbox', /^Replace the buttons on Ben/], 'Put on 2 phones'], {}, table()],
   ['buttons-preview', P, 'owner', [['click', 'button', /^Preview for Dana/], ['wait', 400]], {}, table()],
   ['buttons-copy', `${P}?for=person&ref=u-dana`, 'owner', ['Copy to other people…'], {}, table()],
   ['my-buttons', '/org/cedar-works/my-phone', 'user', [['wait', 400]], {}, { ...table(), '/tenants/t1/me/buttons': [200, MINE] }],
