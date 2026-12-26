@@ -444,9 +444,9 @@ def test_what_can_not_be_written_now_leaves_the_phone_as_it_is(client, world, pu
     monkeypatch.undo()
     monkeypatch.setattr(settings, "yealink_phones", "on")
     monkeypatch.setattr(settings, "yealink_files_url", ORIGIN)
-    monkeypatch.setattr(steps, "buttons_of", lambda db, p: (Button("dial", "911"),))
+    monkeypatch.setattr(steps, "buttons_of", lambda db, p, model: (Button("dial", "911"),))
     assert fetch(client, home).status_code == 503
-    monkeypatch.setattr(steps, "buttons_of", lambda db, p: ())
+    monkeypatch.setattr(steps, "buttons_of", lambda db, p, model: ())
     with SystemSession() as s:
         s.get(PbxInstance, ps_row(world).instance_id).sip_access = {"outbound_proxy": "not a name"}
         s.commit()

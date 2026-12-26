@@ -1,8 +1,7 @@
 """A list of buttons, written as a Yealink phone's settings (docs/YEALINK.md, section 5). Pure.
 
-**`Button` is provisional.** The layout itself (which buttons a phone has, who may change them, the page) is the brand-neutral model of feature/phone-buttons.
-Its worked-out key (`app/buttons/rules.py` `Key`) has the same names (`kind`, `value`, `label`, `n`, `module`) and nearly the same kinds, so a list of those can be
-handed to `lines` as it is, and `Button` goes. Nothing in PhotonVox stores a `Button`.
+Which buttons a phone has, who may change them and the page are the brand-neutral app/buttons (docs/PHONE-BUTTONS.md). Its worked-out key (`app/buttons/rules.py` `Key`) has the
+same names as `Button` here (`kind`, `value`, `label`, `n`, `module`), so a list of those is handed to `lines` as it is. Nothing in PhotonVox stores a `Button`.
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ TYPES: Dict[str, int] = {
 }
 WITH_NUMBER = ("dial", "page", "watch", "park")
 ON_A_LINE = ("line", "voicemail", "dial", "page", "watch", "park", "transfer", "conference", "hold")
-NUMBER = re.compile(r"^(\+?[0-9]{2,15}|\*[0-9]{1,14})$")
+NUMBER = re.compile(r"^(\+?[0-9]{2,18}|\*[0-9]{1,14})$")          # (18: 011 and the longest number abroad, 15 digits)
 EXTENSION = re.compile(r"^[1-8][0-9]{1,4}$")
 PARK_SLOT = re.compile(r"^59(0[1-9]|[1-9][0-9])$")
 # A key is pressed by accident: a call for help is dialed on the keypad, never kept on a button.

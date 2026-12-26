@@ -157,10 +157,9 @@ be changed there without the admin password.
 
 ## 5. Buttons and key modules, as Yealink writes them
 
-*The layout itself (which buttons a phone has, who changes them, the page) is the brand-neutral one of feature/phone-buttons. This is only what a Yealink phone can
-hold and how it's written.* The writer is one function: `app/yealink/buttons.py`, `lines(model, buttons)`: a list of buttons in, the settings out, in order. Its `Button`
-is a small provisional type with the names of that branch's worked-out key (`kind`, `value`, `label`, `n`, `module`), so its keys can be handed over as they are. A phone's buttons
-are asked for in one place, `app/phones/yealink.py` `buttons_of`: today none but its own line.
+*Which buttons a phone has, who changes them and the page: docs/PHONE-BUTTONS.md. This is only what a Yealink phone can hold and how it's written.* The writer is one function: `app/yealink/buttons.py`,
+`lines(model, buttons)`: a list of buttons in, the settings out, in order. A phone's buttons are asked for in one place, `app/phones/yealink.py` `buttons_of`: what somebody confirmed for that phone, and none but
+its own line when nobody did or when the file couldn't hold them. **No button ever keeps a phone from its file**, because without it the phone has no line and no 911.
 
 ### What each model has
 

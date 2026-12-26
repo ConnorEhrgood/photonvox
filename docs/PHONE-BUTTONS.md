@@ -146,15 +146,14 @@ Refused, with a sentence: phones PhotonVox hasn't taken over yet, safety lines, 
 
 **An organization that never opens the page** has no rows, and nothing looks at its phones. With the setting off the worker doesn't even ask.
 
-**Yealink (feature/yealink, docs/YEALINK.md section 5).** The same layouts and rules. Its phones fetch their settings, so nothing is sent. Tried on 2026-12-24 with that branch at b9ef154: a list of `Key` from here goes through its writer
-(`yealink/buttons.py` `lines`) as it is, side modules too. When both are merged:
+**Yealink (docs/YEALINK.md section 5).** The same layouts, rules and yes for each phone. Its phones fetch their settings, so nothing is sent:
 1. `buttons_of` in `phones/yealink.py` returns `service.keys_for(db, phone)`: what somebody confirmed for that phone, nothing newer. **Buttons never keep a phone from its file:** a key its writer has no form for would, and the phone would have no line and no 911. So such a yes isn't
    taken, and what can't be written later is left out, with the reason on the page.
-2. A `Shape` for each model from its catalog. Until then the page says that it doesn't know the buttons of that phone, and nothing can be put on it. Steps 1 to 3 belong together: a Yealink with a shape and without step 3 would be "failed" after eight tries at GDMS while its file already holds the buttons.
+2. A `Shape` for each model from its catalog. Only what a Yealink can be shown with is offered, and only where Yealink phones are switched on.
 3. `run_one` for such a phone: "waiting" until it has fetched its file since somebody confirmed, then "done". Never "sent", so it can be taken back until then. PHONE_BUTTONS off: what waits stays out of the file.
 4. The page says for a Yealink that it fetches them at night or when it starts, and that a key somebody changed on the phone itself wins over ours until it is cleared there.
 
-All four are written and tested on branch `trial/phone-buttons-yealink` (one commit after the merge).
+Not joined yet: answering for a ringing colleague (`lines(…, pickup=…)`) and intercom have no form in a Yealink's file here, so PHONE_BUTTONS_ENGINE changes nothing on them. The writer leaves out the label of the line on key 1.
 
 ## 4. The engine
 

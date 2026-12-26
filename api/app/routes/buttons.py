@@ -23,8 +23,10 @@ from app.deps import Ctx, Who, current_person, require
 from app.gdms.client import colon
 from app.models import ButtonLayout, ButtonSetting, Phone, PhoneButtons, PhoneSystem, PhoneUserLink, utcnow
 from app.phones import enroll
+from app.phones.provider import GRANDSTREAM, YEALINK
 from app.routes.phones import CONTROL, _connected, _who, get_client_factory
 from app.routes.tenants import visible_sites
+from app.yealink import access
 
 VIEW, BUILD, SELF = "vox.phone_system.view", "vox.phone_system.build", "vox.self.manage"
 MAX_PHONES = 500
@@ -111,7 +113,8 @@ def _can(sys: service.System) -> Dict[str, Any]:
 
 def _shapes(used: List[str]) -> List[Dict[str, Any]]:
     """The phone models PhotonVox knows, the one with the most phones here first (`used`: a model for each phone)."""
-    return [{**s.view(), "used": s.model in used} for s in sorted(shapes.MODELS.values(), key=lambda s: (-used.count(s.model), s.model))]
+    return [{**s.view(), "used": s.model in used} for s in sorted(shapes.MODELS.values(), key=lambda s: (-used.count(s.model), s.model))
+            if s.vendor == GRANDSTREAM or access.on() or s.model in used]
 
 
 def _phones(db: Session, tenant_id: uuid.UUID, sites: Set[str]) -> List[Phone]:
@@ -286,14 +289,22 @@ def put_choices(body: ChoicesIn, ctx: Ctx = Depends(require(BUILD)), db: Session
 
 # ---- phones ----
 
-def _phone_view(sys: service.System, who: rules.Directory, p: Phone, row: Optional[PhoneButtons], connected: bool, keys: bool = False) -> Dict[str, Any]:
+NOT_CONNECTED = {GRANDSTREAM: "PhotonVox isn't connected to Grandstream's device management yet. Ask Photon.", YEALINK: "Yealink phones are not switched on here yet. Ask Photon."}
+
+
+def _reachable() -> FrozenSet[str]:
+    """The makes whose phones can get anything now."""
+    return frozenset(v for v, yes in ((GRANDSTREAM, _connected()), (YEALINK, access.on())) if yes)
+
+
+def _phone_view(sys: service.System, who: rules.Directory, p: Phone, row: Optional[PhoneButtons], connected: FrozenSet[str], keys: bool = False) -> Dict[str, Any]:
     """One phone: whose it is, what it would get, and how it stands. `refused`: why nothing can be put on it now. `offer`: there is something to put on it."""
     user = who.people.get(p.user_key or "")
-    out: Dict[str, Any] = {"id": str(p.id), "mac": colon(p.mac), "model": service.model_of(p), "site_id": str(p.site_id), "online": (p.gdms or {}).get("status") == "online",
+    out: Dict[str, Any] = {"id": str(p.id), "mac": colon(p.mac), "model": service.model_of(p), "site_id": str(p.site_id), "vendor": p.vendor, "online": (p.gdms or {}).get("status") == "online" if p.vendor == GRANDSTREAM else bool(p.registered),
                            "user": {"key": p.user_key, "name": user.name, "extension": user.extension} if user is not None else None}
     no = service.refusal(p, sys)
-    if no is None and not connected:
-        no = ("not_connected", "PhotonVox isn't connected to Grandstream's device management yet. Ask Photon.")
+    if no is None and p.vendor not in connected:
+        no = ("not_connected", NOT_CONNECTED[p.vendor])
     plan = service.plan(p, sys, who) if no is None or no[0] == "not_connected" else None
     digest = plan.digest if plan is not None else ""
     out.update({"refused": {"code": no[0], "detail": no[1]} if no is not None else None, "digest": digest, **service.state_view(row, digest),
@@ -313,7 +324,7 @@ def list_phones(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Dep
     """The phones at the sites this person looks after, each with how its buttons stand and whether they may put buttons on it."""
     sys = _system(db, ctx.tenant_id)
     phones = _phones(db, ctx.tenant_id, _sites(db, ctx, VIEW))
-    rows, who, connected = _states(db, phones), sys.directory(), _connected()
+    rows, who, connected = _states(db, phones), sys.directory(), _reachable()
     return [{**_phone_view(sys, who, p, rows.get(p.id), connected), "can_put": ctx.can(CONTROL, p.site_id)} for p in phones]
 
 
@@ -329,7 +340,7 @@ def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True))
     """One phone, with every key it would get: the preview before anything is put on it."""
     p = _phone(db, ctx, phone_id, VIEW)
     sys = _system(db, ctx.tenant_id)
-    return {**_phone_view(sys, sys.directory(), p, _states(db, [p]).get(p.id), _connected(), keys=True), "can_put": ctx.can(CONTROL, p.site_id)}
+    return {**_phone_view(sys, sys.directory(), p, _states(db, [p]).get(p.id), _reachable(), keys=True), "can_put": ctx.can(CONTROL, p.site_id)}
 
 
 class PutOn(BaseModel):
@@ -359,11 +370,15 @@ def _run_now(ids: List[uuid.UUID], factory: enroll.ClientFactory) -> None:
 def _approve(db: Session, ctx: Ctx, sys: service.System, p: Phone, asked: PutOn) -> PhoneButtons:
     """service.Refused when it can't be."""
     no = service.refusal(p, sys)
-    if no is None and not _connected():
-        no = ("not_connected", "PhotonVox isn't connected to Grandstream's device management yet. Ask Photon.")
+    if no is None and p.vendor not in _reachable():
+        no = ("not_connected", NOT_CONNECTED[p.vendor])
     if no is not None:
         raise service.Refused(409, *no)
-    row = service.approve(db, p, service.plan(p, sys, sys.directory()), asked.digest, asked.replace, _who(ctx))
+    plan = service.plan(p, sys, sys.directory())
+    why = service.unwritable(p, plan.result.keys)
+    if why:
+        raise service.Refused(409, "unwritable", why)
+    row = service.approve(db, p, plan, asked.digest, asked.replace, _who(ctx))
     audit.record(db, **_who(ctx), action="buttons.put_on", target_type="phone", target_id=p.id, mac=p.mac, buttons=sum(k["kind"] != "none" for k in row.keys),
                  replaced_unknown=row.replaced_unknown)
     return row
@@ -404,7 +419,7 @@ def take_back(phone_id: uuid.UUID, ctx: Ctx = Depends(require(CONTROL, sites=Tru
     audit.record(db, **_who(ctx), action="buttons.taken_back", target_type="phone", target_id=p.id, mac=p.mac)
     db.commit()
     sys = _system(db, ctx.tenant_id)
-    return {**_phone_view(sys, sys.directory(), p, row, _connected()), "can_put": True}
+    return {**_phone_view(sys, sys.directory(), p, row, _reachable()), "can_put": True}
 
 
 # ---- a person's own buttons ----
@@ -439,7 +454,7 @@ def my_buttons(ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = Depe
             return {"allowed": False, "lines": []}
         people, groups = _people(sys, sites), _groups(sys, sites)
         known = {x["key"] for x in people + groups}
-        who, connected = sys.directory(), _connected()
+        who, connected = sys.directory(), _reachable()
         lines = []
         for key in mine:
             site = _site_of(sys, key)

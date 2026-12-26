@@ -27,13 +27,14 @@ from sqlalchemy.orm import Session
 
 from app.buttons import grandstream, model, rules, shapes
 from app.buttons.rules import Directory, Engine, Key, Person
-from app.buttons.shapes import GRANDSTREAM, Shape
+from app.buttons.shapes import GRANDSTREAM, YEALINK, Shape
 from app.config import settings
 from app.document.model import PhoneSystem as Document
 from app.gdms import credentials, errors
 from app.gdms.errors import GdmsError
 from app.models import ButtonLayout, ButtonSetting, Phone, PhoneButtons, PhoneSystem, PhoneSystemVersion, utcnow
 from app.phones import enroll, retire, rules as phone_rules
+from app.yealink import buttons as yealink_keys, catalog
 
 log = logging.getLogger("photonvox.buttons")
 LEASE = timedelta(minutes=3)                # a run holds its phone this long: longer than all its calls together
@@ -45,6 +46,7 @@ MAX_TRIES = 8
 AT_ONCE = 5                                 # phones handled straight after the request; the worker takes the rest
 UPLOAD_LIMIT = 50023                        # GDMS's "upload limit": so many files at once are too many for it, so this one is tried again later
 OPEN = ("waiting", "sent")
+FETCHED_SINCE = timedelta(seconds=5)        # a phone that asked for its settings while somebody confirmed may have been given the ones before
 
 
 class Refused(Exception):
@@ -204,7 +206,33 @@ def keys_for(db: Session, phone: Phone) -> List[Key]:
     row = db.get(PhoneButtons, phone.id)
     if row is None:
         return []
-    return _keys((row.on_phone or []) if row.state == "stopped" else row.keys)
+    theirs = row.state in ("sent", "done") or (row.state == "waiting" and settings.phone_buttons_for(phone.tenant_id))         # (switched off: what waits stays waiting)
+    return _keys(row.keys if theirs else row.on_phone or [])
+
+
+def spoiled(db: Session, phone: Phone) -> None:
+    """The phone's file couldn't hold what was confirmed for it: it gets its line without them (app/phones/yealink.py `buttons_of`), and the page says so."""
+    db.execute(update(PhoneButtons).where(PhoneButtons.phone_id == phone.id).values(state="failed", why="", detail=UNWRITABLE, next_try_at=None))
+
+
+def unwritable(phone: Phone, keys: Sequence[Key]) -> str:
+    """Why this make of phone can't be given these keys, in a sentence, or "". Asked before somebody's yes is taken: a Yealink whose file can't be written would have no line."""
+    if vendor_of(phone) != YEALINK:
+        return ""
+    try:
+        yealink_keys.lines(catalog.of(model_of(phone)), keys)       # type: ignore[arg-type]
+    except yealink_keys.ButtonError as err:
+        return str(err)
+    return ""
+
+
+def _fetched(phone: Phone, row: PhoneButtons) -> bool:
+    """A phone that fetches its settings itself did so since these were confirmed: it has them. Noted on the row."""
+    at = (phone.provision or {}).get("last_at") if vendor_of(phone) == YEALINK and row.state == "waiting" else None        # (yealink_device holds secrets: not the API's to read)
+    if not at or datetime.fromisoformat(at) < row.approved_at + FETCHED_SINCE:
+        return False
+    row.state, row.why, row.detail, row.next_try_at, row.on_phone, row.on_phone_digest, row.done_at = "done", "", "", None, row.keys, row.digest, datetime.fromisoformat(at)
+    return True
 
 
 def _keys(stored: Sequence[Mapping[str, Any]]) -> List[Key]:
@@ -219,6 +247,8 @@ def approve(db: Session, phone: Phone, p: Plan, digest: str, replace: bool, who:
     row = db.get(PhoneButtons, phone.id, with_for_update=True)
     if row is not None and row.digest == digest and (row.state == "waiting" or (row.state == "sent" and not row.why)):
         return row                      # somebody confirmed the very same a moment ago, and they are on their way
+    if row is not None:
+        _fetched(phone, row)
     known = row is not None and row.on_phone is not None
     if not known and not p.result.any:
         raise Refused(409, "nothing", "Nobody set a button for this phone yet.")
@@ -238,18 +268,20 @@ def approve(db: Session, phone: Phone, p: Plan, digest: str, replace: bool, who:
 def stop(db: Session, phone: Phone) -> PhoneButtons:
     """Take back what is not sent yet."""
     row = db.get(PhoneButtons, phone.id, with_for_update=True)
-    if row is None or row.state != "waiting":
+    if row is None or row.state != "waiting" or _fetched(phone, row):
         raise Refused(409, "not_waiting", "There is nothing waiting for this phone.")
     row.state, row.why, row.detail, row.next_try_at = "stopped", "", "", None
     db.flush()
     return row
 
 
+UNWRITABLE = "One of these buttons can't be on a phone any more. Look at them, and put them on again."
 WORDS = {
     ("waiting", ""): "Waiting to be sent.",
     ("waiting", "offline"): "Waiting: the phone is offline. It gets them when it is back.",
     ("waiting", "on_call"): "Waiting: the phone is on a call. It gets them when the call is over.",
     ("waiting", "service"): "Waiting: Grandstream's service isn't taking them just now. PhotonVox tries again by itself.",
+    ("waiting", "next_look"): "Waiting: the phone looks for its settings at night, and whenever it starts.",
     ("sent", ""): "Sent. Waiting until the phone has them.",
     ("sent", "not_confirmed"): "Sent, but Grandstream hasn't said that the phone has them. Look at the phone.",
     ("done", ""): "On the phone.",
@@ -323,6 +355,11 @@ def _run(db: Session, phone_id: uuid.UUID, client_factory: enroll.ClientFactory)
     no = refusal(phone, load(db, db.get(PhoneSystem, row.phone_system_id)))
     if no is not None:
         return turn.end(db, "failed", detail=no[1]), True
+    if vendor_of(phone) == YEALINK:                         # nothing is sent: its next look at its settings brings them, however long that takes
+        if turn.hold(db) and _fetched(phone, row):
+            db.commit()
+            return row.state, True
+        return turn.later(db, "next_look", now + OFFLINE), True
     if row.state == "waiting" and now - row.approved_at > OFFLINE_FOR:
         return turn.end(db, "failed", detail="The phone was away for a week, so its buttons were not sent. Put them on again when it is back."), True
     try:
@@ -356,7 +393,7 @@ def _send(db: Session, turn: _Turn, row: PhoneButtons, phone: Phone, writer: Wri
         except ValueError as err:                           # the last look (rules.guard): the rules changed since somebody confirmed these
             log.error("buttons of phone %s were not sent: %s", phone.id, err)
             db.rollback()
-            return turn.end(db, "failed", detail="One of these buttons can't be on a phone any more. Look at them, and put them on again.")
+            return turn.end(db, "failed", detail=UNWRITABLE)
     return turn.write(db, state="sent", why="", detail="", tries=0, sent_at=now, seen_before=seen["since"][:40], next_try_at=now + timedelta(seconds=LOOKS[0]),
                       modules=max([row.modules] + [k.module for k in keys]))
 

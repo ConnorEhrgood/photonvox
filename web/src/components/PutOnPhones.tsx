@@ -9,6 +9,9 @@ import { ErrorText, Loading, Modal, StatusBadge } from './ui'
 
 export const RESTART_WORDS = 'A phone may restart while it takes its buttons. For about a minute nobody can call from it, 911 included. PhotonVox waits until the phone isn’t on a call.'
 export const UNKNOWN_WORDS = 'PhotonVox doesn’t know what is on its buttons now. They are replaced.'
+export const FETCH_WORDS = 'A Yealink phone fetches them when it next looks for its settings: at night, or whenever it starts.'
+export const KEPT_WORDS = 'A button that somebody set on the Yealink itself stays as it is until it is cleared there. The others are replaced.'
+const fetches = (p: ButtonPhone) => p.vendor === 'yealink'
 export const FEW_WORDS = 'Do a few phones at a time, so that one that works is always near.'
 export const BY_HAND_WORDS = 'A button that somebody changed on the phone itself is replaced too. PhotonVox can’t see whether there is one.'
 const MANY = 12
@@ -87,7 +90,7 @@ export const PutOnPhones = memo(function PutOnPhones({ phones, base, siteNames, 
                     <small className="ph-hint">{[p.model || 'Phone', own ? '' : siteNames[p.site_id] ?? p.mac, p.online ? '' : 'offline'].filter(Boolean).join(' · ')}</small></td>
                   <td data-label="Buttons"><PhoneButtonState phone={p} />
                     {p.refused ? <small className="ph-hint pb-words">{p.refused.detail}</small> : !p.offer ? <small className="ph-hint pb-words">Nobody set a button for this phone yet.</small> : null}
-                    {ready(p) && !p.known && isTicked(p) && <small className="pb-words pv-warning">What is on them now is replaced.</small>}
+                    {ready(p) && !p.known && isTicked(p) && <small className="pb-words pv-warning">{fetches(p) ? KEPT_WORDS : 'What is on them now is replaced.'}</small>}
                     {!p.refused && wrong(p) > 0 && <small className="pb-words pv-warning">{wrong(p) === 1 ? 'One button needs a look.' : `${wrong(p)} buttons need a look.`}</small>}
                     {!p.refused && p.problems.length > wrong(p) && <small className="ph-hint pb-words">{p.problems.length - wrong(p) === 1 ? 'One button of the layouts has' : `${p.problems.length - wrong(p)} buttons of the layouts have`} no place on this phone.</small>}</td>
                   <td data-label="">
@@ -113,10 +116,12 @@ export const PutOnPhones = memo(function PutOnPhones({ phones, base, siteNames, 
       {asking && (
         <Modal title={own ? 'Put these buttons on your phone?' : `Put these buttons on ${chosen.length} phone${chosen.length === 1 ? '' : 's'}?`} onClose={() => setAsking(false)}>
           <ul className="pv-plain pb-asked">
-            {chosen.map((p) => <li key={p.id}><strong>{who(p)}</strong> <span className="ph-hint">{p.model}</span>{!p.known && <div className="pv-warning">{UNKNOWN_WORDS}</div>}</li>)}
+            {chosen.map((p) => <li key={p.id}><strong>{who(p)}</strong> <span className="ph-hint">{p.model}</span>{!p.known && <div className="pv-warning">{fetches(p) ? KEPT_WORDS : UNKNOWN_WORDS}</div>}</li>)}
           </ul>
-          {chosen.some((p) => p.known) && <p>{BY_HAND_WORDS}</p>}
-          <p>{RESTART_WORDS}{chosen.length > 1 && ` ${FEW_WORDS}`}</p>
+          {chosen.some((p) => p.known && !fetches(p)) && <p>{BY_HAND_WORDS}</p>}
+          {chosen.some((p) => p.known && fetches(p)) && <p>{KEPT_WORDS}</p>}
+          {chosen.some((p) => !fetches(p)) && <p>{RESTART_WORDS}{chosen.length > 1 && ` ${FEW_WORDS}`}</p>}
+          {chosen.some(fetches) && <p>{FETCH_WORDS}</p>}
           <ErrorText>{error}</ErrorText>
           <div className="ph-modal-footer">
             <button type="button" className="ph-btn ph-btn-secondary" onClick={() => setAsking(false)}>Not now</button>
