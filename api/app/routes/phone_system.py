@@ -745,6 +745,9 @@ def emergency(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depen
     reqs = db.execute(select(CarrierRequest).where(CarrierRequest.tenant_id == ctx.tenant_id).order_by(CarrierRequest.created_at.desc()).limit(20)).scalars().all()
     tenant = db.get(Tenant, ctx.tenant_id)
     unchecked = [] if tenant is None or tenant.demo else not_checked(db, ctx.tenant_id)
+    # Not a number that is still with the old provider (docs/PORTING.md): no 911 call shows it, and "unconfirmed" would only worry somebody about their 911.
+    moving = _on_their_way(db, ctx)
+    nums, unchecked = [n for n in nums if n.number not in moving], [n for n in unchecked if n["number"] not in moving]
     if not ctx.reach(VIEW).reach_all:
         sites = {s.id for s in visible_sites(db, ctx, VIEW)}
         unchecked = [n for n in unchecked if uuid.UUID(n["site_id"]) in sites]

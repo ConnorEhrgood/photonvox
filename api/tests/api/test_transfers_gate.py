@@ -244,10 +244,12 @@ def test_911_of_an_existing_customer_stays_as_it_is_through_a_whole_transfer(cli
     save(client, built, rings(draft(client, built), A, B))
     assert publish(client, built).status_code == 202 and run(connect) == 1                           # the moving numbers ring; 911 is what it was
     assert of_911(world) == before and route_911(eng, world) == route
+    page = lambda: {n["number"]: n["status"] for n in client.get(f"{built}/emergency", headers=auth("a-owner")).json()["numbers"]}       # noqa: E731
+    assert page() == {MAIN: "requested"} or page() == {MAIN: "unconfirmed"}                          # nothing about a number that no 911 call shows
     on.port_becomes(A, "ported", day=utcnow())
     on.put_number(A)
     on.put_number(B)
-    assert again(client, t)["state"] == "done" and held(A).state == "active"
+    assert again(client, t)["state"] == "done" and held(A).state == "active" and set(page()) == {MAIN, A, B}
     with SystemSession() as s:
         sweep.run(s)
     assert of_911(world) == before and route_911(eng, world) == route and held(A).e911_status == "none"

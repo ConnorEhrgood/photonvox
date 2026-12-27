@@ -54,7 +54,7 @@ the same question (a restore, `manage publish`, the worker). A running version t
 
 **Every other place that reads the number stock:** the people table and the spreadsheet give such a number to somebody as a direct number that is *not* shown, and say so; the spreadsheet refuses it as a site's 911 number; Number stock doesn't
 move it to another organization, give it back, order it or register it for 911 (`number_porting`); `manage confirm-911`, `carrier-number-adopt` and the takeover refuse it as any number held through Telnyx or held already; the staff's
-daily summary leaves it out of the unconfirmed 911 numbers.
+daily summary and the customer's 911 page leave it out of the unconfirmed 911 numbers.
 
 Until then the customer's sites call out, and call 911, with a number bought from Telnyx, registered at the site's address (docs/TELNYX.md). **Nothing switches a site's 911 number by itself after the move**: staff register the moved number, then
 change it in the phone system and publish.

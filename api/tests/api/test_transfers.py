@@ -305,6 +305,19 @@ def test_the_details_go_to_telnyx_whole_since_it_empties_what_a_group_leaves_out
     assert [a.detail["fields"] for a in changed] == [["account_number", "address", "billing_number", "day", "name", "pin", "scope", "signer"], ["name"]]
 
 
+def test_what_somebody_types_is_taken_as_people_write_it(client, world, on):
+    t = begin(client, world)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"billing_number": "(724) 555-0151", "name": "  Example Bakery LLC ", "address": {"street": "1 Example St", "city": "Washington", "state": "pa", "zip": "15301"}},
+                                                  "scope": {"type": "partial", "rest": "keep", "new_billing_number": None}})
+    assert r.status_code == 200, r.text
+    h = r.json()["holder"]
+    assert (h["billing_number"], h["name"], h["address"]["state"], r.json()["scope"]["new_billing_number"]) == ("+17245550151", "Example Bakery LLC", "PA", "")
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"signer": "Pat Example"}}).json()                  # what is left out stays
+    assert (r["holder"]["billing_number"], r["holder"]["signer"], r["holder"]["name"]) == ("+17245550151", "Pat Example", "Example Bakery LLC")
+    assert api(client, "patch", f"/{t['id']}", json={"holder": {"billing_number": None}}).json()["holder"]["billing_number"] == ""
+    assert api(client, "patch", f"/{t['id']}", json={"holder": {"billing_number": "12"}}).status_code == 422 == api(client, "patch", f"/{t['id']}", json={"holder": {"address": {"state": "P"}}}).status_code
+
+
 def test_a_pin_can_be_taken_out_and_a_note_is_no_business_of_telnyxs(client, world, on):
     t = ready(client, world)
     r = api(client, "patch", f"/{t['id']}", json={"holder": {"pin": ""}}).json()

@@ -13,9 +13,9 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, StringConstraints
 
-from app.carrier import port_rules, port_views, ports
+from app.carrier import port_rules, port_views, ports, telnyx_ports
 from app.carrier.service import Actor
 from app.config import settings
 from app.db import SystemSession
@@ -66,6 +66,10 @@ def text(most: int) -> Any:
     return Annotated[str, StringConstraints(strip_whitespace=True, max_length=most, pattern=LINE)]
 
 
+# A phone number as people type it, or nothing.
+Number = Annotated[str, BeforeValidator(lambda v: "" if v is None else telnyx_ports.e164(v) or v), StringConstraints(pattern=rf"^$|{E164}")]
+
+
 class CheckIn(BaseModel):
     numbers: List[str] = Field(min_length=1, max_length=port_rules.NUMBERS_MAX)
 
@@ -81,7 +85,7 @@ class AddressIn(BaseModel):
     street: text(200) = ""        # type: ignore[valid-type]
     unit: text(60) = ""           # type: ignore[valid-type]
     city: text(100) = ""          # type: ignore[valid-type]
-    state: str = Field("", pattern=r"^([A-Z]{2})?$")
+    state: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^\s*([A-Za-z]{2})?\s*$")] = ""
     zip: str = Field("", pattern=r"^([0-9]{5}(-[0-9]{4})?)?$")
 
 
@@ -90,7 +94,7 @@ class HolderIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Optional[text(200)] = None                             # type: ignore[valid-type]
     signer: Optional[text(200)] = None                           # type: ignore[valid-type]
-    billing_number: Optional[str] = Field(None, pattern=rf"^$|{E164}")
+    billing_number: Number = ""
     account_number: Optional[SecretStr] = Field(None, max_length=60)
     pin: Optional[SecretStr] = Field(None, max_length=30)
     address: Optional[AddressIn] = None
@@ -100,7 +104,7 @@ class ScopeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Optional[Literal["full", "partial"]] = None
     rest: Optional[Literal["keep", "disconnect"]] = None
-    new_billing_number: str = Field("", pattern=rf"^$|{E164}")
+    new_billing_number: Number = ""
 
 
 class ChangeIn(BaseModel):
