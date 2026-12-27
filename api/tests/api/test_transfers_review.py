@@ -303,3 +303,19 @@ def test_a_move_that_failed_on_its_day_is_never_called_back_to_normal(alerting, 
     with SystemSession() as s:
         if state != "confirmed":
             assert {p.close_reason for p in s.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("port_late", "port_not_ready")))).scalars()} == {"transfer over"}
+
+
+# ---- what an exception says ----
+
+def test_an_exception_of_the_database_names_no_name_and_no_address(client, world, on):
+    """Its text is logged, and it used to have every value of the statement in it."""
+    t = ready(client, world, A)
+    with SystemSession() as s, pytest.raises(IntegrityError) as e:
+        s.execute(update(PortRequest).where(PortRequest.id == uuid.UUID(t["id"])).values(holder={"name": "Example Bakery LLC"}, state="nonsense"))
+    assert "ck_port_request_state" in str(e.value) and "Example Bakery" not in str(e.value)
+
+
+def test_the_worker_forgets_whom_telnyx_did_not_answer_about():
+    sweep._unanswered[uuid.uuid4()] = utcnow()
+    sweep.reset()
+    assert sweep._unanswered == {} and sweep._state["transfers_paused_until"] is None
