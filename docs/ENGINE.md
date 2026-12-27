@@ -126,6 +126,10 @@ from the archives, which is not worth it for staging.
   `pg_hba` admits only `photonvox_adapter` from 10.10.0.80, vox-agent binds 10.10.0.60:8780, and iptables admits 5432 and 8780 from 10.10.0.80
   only (saved with netfilter-persistent).
 
+- **FusionPBX's follow-me, page and ring group scripts with the caller's name cleaned** (`gate-caller-name.sh`, since 2026-12-24; backups in `/root/photon-changes/caller-name-*`; DEPLOY.md, "A caller's own name").
+  Staging's ring group script is FusionPBX's of 2026-07-14, the live engine's is of 2026-04-08; the difference is the exit key alone. The proof is `engine/staging/prove_caller_name.py`: `before` on the originals of both,
+  4 of 8 names (follow-me), 2 (ring group with an outside member) and 5 (page) set a variable on the leg that goes out; `after`, none, and 28 ordinary callers looked as before; `during`, calls stayed up.
+
 ### Staging now: vox-agent 0.4.0 and adding domains (2026-12-12)
 
 - **vox-agent 0.4.0 from merged main `2da12ab`**, installed with `agent/install.sh root@10.10.0.60 ~/.ssh/vox_staging ''

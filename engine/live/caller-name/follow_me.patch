@@ -1,0 +1,39 @@
+--- a/app/follow_me/index.lua
++++ b/app/follow_me/index.lua
+@@ -25,21 +25,31 @@
+ 	require "resources.functions.trim";
+ 	require 'resources.functions.send_mail';
+ 
++--Photon, 2026-12-23: whoever calls chooses these texts, and they go into dial strings, where a quote, "=", bracket, colon or line break adds settings to
++--the outgoing leg. A name keeps letters (accented too), digits, spaces and .,+_*&#()- and loses its '; anything else becomes a space. A number keeps less
++	local function clean_name(s)
++		s = s and s:gsub("'", ""):gsub("[^0-9A-Za-z\128-\255 .,+_*&#()%-]", " ");
++		return s and #s > 80 and s:sub(1, 80):gsub("[\192-\255][\128-\191]*$", "") or s;
++	end
++	local function clean_number(s)
++		return s and s:gsub("[^0-9A-Za-z+*#._%-]", ""):sub(1, 40);
++	end
++
+ --get the variables
+ 	if (session:ready()) then
+ 		domain_name = session:getVariable("domain_name") or '';
+ 		domain_uuid = session:getVariable("domain_uuid") or '';
+ 		uuid = session:getVariable("uuid") or '';
+ 		destination_number = session:getVariable("destination_number") or '';
+-		caller_id_name = session:getVariable("caller_id_name") or '';
+-		caller_id_number = session:getVariable("caller_id_number") or '';
+-		outbound_caller_id_name = session:getVariable("outbound_caller_id_name") or '';
+-		outbound_caller_id_number = session:getVariable("outbound_caller_id_number") or '';
++		caller_id_name = clean_name(session:getVariable("caller_id_name")) or '';
++		caller_id_number = clean_number(session:getVariable("caller_id_number")) or '';
++		outbound_caller_id_name = clean_name(session:getVariable("outbound_caller_id_name")) or '';
++		outbound_caller_id_number = clean_number(session:getVariable("outbound_caller_id_number")) or '';
+ 		call_direction = session:getVariable("call_direction") or '';
+ 		original_destination_number = session:getVariable("destination_number") or '';
+ 		missed_call_app = session:getVariable("missed_call_app") or '';
+ 		missed_call_data = session:getVariable("missed_call_data") or '';
+-		sip_to_user = session:getVariable("sip_to_user") or '';
++		sip_to_user = clean_number(session:getVariable("sip_to_user")) or '';
+ 		dialed_user = session:getVariable("dialed_user") or '';
+ 		verto_enabled = session:getVariable("verto_enabled") or '';
+ 	end
