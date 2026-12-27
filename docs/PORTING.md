@@ -12,7 +12,7 @@ records either (404). Those answers are from the description alone.
 | **A change replaces a whole group.** `end_user` with only a new name in it emptied the account number, the PIN and the address, and `documents` with only a new letter lost the bill, though the description says that what is left out stays | only whole groups are ever sent |
 | **The same order asked for twice is two orders**, also with the same reference and the same numbers | never asked for twice (rule 1) |
 | An order names its numbers **without the plus** (17245550142); everything else has it | read either way |
-| An order that was deleted, asked for by its id, is answered with **somebody's made-up order** and status 200 | orders are read by our reference, and one with another reference is dropped |
+| An order that was deleted, asked for by its id, is answered with **somebody's made-up order** and status 200 | orders are read by our reference, one that the list leaves out also by its id, and one with another reference is dropped |
 | `required_document` is the word `"null"` where the description says null | read as none |
 
 ## Where it is
@@ -102,7 +102,7 @@ and, always shown: "The customer must not cancel the old service before the numb
 | `canceled` | `cancelled` in all, or a draft that Telnyx no longer has |
 
 A request can become **several orders** at Telnyx (`POST /porting_orders` answers a list: by old provider and area). The request's state is the worst of theirs, in this order: attention, moving, canceling, waiting, confirmed, draft, done, canceled.
-A status nobody knows, a code nobody knows on an order that is under way, and an order that Telnyx no longer shows (two reads in a row) are shown as they came, as `attention`, never dropped. An order that Telnyx splits later is found by the same
+A status nobody knows, a code nobody knows on an order that is under way, and an order that Telnyx no longer shows (neither in the list nor by its id) are shown as they came, as `attention`, never dropped. An order that Telnyx splits later is found by the same
 reference and becomes one more order of the transfer.
 
 ## Data (migration 0035, expand only)
@@ -118,7 +118,7 @@ reference and becomes one more order of the transfer.
 
 ## Rules (critical modules, 100% branch coverage)
 1. **Never twice.** The request is committed before Telnyx is asked, `customer_reference` is `photonvox:<request id>`. A POST whose answer was lost is looked up by that reference (`GET /porting_orders`, `filter[customer_reference]`), never sent
-   again. Before anything is sent or canceled the orders are read; only one that Telnyx itself shows as `draft` or `exception` is sent. One person at a time (`busy_until`, five minutes at most): the second is told so, and the worker waits.
+   again. Before anything is sent or canceled the orders are read; only one that Telnyx itself shows as `draft` or `exception` is sent. One person at a time (`busy_until`, five minutes at most): the second waits a few seconds, then is told so, and the worker comes back later.
 2. A document must be linked to its order within 30 minutes or Telnyx deletes it, so uploading and linking are one request of ours. PDF, JPEG or PNG by their first bytes, 5 MB at most (the proxy lets 6 MB through on this path alone).
 3. Sending needs the platform administrator, `confirm=<number of numbers>`, a complete checklist of papers and details, a day that Telnyx still offers, everything saved here also at Telnyx, and an active customer (never a demo organization, never
    a simulated engine).

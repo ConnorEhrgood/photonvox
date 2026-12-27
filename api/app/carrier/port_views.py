@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.carrier import PROVIDER_CARRIERS, carrier, port_rules as rules, shown
 from app.carrier.e911 import address_hash
-from app.carrier.ports import day_takers, editable, first_day, going, missing, numbers_of, opened, orders_of, paper_of, state_of, waits_for_us, why_no_cancel
+from app.carrier.ports import day_takers, first_day, going, missing, numbers_of, opened, orders_of, paper_of, state_of, waits_for_us, why_no_cancel
 from app.carrier.service import PROVIDER
 from app.emergency import published
 from app.models import (EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, PhoneSystem, PortNumber, PortOrder, PortRequest, Site, Tenant, utcnow)
@@ -142,7 +142,7 @@ def view(s: Session, r: PortRequest, administrator: bool, now: Optional[datetime
         "orders": [{"id": str(o.id), "state": state_of(o), "telnyx_status": o.status, "support_key": o.support_key, "count": sum(n.order_id == o.id for n in numbers),
                     "confirmed": _iso(o.day_confirmed), "problems": problems(o)} for o in orders],
         "missing": lacking, "checklist": _checklist(s, r, numbers, now), "comments": list(r.comments),
-        "can": {"edit": editable(r), "edit_day": bool(day_takers(orders, now)), "submit": todo and not why_not,
+        "can": {"edit": waits_for_us(r, orders), "edit_day": bool(day_takers(orders, now)), "submit": todo and not why_not,
                 "cancel": not no_cancel, "why_not_submit": why_not, "why_not_cancel": no_cancel},
     }
 

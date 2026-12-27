@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -33,6 +34,7 @@ from app.models import CarrierConnection, HeldNumber, PortDocument, PortNumber, 
 
 WORK_S = 120.0                                   # no call to Telnyx starts later than this in one request
 CLAIM = timedelta(minutes=5)                     # a transfer somebody works on is free again after this, should they never say so
+WAIT_S = 6.0                                     # how long a person's request waits for the worker, or for another, to finish with it
 RECORD_LOST, RECORD_LATE = timedelta(minutes=15), timedelta(days=1)
 ON_TIME_FOR, AFTER_FOR = timedelta(hours=1), timedelta(days=1)       # the hours around the move, when an order is read every SOON
 OFTEN, SOON = timedelta(minutes=15), timedelta(minutes=2)
@@ -134,16 +136,23 @@ def _client(conn: CarrierConnection, r: Optional[PortRequest] = None) -> TelnyxC
     return c
 
 
-@contextmanager
-def working(s: Session, rid: uuid.UUID) -> Iterator[PortRequest]:
-    """The transfer, held by this request or pass alone while it talks to Telnyx about it."""
-    request(s, rid)
+def _claimed(s: Session, rid: uuid.UUID) -> bool:
     now = utcnow()
     got = s.execute(update(PortRequest).where(PortRequest.id == rid, or_(PortRequest.busy_until.is_(None), PortRequest.busy_until < now))
                     .values(busy_until=now + CLAIM).returning(PortRequest.id)).scalar()
     s.commit()
-    if got is None:
-        raise CarrierError(409, "busy", "Somebody, or PhotonVox itself, is working on this transfer right now. Try again in a minute.")
+    return got is not None
+
+
+@contextmanager
+def working(s: Session, rid: uuid.UUID, wait_s: Optional[float] = None) -> Iterator[PortRequest]:
+    """The transfer, held by this request or pass alone while it talks to Telnyx about it. Somebody who finds it held waits a moment (`wait_s`, or WAIT_S), then is told so."""
+    request(s, rid)
+    until = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
+    while not _claimed(s, rid):
+        if time.monotonic() >= until:
+            raise CarrierError(409, "busy", "Somebody, or PhotonVox itself, is working on this transfer right now. Try again in a minute.")
+        time.sleep(0.25)
     s.expire_all()
     try:
         yield request(s, rid)
@@ -297,9 +306,9 @@ def read(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortReque
     _hide(client, r)
     before = going(orders_of(s, r))
     seen = telnyx_ports.orders(client, reference(r))
-    if any(o.ref not in {x.ref for x in seen} for o in before):
-        again = telnyx_ports.orders(client, reference(r))          # one odd answer is no proof that an order is gone
-        seen = [*again, *(x for x in seen if x.ref not in {y.ref for y in again})]
+    for o in before:
+        if o.ref not in {x.ref for x in seen}:   # left out of the list: that is no proof that it is gone, so it is asked for by its id
+            seen += [x for x in [telnyx_ports.order(client, o.ref, reference(r))] if x is not None]
     _take(s, r, seen, now)
     _gone(before, seen, now)
     if r.error in (LOST, NONE_THERE, UNSURE_SENT) or r.error.startswith((UNREAD, UNSURE_CANCELED)):
@@ -436,10 +445,6 @@ def _tell(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortRequ
 
 # ---- staff's changes ----
 
-def editable(r: PortRequest) -> bool:
-    return r.state in ("draft", "attention")
-
-
 def first_day(orders: Iterable[PortOrder]) -> Optional[datetime]:
     """The first day that somebody confirmed, among the orders that are still going."""
     return min((o.day_confirmed for o in going(orders) if o.day_confirmed is not None), default=None)
@@ -487,7 +492,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
         details = holder is not None or scope is not None or from_record
         conn = service.connection(s)
         client = _client(conn, r)
-        if r.closed_at is not None or (details and not editable(r)):
+        if r.closed_at is not None or (details and not waits_for_us(r, orders_of(s, r))):
             raise _not_now(r)
         if from_record and r.record_state != "got":
             raise CarrierError(409, "no_record", "The old provider's record isn't here.")
@@ -559,7 +564,7 @@ def ask_record(s: Session, who: Actor, rid: uuid.UUID, customer_agreed: bool) ->
     if not customer_agreed:
         raise CarrierError(422, "customer_must_agree", "Ask the customer first: Photon may ask for their record only when they agreed.")
     with working(s, rid) as r:
-        if not editable(r):
+        if not waits_for_us(r, orders_of(s, r)):
             raise _not_now(r)
         if r.record_state == "asked":
             raise CarrierError(409, "record_asked", "The old provider has been asked already. Its answer comes here.")
@@ -733,6 +738,7 @@ def missing(s: Session, r: PortRequest, orders: Sequence[PortOrder], numbers: Se
 
 
 def waits_for_us(r: PortRequest, orders: Sequence[PortOrder]) -> bool:
+    """Whether something of it is ours to correct and to send: a draft, or an order that was refused. Also one whose orders nobody has seen yet."""
     return r.closed_at is None and (not orders or any(o.status in rules.SEND for o in orders))
 
 
@@ -927,7 +933,7 @@ def refresh(s: Session, rid: uuid.UUID) -> PortRequest:
 def look(s: Session, conn: CarrierConnection, client: TelnyxClient, rid: uuid.UUID, now: datetime) -> Tuple[bool, str]:
     """One transfer in the worker's pass: whether it moved on, and what went wrong (service.failure's code; "" when nothing did). A refusal that is about this one alone is
     kept for staff to read, and it waits its turn before it is asked about again."""
-    with working(s, rid) as r:
+    with working(s, rid, 0) as r:                # (the worker waits for nobody: at its next pass)
         was, code = r.state, ""
         try:
             read(s, conn, client, r, now)

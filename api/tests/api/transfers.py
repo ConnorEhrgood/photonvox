@@ -27,6 +27,7 @@ BASE = "/platform/transfers"
 def on(monkeypatch, connected):
     """The feature switched on, with Photon's Telnyx connection."""
     monkeypatch.setattr(settings, "number_transfers", True)
+    monkeypatch.setattr(ports, "WAIT_S", 0.0)
     return connected
 
 

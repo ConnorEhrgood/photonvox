@@ -164,6 +164,15 @@ def orders(c: TelnyxClient, reference: str) -> List[Seen]:
         page += 1
 
 
+def order(c: TelnyxClient, ref: str, reference: str) -> Optional[Seen]:
+    """One order by its id, when the list left it out; None when Telnyx has none, or answers with one that isn't ours."""
+    status, answer = c.request("GET", f"/porting_orders/{ref}", {"include_phone_numbers": "true"}, allow=(404,))
+    d = _dict(_dict(answer).get("data"))
+    if status != 404 and not d.get("id"):
+        raise TelnyxError(None, None, NOT_ANSWERING, transient=True)
+    return _order(c, d) if status != 404 and d["id"] == ref and d.get("customer_reference") == reference else None
+
+
 def change(c: TelnyxClient, ref: str, body: Mapping[str, Any]) -> Optional[Seen]:
     """Edit an order. Every group in `body` must be whole: Telnyx empties what a group leaves out. The order as it is afterward, when the answer is about it."""
     _status, answer = c.request("PATCH", f"/porting_orders/{ref}", body=dict(body))

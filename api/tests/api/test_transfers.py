@@ -262,6 +262,21 @@ def test_two_transfers_of_the_same_number_at_the_same_moment(client, world, on):
     assert seen["r"].status_code == 201 and len(rows(PortRequest)) == 1 and held(A) is None and str(held(B).tenant_id) == world.b and len(on.posts("/porting_orders")) == 1
 
 
+def test_a_person_waits_a_moment_while_the_worker_has_it(client, world, on, monkeypatch):
+    t = begin(client, world)
+    with SystemSession() as s:
+        s.execute(update(PortRequest).values(busy_until=utcnow() + timedelta(minutes=4)))
+        s.commit()
+
+    def done(_s):                                                                  # the worker is through with it while we wait
+        with SystemSession() as s:
+            s.execute(update(PortRequest).values(busy_until=None))
+            s.commit()
+    monkeypatch.setattr(ports.time, "sleep", done)
+    monkeypatch.setattr(ports, "WAIT_S", 5.0)
+    assert again(client, t)["state"] == "draft" and row(t).busy_until is None
+
+
 def test_a_transfer_left_busy_is_free_again_after_five_minutes(client, world, on):
     t = begin(client, world)
     with SystemSession() as s:
@@ -588,6 +603,10 @@ def test_one_order_is_not_taken_the_other_goes(client, world, on):
     assert r.status_code == 200 and r.json()["error"] == "Telnyx didn't take 1 of 2 orders. Telnyx refused it: the bill can not be read"
     assert {n["number"]: n["state"] for n in r.json()["numbers"]} == {A: "waiting", OTHER_AREA: "draft"} and r.json()["submitted_at"]
     assert again(client, t)["error"].startswith("Telnyx didn't take 1 of 2")          # stays until somebody does something about it
+    before = json.dumps(on.port(A), sort_keys=True)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"name": "Example Bakery Inc"}})       # the one that waits for us can be corrected while the other is under way
+    assert r.status_code == 200 and r.json()["can"]["edit"] is True and on.port(OTHER_AREA)["end_user"]["admin"]["entity_name"] == "Example Bakery Inc"
+    assert json.dumps(on.port(A), sort_keys=True) == before
     r = submit(client, t).json()
     assert r["error"] == "" and r["state"] == "waiting" and len(confirms(on)) == 3
 
@@ -742,8 +761,8 @@ def test_an_order_telnyx_stopped_showing_needs_somebody_to_ask_and_can_be_given_
     order = on.port_orders.pop(ref)
     r = again(client, t)
     assert (r["state"], r["orders"][0]["telnyx_status"], r["orders"][0]["problems"][0]["code"]) == ("attention", "missing", "MISSING") and held(A).state == "porting"
-    assert len([c for c in on.calls if (c["method"], c["path"]) == ("GET", "/porting_orders")][-2:]) == 2
-    assert r["can"]["submit"] is False and r["missing"] == [] and refused(submit(client, t), 409, "nothing_to_send")
+    assert on.calls[-1]["path"] == f"/porting_orders/{ref}"                          # asked for by its id before anybody concludes that
+    assert r["can"]["submit"] is False and r["can"]["edit"] is False and r["missing"] == [] and refused(submit(client, t), 409, "nothing_to_send")
     refused(api(client, "get", f"/{t['id']}/days"), 409, "not_now")
     on.port_orders[ref] = order                                                      # back again: as if nothing had been
     assert again(client, t)["state"] == "waiting"
@@ -752,17 +771,15 @@ def test_an_order_telnyx_stopped_showing_needs_somebody_to_ask_and_can_be_given_
 
 
 def test_one_odd_answer_is_no_proof_that_an_order_is_gone(client, world, on):
-    t = sent(client, world)
-    [ref] = on.port_orders
-    order = on.port_orders.pop(ref)
+    t = sent(client, world, A)
+    draft = begin(client, world, B)
     first = on._porting
-
-    def odd(method, path, query, body):
-        out = first(method, path, query, body)
-        on.port_orders[ref] = order                                                  # the second time it is there
-        return out
-    on._porting = odd
-    assert again(client, t)["state"] == "waiting"
+    on._porting = lambda method, path, query, body: (200, {"data": [], "meta": {}}) if (method, path) == ("GET", "/porting_orders") else first(method, path, query, body)
+    assert again(client, t)["state"] == "waiting" and again(client, draft)["state"] == "draft" and held(B).state == "porting"
+    on._port = lambda *a: (200, {"data": None})                                       # an answer without an order says nothing
+    refused(api(client, "post", f"/{t['id']}/refresh"), 502, "carrier_unreachable")
+    on._port = lambda method, what, o, body: (200, {"data": {**o, "customer_reference": "test-93e77321"}})       # the sandbox's, for one it doesn't have
+    assert again(client, draft)["state"] == "canceled"
 
 
 def test_canceled_by_telnyx_while_somebody_cancels_it_here(client, world, on):

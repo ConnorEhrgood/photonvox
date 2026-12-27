@@ -290,6 +290,8 @@ class FakeTelnyx:
                 else:
                     o[group] = {**dict.fromkeys(PORT_GROUPS[group]), **sent}
             return 200, {"data": json.loads(json.dumps(o))}
+        if (method, what) == ("GET", ""):
+            return 200, {"data": json.loads(json.dumps(o))}
         if (method, what) == ("DELETE", ""):
             if value != "draft":
                 return no("the porting order is not in draft state and cannot be deleted")
