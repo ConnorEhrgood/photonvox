@@ -17,6 +17,8 @@ import { NotForYou, PlatformHub, SettingsHub, SettingsIndex } from './pages/Hubs
 import { CallFlowsPage } from './pages/CallFlows'
 import { Emergency911Page } from './pages/Emergency911'
 import { NumberStockPage } from './pages/NumberStock'
+import { NewTransferPage, TransfersPage } from './pages/Transfers'
+import { TransferPage } from './pages/Transfer'
 import { NumbersPage } from './pages/Numbers'
 import { MoveOverPage } from './pages/MoveOver'
 import { AddPhonesPage, PhonesPage } from './pages/Phones'
@@ -194,8 +196,12 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
               <Route path="upstreams" element={<UpstreamsPage />} />
               <Route path="gdms" element={<GdmsPage />} />
               <Route path="numbers" element={<NumberStockPage />} />
+              <Route path="transfers" element={<TransfersPage />} />
               <Route path="records" element={<RecordsPage />} />
             </Route>
+            {/* One transfer is a page of its own, without the hub's tabs: it is worked on for weeks, also on a phone. */}
+            <Route path="platform/transfers/new" element={<NewTransferPage />} />
+            <Route path="platform/transfers/:id" element={<TransferPage />} />
           </Route>
         </Route>
       </Route>
