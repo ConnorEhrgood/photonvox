@@ -163,7 +163,7 @@ function Secret({ desk, k, hint }: { desk: Desk; k: 'holder.account_number' | 'h
 
 /** "Get the record": some old providers answer with what they have, once the customer agreed. */
 function AskForRecord({ desk }: { desk: Desk }) {
-  const { t, one, edits, change, look } = desk
+  const { t, one, edits, change, look, patch } = desk
   const { record } = t
   const [agreed, setAgreed] = useState(false)
   const found = record.state === 'got' && record.holder ? differences(record.holder, edits.value, { typed: edits.typed('holder.account_number'), stored: t.holder.account_number }) : []
@@ -178,7 +178,7 @@ function AskForRecord({ desk }: { desk: Desk }) {
     return null
   })
   const useAll = () => one.run('ask', async () => {
-    const after = await change((p) => desk.api.patch(p, { from_record: true }))
+    const after = await patch({ from_record: true }, t.version)
     edits.drop(FROM_RECORD)
     return after?.error ? savedOnlyHere(after.error) : 'Saved, as the old provider has it.'
   })

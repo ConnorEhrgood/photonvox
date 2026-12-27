@@ -32,7 +32,10 @@ export interface TransferOrder { id: string; state: TransferState; telnyx_status
 export interface TransferDay { wished: string | null; confirmed: string | null; change_until?: string | null; cancel_until?: string | null }
 
 export interface Transfer {
-  id: string; tenant_id: string; organization: string; state: TransferState; note: string
+  id: string
+  /** Another word after each change that staff save: sent back as `based_on`, it keeps one person's save from going over another's. */
+  version: string
+  tenant_id: string; organization: string; state: TransferState; note: string
   created_at: string; created_by: string; submitted_at: string | null; checked_at: string | null; error: string
   /** When Telnyx ends it by itself: a draft nobody sent, a refusal nobody corrected. */
   ends_on?: string | null
@@ -52,10 +55,11 @@ export interface Transfer {
 /** A day Telnyx offers: the numbers move between `from` and `to`. */
 export interface OfferedDay { day: string; from: string; to: string }
 
-/** A line of the list; `day`: the confirmed one; `text`: the first problem of one that needs attention. */
+/** A line of the list; `canceled`: how many of its numbers stay with the old provider; `day`: the first one that is confirmed, be it for a part only; `code` and `text`: the first
+ *  problem of one that needs attention (without a code, the text is PhotonVox's own). */
 export interface TransferRow {
-  id: string; tenant_id: string; organization: string; state: TransferState; count: number; first_number: string; day: string | null; wished?: string | null
-  created_at: string; checked_at: string | null; text?: string | null
+  id: string; tenant_id: string; organization: string; state: TransferState; count: number; first_number: string; canceled: number; day: string | null; wished?: string | null
+  created_at: string; checked_at: string | null; code?: string | null; text?: string | null
 }
 
 /** A customer's own numbers that move together (GET /tenants/{id}/transfers): on their way, or over for less than 30 days. `day`: only once it is confirmed. */

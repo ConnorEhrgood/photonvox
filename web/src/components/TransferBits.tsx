@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Api } from '../api/client'
 import type { PaperKind, Transfer, TransferProblem } from '../api/transfers'
-import { idOf, plainly, type FieldKey } from '../lib/transfers'
+import { canTellAgain, idOf, LABEL, plainly, type FieldKey } from '../lib/transfers'
 import type { Edits } from '../lib/useEdits'
 import type { OneAtATime, useTransfer } from '../lib/useTransfer'
 import { ErrorText } from './ui'
@@ -16,6 +16,8 @@ export interface Desk {
   one: OneAtATime
   look: ReturnType<typeof useTransfer>['look']
   change: ReturnType<typeof useTransfer>['change']
+  /** A change of what is stored, based on the version it was made on: refused when somebody saved something since. */
+  patch: (body: Record<string, unknown>, basedOn: string) => Promise<Transfer | null>
   /** Saves these fields, unless somebody else changed one of them meanwhile. */
   save: (place: string, keys: readonly FieldKey[]) => Promise<boolean>
 }
@@ -39,7 +41,7 @@ export const once = (list: TransferProblem[]): TransferProblem[] => list.filter(
 export const Quoted = ({ text }: { text: string }) => <>Telnyx says: “{text}”</>
 
 /** Why something was refused: in plain words where we have them, and always what Telnyx says. */
-export function Reason({ problem: { code, text } }: { problem: TransferProblem }) {
+export function Reason({ problem: { code, text } }: { problem: Pick<TransferProblem, 'code' | 'text'> }) {
   const plain = plainly(code)
   return plain ? <>{plain} <span className="ph-hint"><Quoted text={text} /></span></> : <Quoted text={text} />
 }
@@ -52,6 +54,17 @@ export function Refusals({ id, list }: { id: string; list: TransferProblem[] }) 
 
 /** After a save that Telnyx didn't get: the API's own sentence, which mostly says already that it is saved here. */
 export const savedOnlyHere = (error: string): { bad: true; text: string } => ({ bad: true, text: error.startsWith('Saved here') ? error : `Saved here. ${error}` })
+
+/** Beside "Saved here, but not at Telnyx yet": says it to them once more. What came of it is said at `place`. */
+export function TellAgain({ desk, place }: { desk: Desk; place: string }) {
+  const { t, one, patch } = desk
+  if (!canTellAgain(t)) return null
+  const tell = () => one.run(place, async () => {
+    const after = await patch({}, t.version)
+    return after?.error ? savedOnlyHere(after.error) : 'Telnyx has it now.'
+  })
+  return <p><button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" disabled={one.busy !== null} onClick={() => void tell()}>Tell Telnyx again</button></p>
+}
 
 /** What came of the button that was pressed here. `stale`: something was typed since, so "Saved." isn't true of it any more. */
 export function Outcome({ one, place, stale = false }: { one: OneAtATime; place: string; stale?: boolean }) {
@@ -91,7 +104,8 @@ export function about(desk: Desk, k: FieldKey, has: { hint?: boolean; problem?: 
 export function Theirs({ desk, k, label, theirs, say }: { desk: Desk; k: FieldKey; label: string; theirs: string; say?: (v: string) => string }) {
   return (
     <div className="pv-tr-theirs" id={`${idOf(k)}-theirs`} role="alert">
-      <p>Somebody else changed this while you were typing. It is now: <strong>{theirs ? (say?.(theirs) ?? theirs) : 'empty'}</strong>.</p>
+      <p>{desk.edits.maybe(k) ? `Somebody else saved this transfer while you were typing. They may have changed the ${LABEL[k] === 'PIN' ? 'PIN' : LABEL[k].toLowerCase()} too: what is stored can’t be shown.`
+        : <>Somebody else changed this while you were typing. It is now: <strong>{theirs ? (say?.(theirs) ?? theirs) : 'empty'}</strong>.</>}</p>
       <div className="ph-actions">
         <button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`${label}: take theirs`} onClick={() => { desk.edits.drop([k]); goTo(idOf(k)) }}>Take theirs</button>
         <button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`${label}: keep mine`} onClick={() => { desk.edits.keep(k); goTo(idOf(k)) }}>Keep mine</button>
@@ -101,7 +115,7 @@ export function Theirs({ desk, k, label, theirs, say }: { desk: Desk; k: FieldKe
 }
 
 /** Save and Undo under the fields they are about. `submit`: the button is the form's own, so that Enter saves too. */
-export function SaveBar({ desk, place, keys, submit = false }: { desk: Desk; place: string; keys: readonly FieldKey[]; submit?: boolean }) {
+export function SaveBar({ desk, place, keys, submit = false, children }: { desk: Desk; place: string; keys: readonly FieldKey[]; submit?: boolean; children?: ReactNode }) {
   const { one, edits } = desk
   const mine = edits.changed.filter((k) => keys.includes(k))
   return (
@@ -110,8 +124,10 @@ export function SaveBar({ desk, place, keys, submit = false }: { desk: Desk; pla
         <button type={submit ? 'submit' : 'button'} className="ph-btn" disabled={!mine.length || one.busy !== null} onClick={submit ? undefined : () => void desk.save(place, keys)}>{one.busy === place ? 'Saving…' : 'Save'}</button>
         {mine.length > 0 && one.busy !== place && <button type="button" className="ph-btn ph-btn-ghost" onClick={() => { edits.drop(keys); one.hush() }}>Undo</button>}
         {mine.length > 0 && one.busy !== place && <span className="ph-hint">Not saved yet.</span>}
+        {mine.length === 0 && children}
       </div>
       <Outcome one={one} place={place} stale={mine.length > 0} />
+      {one.said?.place === place && one.said.bad && <TellAgain desk={desk} place={place} />}
     </>
   )
 }

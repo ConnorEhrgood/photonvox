@@ -23,8 +23,8 @@ describe('Platform, Transfers', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('Example Bakery')
     expect(rows[0]).toHaveTextContent('Needs attention')
-    expect(rows[0]).toHaveTextContent('Telnyx says: “The person or company name does not match the one the losing service provider has on record.”')
-    expect(rows[0]).toHaveTextContent('Asked for Tuesday, January 5, at 10:00 AM (Eastern Time). Not confirmed yet.')
+    expect(rows[0]).toHaveTextContent('The old provider has another name for this account. Write it exactly as on their bill. Telnyx says: “The person or company name does not match the one the losing service provider has on record.”')
+    expect(rows[0]).toHaveTextContent('Only a part so far: Tuesday, January 5, at 10:00 AM (Eastern Time)')                       // the other part was refused
     expect(rows[1]).toHaveTextContent('(724) 555-0144')
     expect(rows[1]).toHaveTextContent('Not sent yet')
     expect(within(rows[0]).getByRole('link', { name: 'Example Bakery' })).toHaveAttribute('href', `${LIST}/${SAMPLES.list[0].id}`)
@@ -33,6 +33,19 @@ describe('Platform, Transfers', () => {
     expect(over).toHaveTextContent('Tuesday, December 15, at 10:00 AM (Eastern Time)')
     expect(screen.getByRole('link', { name: 'Transfers' })).toHaveAttribute('href', LIST)
     expect(screen.getByRole('link', { name: 'Move numbers in' })).toHaveAttribute('href', `${LIST}/new`)
+  })
+
+  it('a wish, a transfer that left a number behind, and a state only PhotonVox has a sentence for', async () => {
+    open(LIST, { [`GET ${LIST}`]: [row({ id: 'a', state: 'waiting', wished: '2027-01-05T15:00:00+00:00' }), row({ id: 'b', state: 'attention', code: null, text: 'Telnyx shows a state PhotonVox doesn’t know.' }),
+      row({ id: 'c', state: 'done', count: 3, canceled: 1, day: '2026-12-15T15:00:00+00:00' }), row({ id: 'd', state: 'done', count: 4, canceled: 2 }), row({ id: 'e', state: 'canceled', count: 2, canceled: 2 })] })
+    const rows = within(await screen.findByRole('table', { name: 'Open' })).getAllByRole('row').slice(1)
+    expect(rows[0]).toHaveTextContent('Asked for Tuesday, January 5, at 10:00 AM (Eastern Time). Not confirmed yet.')
+    expect(rows[0]).not.toHaveTextContent('with the old provider')
+    expect(rows[1]).toHaveTextContent('Needs attentionTelnyx shows a state PhotonVox doesn’t know.')                               // not Telnyx's words
+    const over = within(screen.getByRole('table', { name: 'Moved or canceled' })).getAllByRole('row').slice(1)
+    expect(over[0]).toHaveTextContent('Moved1 stays with the old provider')
+    expect(over[1]).toHaveTextContent('Moved2 stay with the old provider')
+    expect(over[2]).not.toHaveTextContent('with the old provider')
   })
 
   it('none yet, one that can’t be read, and a way on', async () => {

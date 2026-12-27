@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Api } from '../api/client'
 import type { Transfer } from '../api/transfers'
-import { isOver, words } from './transfers'
+import { isConflict, isOver, words } from './transfers'
 import { usePolling } from './usePolling'
 
 const isTransfer = (x: unknown): x is Transfer => !!x && typeof x === 'object' && 'numbers' in x && 'can' in x
@@ -28,9 +28,10 @@ export function useTransfer(api: Api, id: string) {
   }, [api, path])
   /** Reads it, and answers null when that failed (the page says so by itself). */
   const look = useCallback(() => read().catch(() => null), [read])
-  /** Changes something, then shows the transfer as it is now. A reading that began before the change can't put the old one back. A refusal is the caller's to say. */
+  /** Changes something, then shows the transfer as it is now. A reading that began before the change can't put the old one back. A refusal is the caller's to say; one because the transfer
+   *  isn't any more what the page shows (409) shows it as it is. */
   const change = useCallback(async (fn: (path: string) => Promise<unknown>): Promise<Transfer | null> => {
-    const answer = await fn(path)
+    const answer = await fn(path).catch(async (e) => { if (isConflict(e)) await look(); throw e })
     if (!isTransfer(answer)) return look()
     seq.current++
     setT(answer); setError(null)

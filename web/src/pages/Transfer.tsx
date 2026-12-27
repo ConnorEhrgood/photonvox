@@ -3,14 +3,14 @@ import { Link, useParams } from 'react-router-dom'
 import { NUMBER_TRANSFERS, type OfferedDay, type Transfer, type TransferState } from '../api/transfers'
 import { useAuth } from '../auth/AuthContext'
 import { orgPath } from '../auth/TenantContext'
-import { type Desk, goTo, once, Outcome, problemsAt, Reason, Refusals, SaveBar, savedOnlyHere, Theirs } from '../components/TransferBits'
+import { type Desk, goTo, once, Outcome, problemsAt, Reason, Refusals, SaveBar, savedOnlyHere, TellAgain, Theirs } from '../components/TransferBits'
 import { NumberList } from '../components/NumberList'
 import { TransferPapers } from '../components/TransferPapers'
 import { TransferRecord } from '../components/TransferRecord'
 import { ErrorText, LoadFailed, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { ago, plural } from '../lib/format'
 import {
-  ADDRESS_FIELDS, apart, dateWords, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isGone, isOver, NOTE_MOST, numbersWords, placeOf, plainly, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
+  ADDRESS_FIELDS, apart, canTellAgain, dateWords, dayAgain, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isChangedMeanwhile, isGone, isOver, NOTE_MOST, numbersWords, placeOf, plainly, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
 } from '../lib/transfers'
 import { useEdits } from '../lib/useEdits'
 import { useLoad } from '../lib/useLoad'
@@ -31,6 +31,8 @@ export function TransferPage() {
 }
 
 const NOTHING: Record<FieldKey, string> = fieldsOf({ holder: { address: {} }, scope: {}, day: {} } as Transfer)
+/** Of these the page only ever knows that they are set. */
+const hidden = (k: FieldKey) => (SECRETS as readonly string[]).includes(k)
 /** What a field holds once it is stored. */
 const norm = (k: FieldKey, v: string): string => (k === 'holder.billing_number' || k === 'scope.new_billing_number' ? toE164(v) : v.trim())
 
@@ -39,7 +41,7 @@ function One({ id }: { id: string }) {
   const { t, error, path, read, look, change } = useTransfer(api, id)
   const tz = useZone(t?.tenant_id)
   const stored = useMemo(() => (t ? fieldsOf(t) : NOTHING), [t])
-  const edits = useEdits<FieldKey>(stored, norm, { session: api, page: path })
+  const edits = useEdits<FieldKey>(stored, norm, { session: api, page: path, version: t?.version ?? '', hidden })
   const one = useOneAtATime((text) => withoutSecrets(text, SECRETS.map(edits.typed)))
 
   // Closing the tab asks first while something typed isn't saved.
@@ -57,29 +59,45 @@ function One({ id }: { id: string }) {
     return () => { window.removeEventListener('dragover', hold); window.removeEventListener('drop', hold) }
   }, [])
 
-  const save = useCallback((place: string, keys: readonly FieldKey[]) => one.run(place, async () => {
+  const patch = useCallback(async (body: Record<string, unknown>, basedOn: string) => {
+    const after = await change((p) => api.patch(p, { ...body, based_on: basedOn }))
+    if (after) edits.own(basedOn, after.version)
+    return after
+  }, [api, change, edits])
+
+  const save = useCallback((place: string, keys: readonly FieldKey[]) => { let tries = 3; return one.run(place, async function once(): Promise<string | { bad: true; text: string }> {
     // Read first: what somebody else changed since this person began isn't written over, and what they changed elsewhere goes along.
-    const fresh = fieldsOf(await read())
+    const was = await read()
+    const fresh = fieldsOf(was)
     const mine = keys.filter((k) => { const typed = edits.typed(k); return typed !== undefined && norm(k, typed) !== fresh[k] })
     if (!mine.length) return 'Saved.'
-    const clash = edits.against(fresh, mine)
+    const clash = edits.against(fresh, was.version, mine)
     if (clash.length) {
       window.setTimeout(() => goTo(idOf(clash[0])), 0)
       throw new Error('Not saved: somebody else changed the same thing meanwhile. Choose which one to keep, then save again.')
     }
     const sent = Object.fromEntries(mine.map((k) => [k, edits.typed(k)!])) as Partial<Record<FieldKey, string>>
-    const after = await change((p) => api.patch(p, bodyOf(sent, fresh)))
+    let after
+    try { after = await patch(bodyOf(sent, fresh), was.version) } catch (e) {
+      if (isChangedMeanwhile(e) && --tries) return once()          // somebody saved in this very moment: the same questions once more
+      const now = unsure(e) ? await look() : null
+      if (!now || now.version === was.version) throw e
+      // Only the answer was lost. (Of an account number or a PIN that can't be seen: they stay typed, and the next press settles it.)
+      edits.own(was.version, now.version)
+      if (!mine.every((k) => norm(k, sent[k]!) === fieldsOf(now)[k])) throw e
+      after = now
+    }
     if (after) edits.saved(sent)
     if (!after) return { bad: true, text: 'Saved. The page couldn’t be read again just now: it catches up by itself.' }
     if (after.error && place !== 'note') return savedOnlyHere(after.error)          // (Telnyx isn't told the note: an error that stands is about something else)
     return after.submitted_at && after.can.edit ? 'Saved. Send it again once everything is corrected.' : 'Saved.'
-  }), [api, one, read, change, edits])
+  }) }, [one, read, look, patch, edits])
 
   if (!t) {
     if (error && isGone(error)) return <><PageHeader title="No such transfer" /><p>It may have been canceled as a draft, or the address is wrong.</p><Link className="ph-btn ph-btn-secondary" to={LIST}>All transfers</Link></>
     return error ? <LoadFailed title="Transfer" error={words(error)} retry={() => void look()} /> : <><PageHeader title="Transfer" /><Loading what="the transfer" /></>
   }
-  const desk: Desk = { t, api, tz, edits, one, look, change, save }
+  const desk: Desk = { t, api, tz, edits, one, look, change, patch, save }
   return (
     <div className="pv-tr">
       <PageHeader title={`${plural(t.numbers.length, 'number')} for ${t.organization}`}><Link className="ph-btn ph-btn-secondary" to={LIST}>All transfers</Link></PageHeader>
@@ -133,7 +151,8 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
       {t.state === 'done' && <p>A number that has moved can be shown on calls now: choose it as a site’s caller ID in the customer’s phone system. For 911, first register the number under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.</p>}
       {t.state === 'canceled' && <p>{t.numbers.length === 1 ? 'If it is in the customer’s phone system, take it out: calls to it don’t come here.' : 'If they are in the customer’s phone system, take them out: calls to them don’t come here.'}</p>}
-      {t.error && <ErrorText>{t.error}</ErrorText>}
+      {t.error && <><ErrorText>{t.error}</ErrorText><TellAgain desk={desk} place="refresh" />
+        {!canTellAgain(t) && dayAgain(t) && <p><button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => goTo(idOf('day'))}>Go to the day</button></p>}</>}
       {problems.length > 0 && (
         <Todo title="To correct" list={problems.map((p) => {
           const parts = t.orders.length > 1 ? t.orders.filter((o) => o.problems.some((q) => q.code === p.code && q.text === p.text)) : []
@@ -248,7 +267,12 @@ function DayChoice({ desk, refused }: { desk: Desk; refused: boolean }) {
   // Asked for again once the numbers are parted differently: each old provider has days of its own.
   const days = useLoad(() => api.get<OfferedDay[]>(`${LIST}/${t.id}/days`), [api, t.id, t.orders.length])
   // "Telnyx doesn't offer that day": then the list here is an old one.
-  const { said } = desk.one
+  const { one } = desk
+  const { said } = one
+  const askAgain = () => one.run('day', async () => {
+    const after = await desk.patch({ day: t.day.wished }, t.version)
+    return after?.error ? savedOnlyHere(after.error) : 'Asked for again. It counts once the old provider confirms it.'
+  })
   const { reload } = days
   useEffect(() => { if (said?.bad && (said.place === 'day' || said.place === 'send')) void reload() }, [said, reload])
   const value = edits.value('day')
@@ -265,7 +289,7 @@ function DayChoice({ desk, refused }: { desk: Desk; refused: boolean }) {
           {value && !same && <option value={value}>Not offered any more: {dayWords(value, tz)}</option>}
           {offered.map((d) => <option key={d.from} value={d.from}>{dayWords(d.from, tz)}</option>)}
         </select></div>
-      <SaveBar desk={desk} place="day" keys={['day']} />
+      <SaveBar desk={desk} place="day" keys={['day']}>{same && dayAgain(t) && <button type="button" className="ph-btn ph-btn-secondary" disabled={one.busy !== null} onClick={() => void askAgain()}>Ask for this day again</button>}</SaveBar>
     </>
   )
 }

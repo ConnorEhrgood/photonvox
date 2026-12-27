@@ -25,6 +25,18 @@ export const isOver = (s: TransferState): boolean => s === 'done' || s === 'canc
 /** Whether a part is ours to correct and to send: a draft, or one that was refused (Telnyx's words; the API sends no other). */
 export const waitsForUs = (o: TransferOrder): boolean => o.telnyx_status === 'draft' || o.telnyx_status === 'exception'
 
+/** What was saved here and Telnyx hasn't taken: the API's sentence for it begins like this (docs/PORTING.md). */
+const notAtTelnyx = (t: Transfer): boolean => t.error.startsWith('Saved here, but not at Telnyx yet')
+/** Whether a save without changes tells Telnyx again what it didn't take: only what waits for us. */
+export const canTellAgain = (t: Transfer): boolean => notAtTelnyx(t) && t.orders.some(waitsForUs)
+const CHANGE_BEFORE = 72 * 36e5
+/** Whether asking once more for the day that was asked for does something: another one was confirmed, or Telnyx didn't hear of this one. (One that waits for us is told it with the rest.) */
+export function dayAgain(t: Transfer, now: number = Date.now()): boolean {
+  if (!t.day.wished || !t.can.edit_day || t.orders.some(waitsForUs)) return false
+  const at = Date.parse(t.day.wished)
+  return notAtTelnyx(t) || t.orders.some((o) => o.state === 'confirmed' && !!o.confirmed && Date.parse(o.confirmed) !== at && now < Date.parse(o.confirmed) - CHANGE_BEFORE)
+}
+
 /** The numbers that stand elsewhere than the transfer as a whole, which is only as far as the worst of its parts: some may move on a confirmed day while another was refused. */
 export function apart(t: Pick<Transfer, 'state' | 'numbers' | 'orders'>): { state: TransferState; day: string | null; numbers: string[] }[] {
   const groups = new Map<string, { state: TransferState; day: string | null; numbers: string[] }>()
@@ -59,10 +71,11 @@ export const zoneWords = (iso: string, tz: string): string =>
   new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longGeneric' }).formatToParts(new Date(iso)).find((p) => p.type === 'timeZoneName')?.value ?? tz
 export const dayAndZone = (iso: string, tz: string, now?: Date): string => `${dayWords(iso, tz, now)} (${zoneWords(iso, tz)})`
 
-/** The day as a list says it: a wish is never said without the word. */
-export function dayText({ day, wished, state }: { day: string | null; wished?: string | null; state: TransferState }, tz: string): string | null {
+const NO_DAY_YET: TransferState[] = ['draft', 'waiting', 'attention']
+/** The day as a list says it: a wish is never said without the word, nor a part's day as if it were everybody's. */
+export function dayText({ day, wished, state, count }: { day: string | null; wished?: string | null; state: TransferState; count: number }, tz: string): string | null {
   if (state === 'canceled') return null
-  if (day) return dayAndZone(day, tz)
+  if (day) return state === 'canceling' ? `It was to be ${dayAndZone(day, tz)}.` : NO_DAY_YET.includes(state) && count > 1 ? `Only a part so far: ${dayAndZone(day, tz)}` : dayAndZone(day, tz)
   return wished && state !== 'done' ? `Asked for ${dayAndZone(wished, tz)}. Not confirmed yet.` : null
 }
 
@@ -243,6 +256,9 @@ export const today = (now: Date = new Date()): string => now.toLocaleDateString(
 export const words = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 /** No answer came, or a broken one: whether it was done is not known. */
 export const unsure = (e: unknown): boolean => e instanceof ApiError && (e.status === 0 || e.status >= 500)
+/** The transfer isn't what the page took it for. */
+export const isConflict = (e: unknown): boolean => e instanceof ApiError && e.status === 409
+export const isChangedMeanwhile = (e: unknown): boolean => e instanceof ApiError && e.data?.code === 'changed_meanwhile'
 /** The API wrote a sentence for it: it knows more than this page. */
 export const hasWords = (e: unknown): boolean => e instanceof ApiError && typeof e.data?.code === 'string'
 export const isGone = (e: unknown): boolean => e instanceof ApiError && e.status === 404

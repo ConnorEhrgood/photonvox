@@ -3,7 +3,7 @@ import { ApiError } from '../api/client'
 import type { TransferState } from '../api/transfers'
 import { order, SAMPLES, transfer } from '../test/transfers'
 import {
-  customerWords, dateWords, dayAndZone, dayText, dayWords, differences, fieldsOf, fileProblem, hasWords, headline, isGone, numbersOf, numbersWords, placeOf, readNumbers, shortName, sizeWords, STATE, stateOf,
+  canTellAgain, customerWords, dateWords, dayAgain, dayAndZone, dayText, dayWords, differences, fieldsOf, fileProblem, hasWords, headline, isGone, numbersOf, numbersWords, placeOf, readNumbers, shortName, sizeWords, STATE, stateOf,
   storedWords, unsure, withoutSecrets, words, zoneWords, plainly,
 } from './transfers'
 
@@ -49,11 +49,31 @@ describe('days', () => {
     expect(dateWords('2026-12-26T15:00:00Z', NOW)).toBe('December 26')
   })
   it('never says a wish as if it were confirmed', () => {
-    expect(dayText({ day: null, wished: DAY, state: 'waiting' }, NY)).toBe('Asked for Tuesday, January 12, at 10:00 AM (Eastern Time). Not confirmed yet.')
-    expect(dayText({ day: DAY, wished: DAY, state: 'confirmed' }, NY)).toBe('Tuesday, January 12, at 10:00 AM (Eastern Time)')
-    expect(dayText({ day: null, wished: null, state: 'draft' }, NY)).toBeNull()
-    expect(dayText({ day: null, wished: DAY, state: 'done' }, NY)).toBeNull()
-    expect(dayText({ day: DAY, wished: DAY, state: 'canceled' }, NY)).toBeNull()
+    expect(dayText({ day: null, wished: DAY, state: 'waiting', count: 2 }, NY)).toBe('Asked for Tuesday, January 12, at 10:00 AM (Eastern Time). Not confirmed yet.')
+    expect(dayText({ day: DAY, wished: DAY, state: 'confirmed', count: 2 }, NY)).toBe('Tuesday, January 12, at 10:00 AM (Eastern Time)')
+    expect(dayText({ day: null, wished: null, state: 'draft', count: 2 }, NY)).toBeNull()
+    expect(dayText({ day: null, wished: DAY, state: 'done', count: 2 }, NY)).toBeNull()
+    expect(dayText({ day: DAY, wished: DAY, state: 'canceled', count: 2 }, NY)).toBeNull()
+  })
+  it('nor a part’s day as if it were everybody’s, nor one that won’t come', () => {
+    for (const state of ['draft', 'waiting', 'attention'] as const) expect(dayText({ day: DAY, wished: DAY, state, count: 2 }, NY)).toBe('Only a part so far: Tuesday, January 12, at 10:00 AM (Eastern Time)')
+    expect(dayText({ day: DAY, wished: DAY, state: 'attention', count: 1 }, NY)).toBe('Tuesday, January 12, at 10:00 AM (Eastern Time)')          // one number has no parts
+    expect(dayText({ day: DAY, wished: DAY, state: 'moving', count: 2 }, NY)).toBe('Tuesday, January 12, at 10:00 AM (Eastern Time)')
+    expect(dayText({ day: DAY, wished: DAY, state: 'canceling', count: 2 }, NY)).toBe('It was to be Tuesday, January 12, at 10:00 AM (Eastern Time).')
+  })
+  it('the same day is asked for again only where that does something', () => {
+    const now = Date.parse('2026-12-28T12:00:00Z')
+    const confirmed = (day: string | null, over = {}) => transfer('confirmed', { orders: [order('confirmed', { confirmed: day })], ...over })          // 2027-01-05 was asked for
+    expect(dayAgain(confirmed('2027-01-05T15:00:00.000Z'), now)).toBe(false)
+    expect(dayAgain(confirmed('2027-01-11T15:00:00+00:00'), now)).toBe(true)
+    expect(dayAgain(confirmed('2026-12-31T11:00:00+00:00'), now)).toBe(false)                                         // 71 hours: too late for that one
+    expect(dayAgain(confirmed('2027-01-11T15:00:00+00:00', { day: { wished: null } }), now)).toBe(false)
+    expect(dayAgain(transfer('waiting'), now)).toBe(false)
+    const untold = 'Saved here, but not at Telnyx yet: Telnyx is not answering right now. Choose the day again to ask for it.'
+    expect(dayAgain(transfer('waiting', { error: untold }), now)).toBe(true)
+    expect(dayAgain(transfer('waiting', { error: 'Telnyx may not have canceled all of it.' }), now)).toBe(false)
+    expect(dayAgain(transfer('draft', { error: untold }), now)).toBe(false)                                           // that one is told everything again
+    expect([canTellAgain(transfer('draft', { error: untold })), canTellAgain(transfer('waiting', { error: untold })), canTellAgain(transfer('draft'))]).toEqual([true, false, false])
   })
 })
 

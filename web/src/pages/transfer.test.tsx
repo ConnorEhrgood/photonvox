@@ -13,7 +13,9 @@ type Routes = Record<string, unknown>
 function open(t: Transfer, routes: Routes = {}, me = STAFF) {
   const server = { t }
   const view = renderApp(<App />, { route: PATH, me, bare: true, routes: { [`GET ${PATH}`]: () => server.t, [`GET ${PATH}/days`]: SAMPLES.days, ...routes } })
-  return { ...view, server, writes: () => view.calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path.replace(PATH, ''), c.body]), reads: () => view.calls.filter((c) => c.method === 'GET' && c.path === PATH).length }
+  const sent = () => view.calls.filter((c) => c.method !== 'GET')
+  const without = (body: unknown) => { if (!body || typeof body !== 'object') return body; const { based_on: _version, ...rest } = body as Record<string, unknown>; return rest }
+  return { ...view, server, writes: () => sent().map((c) => [c.method, c.path.replace(PATH, ''), without(c.body)]), basedOn: () => sent().filter((c) => c.method === 'PATCH').map((c) => (c.body as { based_on?: string }).based_on), reads: () => view.calls.filter((c) => c.method === 'GET' && c.path === PATH).length }
 }
 const ready = () => screen.findByRole('heading', { name: '1. Numbers' })
 const section = (name: string | RegExp) => within(screen.getByRole('region', { name }))
@@ -457,6 +459,149 @@ describe('one transfer: the record', () => {
   })
 })
 
+describe('one transfer: each save is based on what the page read', () => {
+  const CHANGED = 'Nothing was saved: somebody else changed this transfer meanwhile. Look at it again, then make your change once more.'
+  const PIN = 'They may have changed the PIN too: what is stored can’t be shown.'
+  /** A server that keeps versions, as the API does. `first` runs before a save is looked at: somebody else is quicker. */
+  function keeps(t: Transfer, over: Record<string, unknown> = {}) {
+    const other = (o: Partial<Transfer>) => { page.server.t = { ...page.server.t, ...o, version: `${page.server.t.version}+` } }
+    const asked: { first?: () => void; lost?: boolean; error?: string } = {}
+    const page = open(t, { [`PATCH ${PATH}`]: (body: unknown) => {
+      const { first, lost } = asked
+      asked.first = asked.lost = undefined
+      first?.()
+      const { based_on, holder, note } = body as { based_on: string; note?: string; holder?: Partial<Record<string, string>> }
+      if (based_on !== page.server.t.version) return refusal(409, 'changed_meanwhile', CHANGED)
+      const { pin, account_number: _a, ...rest } = holder ?? {}
+      other({ note: note ?? page.server.t.note, error: asked.error ?? '', holder: { ...page.server.t.holder, ...(rest as object), ...(pin ? { pin: { set: true } } : {}) } })
+      return lost ? lostAnswer() : page.server.t
+    }, ...over })
+    return { ...page, other, asked }
+  }
+  const holder = (o: Partial<Transfer['holder']>) => ({ holder: { ...SAMPLES.attention.holder, ...o } })
+
+  it('somebody saved in that very moment, elsewhere: read again and saved on top of it, without a question', async () => {
+    const { asked, other, writes, basedOn, server } = keeps(transfer('draft'))
+    await ready()
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    asked.first = () => other(holder({ name: 'Theirs' }))
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    expect(writes()).toHaveLength(2)
+    expect(basedOn()).toEqual([SAMPLES.attention.version, `${SAMPLES.attention.version}+`])
+    expect([server.t.holder.name, server.t.holder.signer]).toEqual(['Theirs', 'Pat Example Jr'])
+  })
+
+  it('in the same field: the question, with everything still typed', async () => {
+    const { asked, other, writes, server } = keeps(transfer('draft'))
+    await ready()
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.type(screen.getByLabelText('Street'), ' East')
+    asked.first = () => other(holder({ signer: 'Sam Other' }))
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText(/^Not saved: somebody else changed the same thing/)).toBeInTheDocument()
+    expect(writes()).toHaveLength(1)
+    expect(screen.getByText(/^Somebody else changed this while/)).toHaveTextContent('It is now: Sam Other.')
+    expect(screen.getByLabelText('Street')).toHaveValue('1 Example St East')
+    await userEvent.click(screen.getByRole('button', { name: 'Who may sign: keep mine' }))
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    expect(server.t.holder.signer).toBe('Pat Example Jr')
+  })
+
+  it('two different PINs: both are only “set”, so the second person is asked', async () => {
+    const { other, writes } = keeps(transfer('draft'))
+    await ready()
+    await userEvent.type(screen.getByLabelText('PIN'), '2222')
+    other({})                                                                 // the other one's PIN: nothing to see but the version
+    await userEvent.click(saveIn(RECORD))
+    expect(await screen.findByText(new RegExp(PIN))).toBeInTheDocument()
+    expect(writes()).toEqual([])
+    expect(screen.getByLabelText('PIN')).toHaveValue('2222')
+    await userEvent.click(screen.getByRole('button', { name: 'PIN: keep mine' }))
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    expect(writes()).toEqual([['PATCH', '', { holder: { pin: '2222' } }]])
+    await userEvent.type(screen.getByLabelText('PIN'), '3333')
+    other({})
+    await userEvent.click(saveIn(RECORD))
+    await userEvent.click(await screen.findByRole('button', { name: 'PIN: take theirs' }))
+    expect(screen.getByLabelText('PIN')).toHaveValue('')
+  })
+
+  it('one’s own save of something else is no other person’s', async () => {
+    const { writes } = keeps(transfer('draft'))
+    await ready()
+    await userEvent.type(screen.getByLabelText('PIN'), '2222')
+    await userEvent.type(screen.getByLabelText('For Photon’s staff only'), '!')
+    await userEvent.click(saveIn('Note'))
+    expect(await section('Note').findByText('Saved.')).toBeInTheDocument()
+    expect(screen.queryByText(new RegExp(PIN))).toBeNull()
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    expect(writes()).toHaveLength(2)
+  })
+
+  it('only the answer was lost: saved is said; a PIN, which can’t be seen, is saved with the next press and without a question', async () => {
+    const { asked, writes } = keeps(transfer('draft'))
+    await ready()
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    asked.lost = true
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('PIN'), '2222')
+    asked.lost = true
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByRole('alert')).toHaveTextContent(offline)
+    expect(screen.queryByText(new RegExp(PIN))).toBeNull()
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
+    expect(writes()).toHaveLength(3)
+  })
+
+  it('“Use the whole record” is based on it too: refused, the page shows what is there now', async () => {
+    const t = transfer('draft', { record: { ...SAMPLES.attention.record, holder: { ...SAMPLES.attention.record.holder, name: 'EXAMPLE BAKERY INC' } } })
+    const { other, basedOn } = keeps(t)
+    await ready()
+    other(holder({ signer: 'Sam Other' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Use the whole record' }))
+    expect(await section(RECORD).findByText(CHANGED)).toBeInTheDocument()
+    expect(screen.getByLabelText('Who may sign')).toHaveValue('Sam Other')
+    expect(basedOn()).toEqual([SAMPLES.attention.version])
+  })
+
+  it('saved here and not at Telnyx: it can be told again, at the top and under the save', async () => {
+    const untold = 'Saved here, but not at Telnyx yet: Telnyx is not answering right now. It is told with the next save, and before the letter is made or anything is sent.'
+    const { asked, writes, basedOn, server } = keeps(transfer('draft'))
+    await ready()
+    expect(screen.queryByRole('button', { name: 'Tell Telnyx again' })).toBeNull()
+    asked.error = untold
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText(untold)).toBeInTheDocument()
+    await userEvent.click(section(RECORD).getByRole('button', { name: 'Tell Telnyx again' }))
+    await waitFor(() => expect(writes()).toHaveLength(2))
+    expect(await section(RECORD).findByText(untold)).toBeInTheDocument()                                    // still not
+    asked.error = undefined
+    await userEvent.click(section('Where it stands').getByRole('button', { name: 'Tell Telnyx again' }))
+    expect(await section('Where it stands').findByText('Telnyx has it now.')).toBeInTheDocument()
+    expect(writes().slice(1)).toEqual([['PATCH', '', {}], ['PATCH', '', {}]])
+    expect(basedOn()[2]).toBe(`${SAMPLES.attention.version}++`)
+    expect(server.t.error).toBe('')
+    expect(screen.queryByRole('button', { name: 'Tell Telnyx again' })).toBeNull()
+  })
+
+  it('a paper for a transfer that was sent meanwhile: refused, and the page shows that it was sent', async () => {
+    const page = open(transfer('draft', { papers: { letter: null, bill: null } }), { [`PUT ${PATH}/papers/bill`]: () => { page.server.t = transfer('waiting'); return refusal(409, 'not_now', 'This transfer has been sent. Its papers can be changed only when Telnyx asks for it.') } })
+    await ready()
+    await userEvent.upload(screen.getByLabelText('Latest bill: the file'), new File(['%PDF-1.7'], 'bill.pdf', { type: 'application/pdf' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Upload: Latest bill' }))
+    expect(await within(screen.getByRole('group', { name: 'Latest bill' })).findByRole('alert')).toHaveTextContent('This transfer has been sent.')
+    expect(stands()).toHaveTextContent('Waiting for the old provider.')
+    expect(screen.queryByLabelText('Latest bill: the file')).toBeNull()
+  })
+})
+
 describe('one transfer: the old provider’s own record', () => {
   const ASK = 'Get the record from the old provider'
   it('is asked for only with the customer’s yes, then waited for', async () => {
@@ -662,6 +807,39 @@ describe('one transfer: the day', () => {
     open(transfer('waiting'), { [`GET /tenants/${SAMPLES.attention.tenant_id}/sites`]: [{ id: 's1', slug: 'main', name: 'Main', address: '', timezone: 'America/Chicago' }] }, THEIR_STAFF)
     expect(await screen.findByLabelText('Day to ask for (Central Time)')).toBeInTheDocument()
     expect(section('Where it stands').getByText(/^You asked for Tuesday, January 5, at 9:00 AM \(Central Time\)\./)).toBeInTheDocument()
+  })
+
+  it('the old provider confirmed another day: the one that was asked for can be asked for again', async () => {
+    const other = { wished: SAMPLES.days[0].from, confirmed: '2099-01-11T15:00:00+00:00', change_until: '2099-01-08T15:00:00+00:00', cancel_until: '2099-01-09T15:00:00+00:00' }
+    const t = transfer('confirmed', { orders: [order('confirmed', { confirmed: other.confirmed })], day: other })
+    const { writes, basedOn } = open(t, { [`PATCH ${PATH}`]: t })
+    await ready()
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask for this day again' }))
+    expect(await section('4. The day').findByText('Asked for again. It counts once the old provider confirms it.')).toBeInTheDocument()
+    expect(writes()).toEqual([['PATCH', '', { day: SAMPLES.days[0].from }]])
+    expect(basedOn()).toEqual([t.version])
+    await userEvent.selectOptions(screen.getByLabelText(/^Day to ask for/), SAMPLES.days[1].from)
+    expect(screen.queryByRole('button', { name: 'Ask for this day again' })).toBeNull()                    // another one is asked for with Save
+  })
+
+  it('Telnyx didn’t hear of the day of one that is under way: the way there, and the day once more', async () => {
+    const t = transfer('waiting', { error: 'Saved here, but not at Telnyx yet: Telnyx is not answering right now. Choose the day again to ask for it.', day: { wished: SAMPLES.days[0].from } })
+    const { writes } = open(t, { [`PATCH ${PATH}`]: { ...t, error: '' } })
+    await ready()
+    expect(screen.queryByRole('button', { name: 'Tell Telnyx again' })).toBeNull()
+    await userEvent.click(section('Where it stands').getByRole('button', { name: 'Go to the day' }))
+    expect(await screen.findByLabelText(/^Day to ask for/)).toHaveFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Ask for this day again' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ask for this day again' })).toBeNull())
+    expect(writes()).toEqual([['PATCH', '', { day: SAMPLES.days[0].from }]])
+  })
+
+  it('a day that stands as it was asked for isn’t offered once more', async () => {
+    const day = SAMPLES.days[0].from
+    open(transfer('confirmed', { orders: [order('confirmed', { confirmed: day })], day: { wished: day, confirmed: day } }))
+    await ready()
+    expect(await screen.findByLabelText(/^Day to ask for/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ask for this day again' })).toBeNull()
   })
 
   it('a wish that isn’t offered any more stays visible as that', async () => {

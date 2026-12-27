@@ -5,7 +5,7 @@ import type { PlatformOrganization } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { Find, FIND_FROM, matches } from '../components/Find'
 import { NumberList } from '../components/NumberList'
-import { goTo, Quoted } from '../components/TransferBits'
+import { goTo, Reason } from '../components/TransferBits'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { phone, plural } from '../lib/format'
 import { dateWords, dayText, isOver, MOST_NUMBERS, NOTE_MOST, numbersOf, readNumbers, stateOf, unsure, words } from '../lib/transfers'
@@ -57,8 +57,10 @@ function Rows({ label, rows }: { label: string; rows: TransferRow[] }) {
             <tr key={r.id}>
               <td data-label="Customer" className="pv-who"><Link to={r.id}><strong>{r.organization}</strong></Link></td>
               <td data-label="Numbers">{r.count === 1 ? phone(r.first_number) : <>{r.count}<br /><small className="ph-hint">{phone(r.first_number)}, …</small></>}</td>
-              <td data-label="Where it stands"><StatusBadge tone={stateOf(r.state).tone}>{stateOf(r.state).label}</StatusBadge>{r.text && <><br /><small><Quoted text={r.text} /></small></>}</td>
-              <td data-label="Day">{dayText({ day: r.day, wished: r.wished, state: r.state }, PHOTON_ZONE) ?? '—'}</td>
+              <td data-label="Where it stands"><StatusBadge tone={stateOf(r.state).tone}>{stateOf(r.state).label}</StatusBadge>
+                {r.canceled > 0 && r.state !== 'canceled' && <><br /><small>{r.canceled} {r.canceled === 1 ? 'stays' : 'stay'} with the old provider</small></>}
+                {r.text && <><br /><small>{r.code ? <Reason problem={{ code: r.code, text: r.text }} /> : r.text}</small></>}</td>
+              <td data-label="Day">{dayText(r, PHOTON_ZONE) ?? '—'}</td>
               <td data-label="Started">{dateWords(r.created_at)}</td>
             </tr>
           ))}
