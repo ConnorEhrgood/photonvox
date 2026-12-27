@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional
 
-from app.carrier import carrier
+from app.carrier import carrier, shown
 from app.compiler import blocking, classes
 from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
@@ -61,6 +61,8 @@ class Context:
     # The numbers of the organization held through a carrier with an API (Telnyx), whatever their state. Without a carrier gate (a phone system on the
     # instance's own routes) none of them may be a caller ID or a 911 number: the instance's routes would send it out through another carrier.
     provider_held: FrozenSet[str] = frozenset()
+    # Those of them that are still with the old provider (docs/PORTING.md): they ring here from the first minute after the move, and until then nothing may show them.
+    porting: FrozenSet[str] = frozenset()
     # The numbers whose carrier has never confirmed a 911 address for them and that the running version does not already use for 911: none of them may
     # start being what a 911 call shows (December audit VOX-A-7; app/engine/service.py says when this applies).
     unconfirmed_911: FrozenSet[str] = frozenset()
@@ -127,6 +129,8 @@ def backup_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
             out.append(Problem(f"{ln.path}.emergency_backup", code, why))
         if hand_built:
             no("backup_adopted", "This phone system still has its hand-built 911 route, so PhotonVox can't give it a second way out.")
+        elif number in ctx.porting:
+            no("number_porting", STILL_THERE.format(number=shown(number)))
         elif c.no_backup:
             no("backup_carrier", c.no_backup)
         elif c.gateway == ctx.emergency_gateway:
@@ -213,6 +217,27 @@ def other_carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
     return out
 
 
+STILL_THERE = "{number} is still with the old provider. It can be used for calls out and for 911 once it has moved."
+
+
+def porting_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """A number on its way here may ring people, and nothing may show it before it is Photon's: not a call out, whose carrier would refuse to sign it or pass it as somebody else's,
+    and above all not a 911 call, whose dispatcher would see the old provider's address. (The second way out for 911 has the same rule: `backup_problems`.)"""
+    out: List[Problem] = []
+
+    def check(path: str, number: Optional[str]) -> None:
+        if number in ctx.porting:
+            out.append(Problem(path, "number_porting", STILL_THERE.format(number=shown(str(number)))))
+    for sid, site in sorted(doc.sites.items()):
+        check(f"sites.{sid}.caller_id", site.caller_id)
+        check(f"sites.{sid}.emergency_number", site.emergency_number)
+    for uid, u in sorted(doc.users.items()):
+        check(f"users.{uid}.caller_id", u.caller_id)
+        if u.show == "direct":
+            check(f"users.{uid}.direct_number", u.direct_number)
+    return out
+
+
 def unconfirmed_911_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
     """A number the carrier has never confirmed would send a 911 call's help to an address nobody has checked, or to none."""
     out = [Problem(f"sites.{sid}.emergency_number", "e911_unconfirmed", UNCONFIRMED_911.format(number=s.emergency_number))
@@ -237,7 +262,9 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
     if not ctx.emergency_gateway or not ctx.upstreams.get("national"):
         raise CompileError([Problem("instance", "no_upstream", "This instance has no upstream for 911 or national calls; nothing can be published to it.")])
     if ctx.enforce_carrier:
-        unproven = (carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)) + backup_problems(doc, ctx)
+        moving = porting_problems(doc, ctx)
+        said = {p.path for p in moving}              # the one sentence that says why, not also what follows from it
+        unproven = moving + [p for p in (carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)) if p.path not in said] + backup_problems(doc, ctx)
         if unproven:
             raise CompileError(unproven)
     unconfirmed = unconfirmed_911_problems(doc, ctx)

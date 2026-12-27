@@ -1,7 +1,7 @@
 """The alerts' sweep and outbox, in the monitor process (docs/STEP5-PLAN.md §3.7, WP7): app/alerts.py decides, this reads and writes.
 
 - **The sweep** (`Outbox.sweep`, called by the collector after each pass, at most every SWEEP_EVERY_S): it opens and closes the problem of a
-  rejected 911 address that a site uses (emergency_address_invalid, which no cycle owns), Telnyx's two and staff's change_stuck, reads the
+  rejected 911 address that a site uses (emergency_address_invalid, which no cycle owns), Telnyx's, the transfers' and staff's change_stuck, reads the
   problems that may be due (open ones, those recovered lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each
   organization's recipients (alerts.recipients) and the emails (alerts.mails), and **records them before anything is sent**: the alert_mail
   rows (queued, or skipped with the reason) and the problems' notices, in one transaction. Once a day it makes Photon staff's daily summary
@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from app import alerts, mail, token_age
 from app.access import Grant, is_active
-from app.carrier import PROVIDER_CARRIERS, balance, carrier
+from app.carrier import PROVIDER_CARRIERS, balance, carrier, port_rules, port_views, ports
 from app.carrier.e911 import address_hash, state_for_staff
 from app.carrier.telnyx import REFUSED_KEY
 from app.config import settings
@@ -46,7 +46,7 @@ from app.emergency import not_checked, unsent
 from app.engine import service
 from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, AuditLog, CarrierConnection, EmergencyLocation, EmergencyNumber,
                         EndpointStatus, Enrollment, GatewayPush, HeldNumber, IntegrationToken, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem,
-                        PhoneSystemVersion, Site, Tenant, utcnow)
+                        PhoneSystemVersion, PortRequest, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
 from app.phones import enroll
 
@@ -62,6 +62,9 @@ NO_TOKEN = "Not sent: no Postmark token on this server."
 SHADOWED = "Not sent: alerts were switched to the shadow week (MONITOR_ALERTS=staff) before it went."
 STUCK_AFTER = timedelta(hours=1)          # an enrollment not done by then is told to staff (its own tries end within minutes, a removal's wait too)
 GATEWAY_AFTER = timedelta(minutes=10)     # and pushes to a gateway that fail for this long
+READY_BEFORE = timedelta(days=3)          # from then on a number that would ring nobody is an alert
+LATE_AFTER = timedelta(hours=2)           # after the confirmed time
+ENDED_LATELY = timedelta(days=3)          # a transfer that is over is looked at this long: its numbers may still ring nobody, or Telnyx ended it
 Clock = Callable[[], datetime]
 
 
@@ -119,6 +122,7 @@ class Outbox:
             self.addresses_at = now
             self._addresses(now)
             self._carrier(now)
+            self._transfers(now)
             self._changes(now)
             self._dials(now)
         with self.sessions() as db:
@@ -366,6 +370,62 @@ class Outbox:
                                       tenant_id=str(n.tenant_id), instance_id=str(ps.instance_id), data={"number": n.number}))
         return out
 
+    # ---- numbers on their way in from another provider (docs/PORTING.md: port_attention, port_not_ready, port_late) ----
+
+    def _transfers(self, now: datetime) -> None:
+        """Open and close staff's three problems about transfers. Read from what the worker last kept (app/carrier/sweep.py): nothing here asks Telnyx. One problem per
+        transfer and kind while it lasts, whether NUMBER_TRANSFERS is on or not: what is under way moves either way."""
+        with self.sessions() as db:
+            requests = db.execute(select(PortRequest).where(or_(PortRequest.closed_at.is_(None), PortRequest.closed_at > now - ENDED_LATELY)).order_by(PortRequest.created_at)).scalars().all()
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("port_attention", "port_not_ready", "port_late")),
+                                                                MonitorProblem.closed_at.is_(None))).scalars().all()
+            wants = [w for r in requests for w in self._transfer(db, r, now)]
+            if not wants and not open_rows:
+                return
+            looked_at = {f"transfer:{r.id}" for r in requests}      # (one over for longer is closed without a word: that is no "back to normal")
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now, forced={r.subject: "transfer over" for r in open_rows if r.subject not in looked_at})
+            changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
+            if changed:
+                db.execute(update(MonitorProblem), changed)
+            if t.opened:
+                db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
+            db.commit()
+
+    @staticmethod
+    def _transfer(db: Session, r: PortRequest, now: datetime) -> List[rules.Want]:
+        """What staff must hear of one transfer, each in one sentence: the organization and how many numbers, never a name or an address of the account."""
+        orders, numbers = ports.orders_of(db, r), ports.numbers_of(db, r)
+        tenant = db.get(Tenant, r.tenant_id)
+        org, count = alerts.clean(tenant.name, 120), f"{len(numbers)} number{'' if len(numbers) == 1 else 's'}"
+        out = []
+
+        def want(kind: str, words: str, since: datetime) -> None:
+            out.append(rules.Want(kind, f"transfer:{r.id}", words, min(since, now), tenant_id=str(r.tenant_id), data={"transfer": str(r.id)}))
+        if r.state == "attention":
+            want("port_attention", f"{org}: the transfer of {count} needs attention: {_untold(port_views.reason(r, orders) or '')}. See Platform, Transfers. If nobody corrects it "
+                 "within 14 days, Telnyx ends it.", min((o.problem_since for o in orders if o.problem_since is not None), default=now))
+        elif r.state == "canceled" and r.submitted_at is not None and r.cancel_asked_at is None:
+            want("port_attention", f"{org}: the transfer of {count} was ended at Telnyx, and nobody here canceled it. The numbers stay with the old provider. See Platform, Transfers.", r.closed_at)
+        # The day somebody confirmed, of each order that isn't canceled; an order that has moved keeps its own.
+        days = {o.id: o.day_confirmed for o in orders if o.day_confirmed is not None and ports.state_of(o) != "canceled"}
+        ours = set(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == r.tenant_id)).scalars())      # (one given to somebody else since is theirs to use)
+        near = [n for n in numbers if n.order_id in days and n.number in ours and now >= days[n.order_id] - READY_BEFORE]
+        if near:
+            silent, gateway = port_views.not_ringing(db, r, near), port_views.has_gateway(db, r.tenant_id)
+            first = min(days[n.order_id] for n in near)
+            when = f"{'move' if first > now else 'were to move'} on {port_rules.said_day(first)}"
+            if silent:
+                want("port_not_ready", f"{org}: {count} {when}, and {port_rules.listed(silent)} {'is' if len(silent) == 1 else 'are'} not in the published phone system. Calls to "
+                     f"{'it' if len(silent) == 1 else 'them'} would reach nobody. Put {'it' if len(silent) == 1 else 'them'} into the phone system and publish.", first - READY_BEFORE)
+            elif not gateway:
+                want("port_not_ready", f"{org}: {count} {when}, and the engine has no Telnyx gateway. Calls to them would reach nobody (docs/TELNYX.md, Going live).", first - READY_BEFORE)
+        late = [n for n in numbers if n.open and n.order_id in days and now >= days[n.order_id] + LATE_AFTER]
+        if late:
+            due = min(days[n.order_id] for n in late)
+            want("port_late", f"{org}: {port_rules.listed([n.number for n in late])} should have moved on {port_rules.said_day(due)}, and Photon's Telnyx account doesn't have "
+                 f"{'it' if len(late) == 1 else 'them'} in service yet. Call {'it' if len(late) == 1 else 'one'} from outside, and ask Telnyx's porting team.", due + LATE_AFTER)
+        return out
+
     @staticmethod
     def _uses_for_911(doc: Document, number: str) -> bool:
         return any(s.emergency_number == number for s in doc.sites.values()) or any(emergency_caller_id(doc, k) == number for k in doc.users)
@@ -552,7 +612,8 @@ class Outbox:
             demo = select(Tenant.id).where(Tenant.demo.is_(True))
             numbers = [(name, n.number, n.status) for n, name in db.execute(
                 select(EmergencyNumber, Tenant.name).join(Tenant, Tenant.id == EmergencyNumber.tenant_id)
-                .where(EmergencyNumber.status != "confirmed", EmergencyNumber.tenant_id.not_in(demo))
+                .where(EmergencyNumber.status != "confirmed", EmergencyNumber.tenant_id.not_in(demo),
+                       EmergencyNumber.number.not_in(select(HeldNumber.number).where(HeldNumber.state == "porting")))      # (still with the old provider: no 911 call shows it)
                 .order_by(Tenant.name, EmergencyNumber.number)).all()]
             agents: Dict[str, int] = {}
             for devices in db.execute(select(EndpointStatus.devices).where(EndpointStatus.state != "removed",

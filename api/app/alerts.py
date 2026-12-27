@@ -59,7 +59,7 @@ NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid", "app_dia
 # Customer problems Photon staff are copied on, at once: what affects every call (the engine, outside calls), 911, a rejected address.
 STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", "emergency_call", "emergency_address_invalid"})
 # Staff's own problems that name a carrier number in full (an email to Photon staff; a customer's email shows the last four digits only).
-NUMBERS_SHOWN = frozenset({"e911_lost"})
+NUMBERS_SHOWN = frozenset({"e911_lost", "port_not_ready", "port_late"})
 RECOVERED = "recovered"                          # rules.track's close reason after RECOVER_AFTER of good state
 SNOOZE_MAX = timedelta(days=7)                   # a site's alerts are snoozed for a week at most: never forever by mistake
 RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries (a quarter of an hour), then failed
@@ -93,6 +93,8 @@ HEADLINE = {
     "e911_lost": "a number's 911 registration is lost", "change_stuck": "a change did not go through",
     "app_dialer_failed": "a phone's dialer did not open for 911", "emergency_read_differs": "a way to dial 911 needs a look",
     "carrier_balance_low": "the Telnyx balance is low", "emergency_second_way": "a carrier did not take a 911 call",
+    "port_attention": "a transfer of numbers needs attention", "port_not_ready": "numbers that move soon would ring nobody",
+    "port_late": "numbers that should have moved aren't here",
 }
 WHOSE = {"phone": "the phone (its cable or power)", "site": "the site (its internet or power)", "photon": "Photon's",
          "carrier": "the carrier's (Photon is on it)", "config": "a setting in PhotonVox"}

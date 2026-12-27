@@ -7,6 +7,8 @@ gathers the facts (`Facts`), this decides, and nothing is saved here. CRITICAL m
 - **One mistake is said once**, where it was made: a line that names a person, a number or a site whose own line is wrong is not wrong too.
 - **A number that isn't Photon's yet never gets in**: not as a number, a person's direct number or what calls show, and least of all as a site's 911
   number. It is listed as waiting. If another organization has it, nothing says so: the sentence is the same.
+- **One that is on its way to Photon** (docs/PORTING.md) gets in as a number that rings and as a direct number, since calls arrive from the first minute after the move. What calls
+  show, and 911 above all, stays with a number that is here.
 - **911 is checked first**: a site goes in only with a 911 number Photon holds for this organization, that rings somebody when a dispatcher calls back (never
   a voicemail box; a menu, or voicemail after hours, is said) and is no other site's, and with an address that is the one PhotonVox has, if it has one. A new
   address waits for Photon staff, like any other.
@@ -69,6 +71,7 @@ class Facts:
     assigned: AbstractSet[str]                                  # the numbers Photon has given this organization
     addresses: Mapping[str, Sequence[Address]]                  # site id -> its 911 addresses
     same_address: Callable[[Mapping[str, str]], str]            # app/carrier/e911.address_hash: the same address, however it is typed
+    porting: AbstractSet[str] = frozenset()                     # those of `assigned` that are still with the old provider (docs/PORTING.md): they ring, nothing shows them
 
 
 @dataclass
@@ -472,7 +475,10 @@ class _Check:
             if user.get("direct_number"):
                 self.say(row, "direct_number", f"{user['name']} has another direct number in the draft. It stays as it is there.", "note")
             else:
-                self.doc["users"][key] = {**user, "direct_number": n, "show": "direct"}
+                self.doc["users"][key] = {**user, "direct_number": n, "show": "site" if n in self.facts.porting else "direct"}
+                if n in self.facts.porting:
+                    self.say(row, "direct_number", f"{shown(n)} is still with the old provider: it rings {user['name']} once it has moved. Until somebody changes it after that, their "
+                             "calls show the site's number.", "note")
         if n in self.listed:
             return                                                    # the Numbers file says what it rings
         if held:
@@ -659,6 +665,9 @@ class _Check:
     def outside_number(self, row: Row, sid: str, column: str) -> Optional[str]:
         """What a site's outside calls show, once it is Photon's and rings something."""
         n = self.number(row, column)
+        if n in self.facts.porting:
+            self.say(row, column, f"{shown(str(n))} is still with the old provider, so outside calls show the site's 911 number until it has moved. Send the files again on that day.", "note")
+            return None
         if n is None or n in self.doc["numbers"]:
             return n
         if n in self.facts.assigned:
@@ -675,8 +684,9 @@ class _Check:
         n = self.number(row, "number_911")
         if n is None:
             return None
-        if n not in self.facts.assigned:
-            self.say(row, "number_911", f"911 calls can't show {shown(n)}: Photon doesn't hold it for this organization. Ask Photon for a temporary number for this site. "
+        if n not in self.facts.assigned or n in self.facts.porting:
+            why = "it is still with the old provider" if n in self.facts.porting else "Photon doesn't hold it for this organization"
+            self.say(row, "number_911", f"911 calls can't show {shown(n)}: {why}. Ask Photon for a temporary number for this site. "
                      "A number still with the other provider would give the dispatcher the other provider's record.")
         elif n not in self.doc["numbers"] and n not in self.listed:          # (listed and not in: its own line is wrong, and says so)
             self.say(row, "number_911", f"Say in the Numbers file what {shown(n)} rings: a 911 dispatcher calls it back.")

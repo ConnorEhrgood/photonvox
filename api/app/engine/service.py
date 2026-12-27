@@ -328,7 +328,8 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: b
     The carrier's proofs (the gate) are for what is about to be published, never for a version that already runs: a caller that rebuilds a RUNNING
     version (the drift check, the put-back after a failed publish) passes `enforce_gate=False` and `running=` that version, and then gets the routes the
     version was published under (`running.carrier`), not the override as it is now (it may not be published yet, or may have been cleared)."""
-    held = db.execute(select(HeldNumber.number, HeldNumber.carrier).where(HeldNumber.tenant_id == ps.tenant_id)).all()
+    rows = db.execute(select(HeldNumber.number, HeldNumber.carrier, HeldNumber.state).where(HeldNumber.tenant_id == ps.tenant_id)).all()
+    held = [(n, c) for n, c, _ in rows]
     sites = db.execute(select(Site).where(Site.tenant_id == ps.tenant_id)).scalars().all()
     locs = db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()
     validated: Dict[str, set] = {}
@@ -349,6 +350,7 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: b
                    emergency_gateway=emergency, validated_locations=validated, assigned_numbers=assigned,
                    adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance), carrier_gate=gate,
                    applied_carrier=applied, enforce_carrier=enforced, unconfirmed_911=_unconfirmed_911(db, ps, held) if first else frozenset(), provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS),
+                   porting=frozenset(n for n, _, state in rows if state == "porting"),
                    backup_gates=backup_gates(db, ps, instance, (c for _, c in held)) if enforced else {}, backup_after_s=settings.emergency_backup_after_s)
 
 

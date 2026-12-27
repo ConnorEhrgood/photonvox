@@ -77,9 +77,10 @@ def _next_free(taken: AbstractSet[str], prefix: Optional[str]) -> str:
     return next(n for n in map(str, range(100, 90000)) if n not in taken and n not in RESERVED and n[0] != "9" and not (prefix and n.startswith(prefix)))
 
 
-def preview(text: str, document: Mapping[str, Any], default_site: str, sites: Mapping[str, str]) -> List[Dict[str, Any]]:
+def preview(text: str, document: Mapping[str, Any], default_site: str, sites: Mapping[str, str], porting: AbstractSet[str] = frozenset()) -> List[Dict[str, Any]]:
     """Each row as it would be imported, with its problems in words (`problems`) and by the column each belongs to (`errors`, for the table to show
-    it beside its field). `sites`: site id -> name, for rows that name their site."""
+    it beside its field). `sites`: site id -> name, for rows that name their site. `porting`: the organization's numbers that are still with the old provider
+    (docs/PORTING.md): one can be somebody's direct number, but their calls go on showing the site's."""
     sample = text.strip()
     if not sample:
         return []
@@ -140,7 +141,7 @@ def preview(text: str, document: Mapping[str, Any], default_site: str, sites: Ma
         if email:
             user["email"] = email
         if direct:
-            user["direct_number"], user["show"] = direct, "direct"
+            user["direct_number"], user["show"] = direct, "site" if direct in porting else "direct"
             taken_direct.setdefault(direct, r.get("name") or "another row")
         out.append({"line": line, "id": _slug(r.get("name", ""), taken_ids), "user": user,
                     "problems": [m for _, m in wrong], "errors": [{"field": f, "message": m} for f, m in wrong]})
