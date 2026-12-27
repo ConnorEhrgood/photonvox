@@ -1,5 +1,5 @@
 import { ApiError } from '../api/client'
-import type { HolderAddress, PaperKind, RecordHolder, Stored, Transfer, TransferState } from '../api/transfers'
+import type { HolderAddress, PaperKind, RecordHolder, Stored, Transfer, TransferOrder, TransferState } from '../api/transfers'
 import { phone, plural } from './format'
 
 // Moving numbers in from another provider (docs/PORTING.md): the words, the numbers somebody pastes, the days, and where on the page each thing is corrected.
@@ -22,6 +22,20 @@ export const STATE: Record<TransferState, { tone: Tone; label: string }> = {
 /** A state this page doesn't know (a newer API's) is shown as it came. */
 export const stateOf = (s: TransferState): { tone: Tone; label: string } => STATE[s] ?? { tone: 'warning', label: String(s) }
 export const isOver = (s: TransferState): boolean => s === 'done' || s === 'canceled'
+/** Whether a part is ours to correct and to send: a draft, or one that was refused (Telnyx's words; the API sends no other). */
+export const waitsForUs = (o: TransferOrder): boolean => o.telnyx_status === 'draft' || o.telnyx_status === 'exception'
+
+/** The numbers that stand elsewhere than the transfer as a whole, which is only as far as the worst of its parts: some may move on a confirmed day while another was refused. */
+export function apart(t: Pick<Transfer, 'state' | 'numbers' | 'orders'>): { state: TransferState; day: string | null; numbers: string[] }[] {
+  const groups = new Map<string, { state: TransferState; day: string | null; numbers: string[] }>()
+  for (const n of t.numbers) {
+    if (n.state === t.state) continue
+    const day = n.state === 'confirmed' ? t.orders.find((o) => o.id === n.order_id)?.confirmed ?? null : null
+    const key = `${n.state} ${day}`
+    groups.set(key, { state: n.state, day, numbers: [...(groups.get(key)?.numbers ?? []), n.number] })
+  }
+  return [...groups.values()]
+}
 
 // ---- days ----
 
@@ -66,7 +80,11 @@ export function headline(t: Pick<Transfer, 'state' | 'day' | 'orders' | 'numbers
       if (new Date(at) < now) return `The ${several ? 'first ' : ''}${many('number was', 'numbers were')} due to move on ${dayAndZone(at, tz, now)}. Telnyx doesn’t say yet that ${many('it', 'they')} moved.`
       return several ? `The first numbers move on ${dayAndZone(at, tz, now)}. The others follow, each on its own day.` : `The ${many('number moves', 'numbers move')} on ${dayAndZone(at, tz, now)}.`
     case 'moving': return `The ${many('number is', 'numbers are')} moving now.`
-    case 'done': return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The number${one ? '' : 's'} moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : `The ${many('number has', 'numbers have')} moved.`
+    case 'done': {
+      const stayed = t.numbers.filter((n) => n.state === 'canceled').length
+      if (stayed) return `${plural(t.numbers.length - stayed, 'number')} moved. ${stayed === 1 ? 'One was canceled and stays' : `${stayed} were canceled and stay`} with the old provider.`
+      return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The number${one ? '' : 's'} moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : `The ${many('number has', 'numbers have')} moved.`
+    }
     case 'canceling': return 'Being canceled. It counts once the old provider has agreed.'
     case 'canceled': return `Canceled. The ${many('number stays', 'numbers stay')} with the old provider.`
     default: return `Telnyx’s word for where it stands: “${String(t.state)}”.`

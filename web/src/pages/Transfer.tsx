@@ -10,7 +10,7 @@ import { TransferRecord } from '../components/TransferRecord'
 import { ErrorText, LoadFailed, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { ago, plural } from '../lib/format'
 import {
-  ADDRESS_FIELDS, dateWords, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isGone, isOver, NOTE_MOST, numbersWords, placeOf, SECRETS, stateOf, unsure, withoutSecrets, words, zoneWords, type FieldKey,
+  ADDRESS_FIELDS, apart, dateWords, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isGone, isOver, NOTE_MOST, numbersWords, placeOf, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
 } from '../lib/transfers'
 import { useEdits } from '../lib/useEdits'
 import { useLoad } from '../lib/useLoad'
@@ -119,11 +119,14 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
   const [checked, setChecked] = useState(false)
   const refresh = () => one.run('refresh', async () => { await change((p) => desk.api.post(`${p}/refresh`)); setChecked(true); return null })
   const { wished, confirmed } = t.day
+  const some = (...states: TransferState[]) => t.numbers.some((n) => states.includes(n.state))
+  const rest = some('draft', 'waiting', 'attention') && some('confirmed', 'moving', 'done')          // the wish is only about those that have no day yet
   return (
     <section className={`ph-card ph-edge ph-edge-${tone} pv-tr-top`} aria-label="Where it stands">
       <p><StatusBadge tone={tone}>{label}</StatusBadge></p>
       <p className="pv-tr-headline" role="status">{headline(t, tz)}</p>
-      {!confirmed && wished && !isOver(t.state) && t.state !== 'canceling' && <p>You asked for {dayAndZone(wished, tz)}. <strong>That is a wish until the old provider confirms a day.</strong></p>}
+      <Apart t={t} tz={tz} />
+      {!confirmed && wished && !isOver(t.state) && t.state !== 'canceling' && <p>{rest ? 'For the rest, you asked' : 'You asked'} for {dayAndZone(wished, tz)}. <strong>That is a wish until the old provider confirms a day.</strong></p>}
       {confirmed && t.state === 'attention' && <p>The day was to be {dayAndZone(confirmed, tz)}. It can change now.</p>}
       {t.ends_on && !isOver(t.state) && <p>{t.state === 'draft' ? `A transfer that isn’t sent by ${dateWords(t.ends_on)} is deleted.` : `If nothing is corrected by ${dateWords(t.ends_on)}, Telnyx ends the transfer.`}</p>}
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
@@ -146,6 +149,20 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       <Outcome one={one} place="refresh" />
       {failed != null && <div><ErrorText>This page couldn’t be read again: {words(failed)} What you typed is still here.</ErrorText><button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => void look()}>Try again</button></div>}
     </section>
+  )
+}
+
+/** The numbers that stand elsewhere than the sentence above says. Whoever reads only the top still learns that some of them move next week, or that one stayed behind. */
+function Apart({ t, tz }: { t: Transfer; tz: string }) {
+  const groups = apart(t)
+  if (!groups.length) return null
+  return (
+    <ul className="pv-plain pv-tr-apart">
+      {groups.map(({ state, day, numbers }) => (
+        <li key={numbers[0]}><StatusBadge tone={stateOf(state).tone}>{stateOf(state).label}</StatusBadge> {numbersWords(numbers)}{day && ` ${numbers.length === 1 ? 'moves' : 'move'} on ${dayAndZone(day, tz)}`}
+          {t.state === 'done' && <strong> {numbers.length === 1 ? 'It is' : 'They are'} lost if the customer cancels the old service.</strong>}</li>
+      ))}
+    </ul>
   )
 }
 
@@ -203,6 +220,7 @@ function Day({ desk }: { desk: Desk }) {
     <section className="ph-card" aria-labelledby="pv-tr-h-day">
       <h2 id="pv-tr-h-day">4. The day</h2>
       {confirmed && <p><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(confirmed, tz)}</p>}
+      {!confirmed && apart(t).filter((g) => g.day).map((g) => <p key={g.day}><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(g.day!, tz)}, for {numbersWords(g.numbers)}</p>)}
       {!confirmed && wished && <p><StatusBadge tone="info">Asked for</StatusBadge> {dayAndZone(wished, tz)}. Not confirmed yet.</p>}
       {!confirmed && !wished && !t.can.edit_day && <p>No day was asked for.</p>}
       {t.can.edit_day ? (
@@ -248,6 +266,14 @@ function DayChoice({ desk, refused }: { desk: Desk; refused: boolean }) {
 }
 
 const UNDER_WAY: TransferState[] = ['waiting', 'confirmed', 'moving', 'done']
+/** What came of a sending whose answer was lost, or that somebody else was quicker with: the parts that waited for us say it. The whole can be "waiting" all along while one part is refused again. */
+function wentOut(was: Transfer, now: Transfer): 'all' | 'some' | 'none' {
+  const parts = was.orders.filter(waitsForUs).map((o) => now.orders.find((x) => x.id === o.id))
+  const out = parts.filter((o) => o && !waitsForUs(o) && UNDER_WAY.includes(o.state)).length
+  return out === 0 ? 'none' : out === parts.length ? 'all' : 'some'
+}
+/** How many of its numbers don't come here after all. */
+const calledOff = (t: Transfer): number => t.numbers.filter((n) => n.state === 'canceling' || n.state === 'canceled').length
 const UNCLEAR = 'It isn’t clear yet what came of the last try. Wait until the page has been read again.'
 
 /** Step 5: sending and canceling, for a platform administrator, each after a dialog that says what happens. */
@@ -276,8 +302,8 @@ function SendIt({ desk }: { desk: Desk }) {
     } catch (e) {
       const now = await look()
       // The answer was lost, or somebody else was quicker: the transfer says whether it was done.
-      const went = now && (what === 'send' ? now.submitted_at !== was.submitted_at || UNDER_WAY.includes(now.state) : now.state === 'canceling' || now.state === 'canceled')
-      if (went) { setAsking(null); return done }
+      const went = !now ? 'none' : what === 'send' ? wentOut(was, now) : calledOff(now) > calledOff(was) ? 'all' : 'none'
+      if (went !== 'none') { setAsking(null); return went === 'all' ? done : { bad: true, text: now?.error || 'Only a part of it was sent. The top of the page says where it stands.' } }
       if (!unsure(e)) throw e
       if (!now) setUnclear(true)
       if (now && hasWords(e)) throw e
@@ -287,8 +313,12 @@ function SendIt({ desk }: { desk: Desk }) {
   })
   const busy = one.busy === 'send'
   const close = () => { setAsking(null) }
-  const numbers = plural(t.numbers.length, 'number')
+  // Only the parts that wait for us are sent; the others go on as they are.
+  const waiting = t.orders.filter(waitsForUs).map((o) => o.id)
+  const goes = waiting.length ? t.numbers.filter((n) => n.order_id !== null && waiting.includes(n.order_id)).length : t.numbers.length
+  const numbers = plural(goes, 'number')
   const moved = t.numbers.filter((n) => n.state === 'done').length
+  const left = t.numbers.filter((n) => !isOver(n.state)).length
   const open = t.checklist.filter((c) => !c.ok)
   // It can stop being possible while the dialog is open: somebody else was quicker, and the page read it.
   const blocked = asking === 'send' ? whyNotSend : asking === 'cancel' ? whyNotCancel : null
@@ -314,14 +344,14 @@ function SendIt({ desk }: { desk: Desk }) {
           {asking === 'send' ? (
             <>
               <p>Telnyx asks the old provider to hand over {numbers} of {t.organization}.</p>
-              <p>Nothing moves today, and calls go on as before. The old provider first compares the record and then confirms a day.</p>
+              <p>{goes < t.numbers.length ? 'The other numbers go on as they are.' : 'Nothing moves today, and calls go on as before.'} The old provider first compares the record and then confirms a day.</p>
               {t.day.wished && <p>You asked for {dayAndZone(t.day.wished, tz)}. That is a wish until they confirm it.</p>}
               {open.length > 0 && <><p>Not needed for sending, but it has to be right before the day:</p><ul className="pv-tr-open">{open.map((c) => <li key={c.key + c.text}>{c.text}</li>)}</ul></>}
               <p><strong>{DONT_CANCEL}</strong></p>
             </>
           ) : (
             <>
-              <p>{moved ? `${plural(moved, 'number')} moved already and stay${moved === 1 ? 's' : ''} here. The others stay` : `${t.numbers.length === 1 ? 'The number stays' : `The ${numbers} stay`}`} with the old provider and {t.numbers.length - moved === 1 && !moved ? 'goes' : 'go'} on working there.</p>
+              <p>{moved ? `${plural(moved, 'number')} moved already and stay${moved === 1 ? 's' : ''} here. ` : ''}{left === 1 ? `The ${moved ? 'other one' : 'number'} stays` : `The ${moved ? `other ${left}` : plural(left, 'number')} stay`} with the old provider and {left === 1 ? 'goes' : 'go'} on working there.</p>
               {t.state === 'draft' ? <p>The old provider wasn’t asked yet, so nobody notices.</p> : <p>The old provider was asked already. It counts once Telnyx says that it is canceled, and this page shows it.</p>}
               <p>This can’t be taken back. To move the numbers later, start a new transfer. If they are in the customer’s phone system here, take them out of it.</p>
             </>

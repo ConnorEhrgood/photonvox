@@ -16,7 +16,7 @@ export const STAFF: Me = { ...meWith(), is_staff: true, is_platform_admin: true,
 export const THEIR_STAFF: Me = { ...STAFF, tenants: [{ ...OWNER, id: SAMPLES.attention.tenant_id, slug: 'example-bakery', name: 'Example Bakery' }] }
 
 type Over = Omit<Partial<Transfer>, 'can' | 'day'> & { can?: Partial<Transfer['can']>; day?: Partial<Transfer['day']> }
-export const order = (state: TransferState, o: Partial<TransferOrder> = {}): TransferOrder => ({ id: 'o1', state, telnyx_status: state, support_key: 'sr_1', count: 2, confirmed: null, problems: [], ...o })
+export const order = (state: TransferState, o: Partial<TransferOrder> = {}): TransferOrder => ({ id: 'o1', state, telnyx_status: state === 'attention' ? 'exception' : state, support_key: 'sr_1', count: 2, confirmed: null, problems: [], ...o })
 /** One order's transfer in a state, everything filled in. */
 export function transfer(state: TransferState, { can, day, ...over }: Over = {}): Transfer {
   const mine = state === 'draft' || state === 'attention'

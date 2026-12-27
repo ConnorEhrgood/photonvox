@@ -35,7 +35,9 @@ describe('one transfer: where it stands', () => {
     expect(stands()).toHaveTextContent('Something was refused. Correct it below.')
     expect(top.getByText(DONT_CANCEL)).toBeInTheDocument()
     expect(top.getByText('If nothing is corrected by January 10, Telnyx ends the transfer.')).toBeInTheDocument()
-    expect(top.getByText(/^You asked for Tuesday, January 5/)).toHaveTextContent('You asked for Tuesday, January 5, at 10:00 AM (Eastern Time). That is a wish until the old provider confirms a day.')
+    expect(top.getByText('Day confirmed').closest('li')).toHaveTextContent('Day confirmed (412) 555-0143 moves on Tuesday, January 5, at 10:00 AM (Eastern Time)')
+    expect(top.getByText(/^For the rest, you asked for Tuesday, January 5/)).toHaveTextContent('That is a wish until the old provider confirms a day.')
+    expect(section('4. The day').getByText('Confirmed').closest('p')).toHaveTextContent('Confirmed Tuesday, January 5, at 10:00 AM (Eastern Time), for (412) 555-0143')
     // only the part it is about
     expect(top.getAllByText(/^For \(724\) 555-0142\.$/)).toHaveLength(2)
     const name = screen.getByLabelText('Name on the account')
@@ -86,6 +88,15 @@ describe('one transfer: where it stands', () => {
       expect(document.body.textContent).not.toMatch(/\bport(s|ed|ing|ability)?\b|\bFOC\b|\bLOA\b|\bCSR\b|\bBTN\b|RespOrg/i)
       unmount()
     }
+  })
+
+  it('one part moved and the other was canceled: neither the sentence nor the warning passes over the number that stays behind', async () => {
+    const parts = { orders: [order('done', { count: 1, confirmed: '2027-01-05T15:00:00+00:00' }), order('canceled', { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: 'done' as const, order_id: 'o1' }, { number: '+14125550143', state: 'canceled' as const, order_id: 'o2' }] }
+    open(transfer('done', { ...parts, day: { confirmed: '2027-01-05T15:00:00+00:00' } }))
+    await ready()
+    expect(stands()).toHaveTextContent('1 number moved. One was canceled and stays with the old provider.')
+    expect(section('Where it stands').getByText('Canceled').closest('li')).toHaveTextContent('Canceled (412) 555-0143 It is lost if the customer cancels the old service.')
   })
 
   it('the numbers by state once they differ, folded when there are many', async () => {
@@ -537,7 +548,8 @@ describe('one transfer: papers', () => {
     const names: string[] = []
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
     let refuse = false
-    const { calls } = open(SAMPLES.attention, {
+    const both = { ...SAMPLES.attention, orders: SAMPLES.attention.orders.map((o) => ({ ...o, telnyx_status: 'exception' })) }
+    const { calls } = open(both, {
       [`GET ${PATH}/letter?order=${SAMPLES.attention.orders[1].id}`]: () => (refuse ? refusal(409, 'incomplete', 'Save who may sign first.') : new Response('%PDF-')), [`GET ${PATH}/papers/letter`]: new Response('%PDF-'),
     })
     await ready()
@@ -551,6 +563,17 @@ describe('one transfer: papers', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Letter 2 (1 number)' })).toBeEnabled())
     await userEvent.click(screen.getByRole('button', { name: 'Letter 2 (1 number)' }))
     expect(await box(LETTER).findByRole('alert')).toHaveTextContent('Save who may sign first.')
+  })
+
+  it('only a part that still has to be sent has a letter to sign', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
+    const mine = `${PATH}/letter?order=${SAMPLES.attention.orders[0].id}`
+    const { calls } = open(SAMPLES.attention, { [`GET ${mine}`]: new Response('%PDF-') })
+    await ready()
+    expect(box(LETTER).queryByText(/The customer signs all of them/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Download the letter to sign' }))
+    await waitFor(() => expect(calls.some((c) => c.path === mine)).toBe(true))
   })
 
   it('the file button opens the browser’s own dialog, and the same file can be chosen again', async () => {
@@ -710,6 +733,38 @@ describe('one transfer: sending and canceling', () => {
     expect(screen.queryByText(/^Sent\. The old provider/)).toBeNull()
   })
 
+  it('one of two parts is under way and the other is refused again: that isn’t called sent, and only the one is said to be sent', async () => {
+    const parts = { orders: [order('waiting', { count: 1 }), order('draft', { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: 'waiting' as const, order_id: 'o1' }, { number: '+14125550143', state: 'draft' as const, order_id: 'o2' }] }
+    const { writes } = open(transfer('waiting', { ...parts, can: { edit: true, submit: true } }), { [`POST ${PATH}/submit`]: refusal(409, 'not_sent', 'Nothing was sent. Telnyx refused it.') })
+    await ready()
+    expect(section('Where it stands').getByText('Not sent yet').closest('li')).toHaveTextContent('Not sent yet (412) 555-0143')
+    const dialog = await press('Send it again')
+    expect(dialog.getByText('Telnyx asks the old provider to hand over 1 number of Example Bakery.')).toBeInTheDocument()
+    expect(dialog.getByText(/^The other numbers go on as they are/)).toBeInTheDocument()
+    await userEvent.click(dialog.getByRole('button', { name: 'Send 1 number' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Nothing was sent. Telnyx refused it.')
+    expect(writes()).toEqual([['POST', '/submit?confirm=2', undefined]])                           // the API counts them all
+  })
+
+  it('an answer that was lost when only one of two parts went out says that', async () => {
+    const two = (a: TransferState, b: TransferState) => ({ orders: [order(a, { count: 1 }), order(b, { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: a, order_id: 'o1' }, { number: '+14125550143', state: b, order_id: 'o2' }] })
+    const page = open(transfer('draft', two('draft', 'draft')), { [`POST ${PATH}/submit`]: () => { page.server.t = transfer('waiting', { ...two('waiting', 'draft'), can: { edit: true, submit: true } }); return lostAnswer() } })
+    await ready()
+    await userEvent.click((await press('Send to the old provider')).getByRole('button', { name: 'Send 2 numbers' }))
+    expect(await section('5. Send it again').findByRole('alert')).toHaveTextContent('Only a part of it was sent.')
+  })
+
+  it('canceling the rest of a transfer whose first part has moved: it is over, and the lost answer isn’t called a failure', async () => {
+    const two = (b: TransferState) => ({ orders: [order('done', { count: 1 }), order(b, { id: 'o2', count: 1 })], numbers: [{ number: '+17245550142', state: 'done' as const, order_id: 'o1' }, { number: '+14125550143', state: b, order_id: 'o2' }] })
+    const page = open(transfer('waiting', two('waiting')), { [`POST ${PATH}/cancel`]: () => { page.server.t = transfer('done', two('canceled')); return lostAnswer() } })
+    await ready()
+    await userEvent.click((await press('Cancel the transfer')).getByRole('button', { name: 'Yes, cancel it' }))
+    await waitFor(() => expect(stands()).toHaveTextContent('1 number moved. One was canceled and stays with the old provider.'))
+    expect(screen.queryByText(/isn’t canceled/)).toBeNull()
+  })
+
   it('the API’s own sentence about a silent Telnyx isn’t talked over', async () => {
     open(transfer('draft'), { [`POST ${PATH}/submit`]: refusal(502, 'carrier_unreachable', 'Nothing was sent. Telnyx is not answering right now.') })
     await ready()
@@ -756,7 +811,7 @@ describe('one transfer: sending and canceling', () => {
     draft.unmount()
     open(transfer('waiting', { numbers: [{ number: '+17245550142', state: 'done', order_id: 'o1' }, { number: '+17245550143', state: 'waiting', order_id: 'o1' }] }))
     await ready()
-    expect((await press('Cancel the transfer')).getByText('1 number moved already and stays here. The others stay with the old provider and go on working there.')).toBeInTheDocument()
+    expect((await press('Cancel the transfer')).getByText('1 number moved already and stays here. The other one stays with the old provider and goes on working there.')).toBeInTheDocument()
   })
 
   it('a person who isn’t a platform administrator sees why both are off', async () => {
