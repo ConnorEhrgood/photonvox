@@ -17,6 +17,7 @@
 .pv-tr-read { margin-top: 1rem; }
 
 .pv-tr-list td:nth-child(2) small, .pv-tr-list td:nth-child(2), .pv-tr-list td:last-child, .pv-tr-numbers li { white-space: nowrap; }
+@media (min-width: 721px) { .pv-tr-list td:nth-child(4) { min-width: 9.5rem; } }          /* a day in three lines at most, beside a long name too */
 .pv-tr-numbers { list-style: none; margin: 0.25rem 0 0.75rem; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr)); gap: 0.3rem 0.75rem; font-variant-numeric: tabular-nums; }
 .pv-tr summary { cursor: pointer; padding: 0.25rem 0; }
 .pv-tr-parts > li { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.6rem 0.75rem 0.1rem; }
