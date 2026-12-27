@@ -85,16 +85,14 @@ function PaperBox({ desk, kind, title, date, needsDate = false, about, more, chi
   const upload = () => one.run(kind, async () => {
     setWrong(null)
     const before = has?.uploaded_at
-    let after
     try {
-      after = await desk.change((p) => desk.api.upload(`${p}/papers/${kind}?name=${encodeURIComponent(shortName(file!.name))}${day ? `&signed_on=${day}` : ''}`, file!))
+      await desk.change((p) => desk.api.upload(`${p}/papers/${kind}?name=${encodeURIComponent(shortName(file!.name))}${day ? `&signed_on=${day}` : ''}`, file!))
     } catch (e) {
       const now = unsure(e) ? await desk.look() : null          // the answer was lost, not the file
       if (!now?.papers[kind] || now.papers[kind].uploaded_at === before) throw e
-      after = now
     }
     setFile(null); setDay('')
-    return after?.error ? { bad: true, text: `Uploaded here, but Telnyx didn’t take it: ${after.error}` } : 'Uploaded.'
+    return 'Uploaded.'          // Telnyx has it then: an error the transfer still has is about something else, and the top of the page says it
   })
   const late = needsDate && !!day && day > today()
   const ready = !!file && (!needsDate || !!day) && !late

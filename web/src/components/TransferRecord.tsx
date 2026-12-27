@@ -3,7 +3,7 @@ import type { TransferProblem } from '../api/transfers'
 import { ago, phone } from '../lib/format'
 import { ADDRESS_FIELDS, differences, idOf, isOver, LABEL, SECRETS, STATES, unsure, type FieldKey } from '../lib/transfers'
 import { toE164 } from '../pages/Numbers'
-import { about, type Desk, Field, goTo, Outcome, problemsAt, Refusals, SaveBar, Theirs } from './TransferBits'
+import { about, type Desk, Field, goTo, Outcome, problemsAt, Refusals, SaveBar, savedOnlyHere, Theirs } from './TransferBits'
 import { StatusBadge } from './ui'
 
 const PLACE = 'record'
@@ -180,7 +180,7 @@ function AskForRecord({ desk }: { desk: Desk }) {
   const useAll = () => one.run('ask', async () => {
     const after = await change((p) => desk.api.patch(p, { from_record: true }))
     edits.drop(FROM_RECORD)
-    return after?.error ? { bad: true, text: `Saved here, but Telnyx didn’t take it: ${after.error}` } : 'Saved, as the old provider has it.'
+    return after?.error ? savedOnlyHere(after.error) : 'Saved, as the old provider has it.'
   })
   const button = record.state === 'none' ? 'Get the record' : 'Ask again'
   return (

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { NUMBER_TRANSFERS, type OfferedDay, type Transfer, type TransferState } from '../api/transfers'
 import { useAuth } from '../auth/AuthContext'
 import { orgPath } from '../auth/TenantContext'
-import { type Desk, goTo, once, Outcome, problemsAt, Quoted, Refusals, SaveBar, Theirs } from '../components/TransferBits'
+import { type Desk, goTo, once, Outcome, problemsAt, Quoted, Refusals, SaveBar, savedOnlyHere, Theirs } from '../components/TransferBits'
 import { NumberList } from '../components/NumberList'
 import { TransferPapers } from '../components/TransferPapers'
 import { TransferRecord } from '../components/TransferRecord'
@@ -71,7 +71,7 @@ function One({ id }: { id: string }) {
     const after = await change((p) => api.patch(p, bodyOf(sent, fresh)))
     if (after) edits.saved(sent)
     if (!after) return { bad: true, text: 'Saved. The page couldn’t be read again just now: it catches up by itself.' }
-    if (after.error) return { bad: true, text: `Saved here, but Telnyx didn’t take it: ${after.error}` }
+    if (after.error && place !== 'note') return savedOnlyHere(after.error)          // (Telnyx isn't told the note: an error that stands is about something else)
     return after.submitted_at && after.can.edit ? 'Saved. Send it again once everything is corrected.' : 'Saved.'
   }), [api, one, read, change, edits])
 
@@ -84,6 +84,7 @@ function One({ id }: { id: string }) {
     <div className="pv-tr">
       <PageHeader title={`${plural(t.numbers.length, 'number')} for ${t.organization}`}><Link className="ph-btn ph-btn-secondary" to={LIST}>All transfers</Link></PageHeader>
       <Standing desk={desk} failed={error} />
+      {t.state === 'done' && <Checklist t={t} />}
       <Numbers t={t} tz={tz} />
       <TransferRecord desk={desk} />
       <TransferPapers desk={desk} />
@@ -130,9 +131,9 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {confirmed && t.state === 'attention' && <p>The day was to be {dayAndZone(confirmed, tz)}. It can change now.</p>}
       {t.ends_on && !isOver(t.state) && <p>{t.state === 'draft' ? `A transfer that isn’t sent by ${dateWords(t.ends_on)} is deleted.` : `If nothing is corrected by ${dateWords(t.ends_on)}, Telnyx ends the transfer.`}</p>}
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
-      {t.state === 'done' && <p>Now register {t.numbers.length === 1 ? 'it' : 'each number'} for 911 under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number and caller ID in the customer’s phone system, and publish. Nothing does that by itself.</p>}
+      {t.state === 'done' && <p>{t.numbers.length === 1 ? 'It can be shown on calls now: choose it' : 'They can be shown on calls now: choose one'} as a site’s caller ID in the customer’s phone system. For 911, first register the number under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.</p>}
       {t.state === 'canceled' && <p>{t.numbers.length === 1 ? 'If it is in the customer’s phone system, take it out: calls to it don’t come here.' : 'If they are in the customer’s phone system, take them out: calls to them don’t come here.'}</p>}
-      {t.error && <ErrorText>Telnyx didn’t take the last change: {t.error}</ErrorText>}
+      {t.error && <ErrorText>{t.error}</ErrorText>}
       {problems.length > 0 && (
         <Todo title="To correct" list={problems.map((p) => {
           const parts = t.orders.length > 1 ? t.orders.filter((o) => o.problems.some((q) => q.code === p.code && q.text === p.text)) : []
@@ -144,7 +145,7 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {t.missing.length > 0 && !isOver(t.state) && <Todo title="Still missing" list={t.missing.map((m) => ({ key: m.what + m.text, text: m.text, place: placeOf(m.what) }))} />}
       <div className="ph-actions pv-tr-read">
         {!isOver(t.state) && <button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" disabled={one.busy !== null} onClick={() => void refresh()}>{one.busy === 'refresh' ? 'Asking Telnyx…' : 'Ask Telnyx now'}</button>}
-        <span className="ph-hint">{t.checked_at ? `Last word from Telnyx: ${ago(t.checked_at)}.` : 'Nothing heard from Telnyx yet.'}{checked && !one.busy && ' Up to date.'}</span>
+        <span className="ph-hint">{t.checked_at ? `Last word from Telnyx: ${ago(t.checked_at)}.` : t.orders.length ? 'Telnyx has this draft.' : 'Nothing heard from Telnyx yet.'}{checked && !one.busy && ' Up to date.'}</span>
       </div>
       <Outcome one={one} place="refresh" />
       {failed != null && <div><ErrorText>This page couldn’t be read again: {words(failed)} What you typed is still here.</ErrorText><button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => void look()}>Try again</button></div>}
@@ -222,7 +223,7 @@ function Day({ desk }: { desk: Desk }) {
       {confirmed && <p><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(confirmed, tz)}</p>}
       {!confirmed && apart(t).filter((g) => g.day).map((g) => <p key={g.day}><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(g.day!, tz)}, for {numbersWords(g.numbers)}</p>)}
       {!confirmed && wished && <p><StatusBadge tone="info">Asked for</StatusBadge> {dayAndZone(wished, tz)}. Not confirmed yet.</p>}
-      {!confirmed && !wished && !t.can.edit_day && <p>No day was asked for.</p>}
+      {!confirmed && !wished && !t.can.edit_day && t.orders.length > 0 && <p>No day was asked for.</p>}
       {t.can.edit_day ? (
         <>
           <p className="ph-hint">The numbers move by themselves, Monday to Friday. A simple transfer takes about 7 business days, any other 15 or more. The old provider has the last word on the day.</p>
@@ -232,7 +233,7 @@ function Day({ desk }: { desk: Desk }) {
         </>
       ) : (
         <div id={id} tabIndex={-1}>
-          <p className="ph-hint">The day can’t be changed now.{until ? ` That was possible until ${dayAndZone(until, tz)}.` : ''}</p>
+          <p className="ph-hint">{t.orders.length ? 'The day can’t be changed now.' : 'Telnyx offers its days once it has this transfer.'}{until ? ` That was possible until ${dayAndZone(until, tz)}.` : ''}</p>
           <Refusals id={`${id}-refused`} list={refused} />
         </div>
       )}
@@ -283,7 +284,7 @@ function SendIt({ desk }: { desk: Desk }) {
   const admin = me?.is_platform_admin === true
   const [asking, setAsking] = useState<'send' | 'cancel' | null>(null)
   const [unclear, setUnclear] = useState(false)              // no answer came and the page couldn't be read again: nobody presses twice on a guess
-  useEffect(() => setUnclear(false), [t])
+  useEffect(() => { if (unclear) { setUnclear(false); one.hush() } }, [t])          // eslint-disable-line react-hooks/exhaustive-deps -- read again: the page says now what is true
   const again = t.state !== 'draft'
   // One part can wait for us while another moves already: then the whole is "moving", and there is still something to correct and send.
   const sendable = t.state === 'draft' || t.state === 'attention' || t.can.submit || t.can.edit
@@ -368,11 +369,13 @@ function SendIt({ desk }: { desk: Desk }) {
   )
 }
 
-/** What has to be right before the day: each line checked by PhotonVox, with the page where it is put right. */
+/** What has to be right before the day: each line checked by PhotonVox, with the page where it is put right. Once the numbers have moved, only what still keeps calls from ringing. */
 function Checklist({ t }: { t: Transfer }) {
   const { me } = useAuth()
   const org = me?.tenants.find((x) => x.id === t.tenant_id)
-  if (!t.checklist.length) return null
+  const moved = t.state === 'done'
+  const lines = moved ? t.checklist.filter((c) => !c.ok && (c.key === 'rings' || c.key === 'gateway')) : t.checklist
+  if (!lines.length) return null
   const link = (to: string | null | undefined) => {
     if (to === 'upstreams') return <Link to="/platform/upstreams">Go to Upstreams</Link>
     if (to === 'papers') return <button type="button" className="ph-link-button" onClick={() => goTo(idOf('papers.letter'))}>Go to the papers</button>
@@ -381,10 +384,10 @@ function Checklist({ t }: { t: Transfer }) {
   }
   return (
     <section className="ph-card" aria-labelledby="pv-tr-h-check">
-      <h2 id="pv-tr-h-check">Ready for the day?</h2>
-      <p className="ph-hint">Calls come here from the first minute. PhotonVox checks these lines by itself.</p>
+      <h2 id="pv-tr-h-check">{moved ? 'Calls don’t ring yet' : 'Ready for the day?'}</h2>
+      <p className="ph-hint">{moved ? 'The numbers are here, so calls to them come here already.' : 'Calls come here from the first minute.'} PhotonVox checks these lines by itself.</p>
       <ul className="pv-plain pv-tr-check">
-        {t.checklist.map((c) => <li key={c.key + c.text}><StatusBadge tone={c.ok ? 'ok' : 'warning'}>{c.ok ? 'Right' : 'Not yet'}</StatusBadge><span>{c.text} {!c.ok && link(c.link)}</span></li>)}
+        {lines.map((c) => <li key={c.key + c.text}><StatusBadge tone={c.ok ? 'ok' : moved ? 'error' : 'warning'}>{c.ok ? 'Right' : 'Not yet'}</StatusBadge><span>{c.text} {!c.ok && link(c.link)}</span></li>)}
       </ul>
     </section>
   )
@@ -411,7 +414,7 @@ function Messages({ desk }: { desk: Desk }) {
       {t.comments.length === 0 && <p className="ph-hint">None yet.</p>}
       {t.comments.length > 0 && (
         <ol className="pv-plain pv-tr-messages">
-          {t.comments.map((c, i) => <li key={`${c.at} ${i}`}><p className="ph-hint"><strong>{c.from === 'telnyx' ? 'Telnyx' : 'Photon'}</strong>, {new Date(c.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p><p>{c.text}</p></li>)}
+          {t.comments.map((c, i) => <li key={`${c.at} ${i}`}><p className="ph-hint"><strong>{c.from === 'telnyx' ? 'Telnyx' : 'Photon'}</strong>{c.at && ', '}{c.at && new Date(c.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p><p>{c.text}</p></li>)}
         </ol>
       )}
       {!isOver(t.state) && (

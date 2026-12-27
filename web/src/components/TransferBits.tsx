@@ -44,6 +44,9 @@ export function Refusals({ id, list }: { id: string; list: TransferProblem[] }) 
   return <div id={id}>{list.map((p) => <p key={p.code + p.text} className="ph-error pv-tr-refused"><strong>Refused.</strong> <Quoted text={p.text} /></p>)}</div>
 }
 
+/** After a save that Telnyx didn't get: the API's own sentence, which mostly says already that it is saved here. */
+export const savedOnlyHere = (error: string): { bad: true; text: string } => ({ bad: true, text: error.startsWith('Saved here') ? error : `Saved here. ${error}` })
+
 /** What came of the button that was pressed here. */
 export function Outcome({ one, place }: { one: OneAtATime; place: string }) {
   const mine = one.said?.place === place ? one.said : null

@@ -63,7 +63,7 @@ describe('one transfer: where it stands', () => {
     expect(top.getByRole('heading', { name: 'Still missing' })).toBeInTheDocument()
     expect(top.getByText('A transfer that isn’t sent by January 26 is deleted.')).toBeInTheDocument()
     expect(top.getAllByRole('button').map((b) => b.textContent)).toEqual(['Go to the name on the account', 'Go to the bill', 'Ask Telnyx now'])      // nowhere to go for the third
-    expect(top.getByText('Nothing heard from Telnyx yet.')).toBeInTheDocument()
+    expect(top.getByText('Telnyx has this draft.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toHaveAccessibleDescription('Fill in the name on the old provider\'s account.')
     const check = section('Ready for the day?')
@@ -111,23 +111,40 @@ describe('one transfer: where it stands', () => {
   })
 
   it('a status nobody knows is shown as Telnyx’s word, and an error of theirs in its sentence', async () => {
-    open(transfer('attention', { orders: [order('attention', { telnyx_status: 'on-hold' })], error: 'The day wasn’t taken.', can: { submit: false } }))
+    open(transfer('attention', { orders: [order('attention', { telnyx_status: 'on-hold' })], error: 'Telnyx may not have canceled all of it: look again in a few minutes.', can: { submit: false } }))
     await ready()
     expect(screen.getByText(/Telnyx says: “on-hold”/)).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Telnyx didn’t take the last change: The day wasn’t taken.')
+    expect(screen.getByRole('alert').textContent).toBe('Telnyx may not have canceled all of it: look again in a few minutes.')                // the API's sentence alone: it isn't always about a change
     expect(screen.getByRole('button', { name: 'Send it again' })).toHaveAccessibleDescription('It can’t be sent now.')
   })
 
   it('once moved it says what is left to do by hand; the deleted account number and PIN aren’t called “not set”', async () => {
-    open(transfer('done', { holder: { ...SAMPLES.attention.holder, account_number: { set: false }, pin: { set: false } }, papers: { letter: SAMPLES.attention.papers.letter, bill: null } }))
+    open(transfer('done', { holder: { ...SAMPLES.attention.holder, account_number: { set: false }, pin: { set: false } }, papers: { letter: SAMPLES.attention.papers.letter, bill: null }, checklist: SAMPLES.attention.checklist.map((c) => ({ ...c, ok: true })) }))
     await ready()
-    expect(screen.getByText(/Now register each number for 911/)).toHaveTextContent('publish. Nothing does that by itself.')
+    expect(screen.getByText(/They can be shown on calls now/)).toHaveTextContent('For 911, first register the number under Number stock, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.')
     expect(section(RECORD).queryByText('PIN')).toBeNull()
     expect(section(RECORD).getByText('Example Bakery LLC')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx|Send/ })).toBeNull()
     expect(section('Note').getByText('Moves with the new phones')).toBeInTheDocument()
-    for (const name of ['4. The day', '5. Sent', 'Ready for the day?']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
+    for (const name of ['4. The day', '5. Sent', 'Ready for the day?', 'Calls don’t ring yet']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
     expect(within(screen.getByRole('group', { name: 'Latest bill' })).getByText('None.')).toBeInTheDocument()
+  })
+
+  it('moved, and nobody put them into the phone system: that is said first, with the way there', async () => {
+    open(transfer('done', { checklist: SAMPLES.attention.checklist.map((c) => ({ ...c, ok: c.key !== 'rings' && c.key !== 'letter' })) }), {}, THEIR_STAFF)
+    await ready()
+    const calls = section('Calls don’t ring yet')
+    expect(calls.getAllByRole('listitem')).toHaveLength(1)                                           // the letter is behind them
+    expect(calls.getByRole('listitem')).toHaveTextContent('calls to it would reach nobody.')
+    expect(calls.getByRole('link', { name: 'Go to their numbers' })).toHaveAttribute('href', '/org/example-bakery/numbers')
+  })
+
+  it('a draft Telnyx never confirmed: nothing is said of a day it can’t have yet', async () => {
+    open(transfer('draft', { orders: [], checked_at: null, day: { wished: null }, can: { edit_day: false } }))
+    await ready()
+    expect(screen.getByText('Nothing heard from Telnyx yet.')).toBeInTheDocument()
+    expect(section('4. The day').getByText('Telnyx offers its days once it has this transfer.')).toBeInTheDocument()
+    expect(section('4. The day').queryByText(/No day was asked for|can’t be changed/)).toBeNull()
   })
 
   it('switched off: no such page; a wrong address says so; a failure can be tried again', async () => {
@@ -371,12 +388,24 @@ describe('one transfer: the record', () => {
 
   it('saved here and not taken by Telnyx is said as both', async () => {
     const t = transfer('draft')
-    open(t, { [`PATCH ${PATH}`]: { ...t, holder: { ...t.holder, signer: 'Pat Example Jr' }, error: 'Telnyx is not answering right now.' } })
+    open(t, { [`PATCH ${PATH}`]: { ...t, holder: { ...t.holder, signer: 'Pat Example Jr' }, error: 'Saved here, but not at Telnyx yet: Telnyx is not answering right now.' } })
     await ready()
     await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
     await userEvent.click(saveIn(RECORD))
-    expect(await section(RECORD).findByRole('alert')).toHaveTextContent('Saved here, but Telnyx didn’t take it: Telnyx is not answering right now.')
+    expect((await section(RECORD).findByRole('alert')).textContent).toBe('Saved here, but not at Telnyx yet: Telnyx is not answering right now.')
     expect(saveIn(RECORD)).toBeDisabled()
+  })
+
+  it('an error that stands isn’t blamed on what was just saved, uploaded or noted', async () => {
+    const t = transfer('draft', { error: 'Telnyx didn’t take 1 of 2 orders.' })
+    open(t, { [`PATCH ${PATH}`]: (sent: { note?: string }) => ({ ...t, ...(sent.note ? { note: sent.note } : { holder: { ...t.holder, signer: 'Pat Example Jr' } }) }) })
+    await ready()
+    await userEvent.type(screen.getByLabelText('For Photon’s staff only'), '!')
+    await userEvent.click(saveIn('Note'))
+    expect(await section('Note').findByText('Saved.')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(saveIn(RECORD))
+    expect((await section(RECORD).findByRole('alert')).textContent).toBe('Saved here. Telnyx didn’t take 1 of 2 orders.')
   })
 
   it('closing the tab asks first while something isn’t saved, and a file dropped beside its place opens nothing', async () => {
@@ -514,7 +543,7 @@ describe('one transfer: papers', () => {
     fireEvent.drop(zone, { dataTransfer: { files: [] } })
     expect(box('Latest bill').getByText('bill.pdf')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Upload: Latest bill' }))                    // its date isn't needed
-    expect(await box('Latest bill').findByRole('alert')).toHaveTextContent('Uploaded here, but Telnyx didn’t take it: One part has no bill yet.')
+    expect(await box('Latest bill').findByText('Uploaded.')).toBeInTheDocument()
     expect(writes().map((w) => w[1])).toEqual(['/papers/bill?name=bill.pdf'])
   })
 
@@ -704,6 +733,7 @@ describe('one transfer: sending and canceling', () => {
     page.server.t = { ...t }
     await userEvent.click(section('Where it stands').getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeEnabled())
+    expect(screen.queryByText(/isn’t clear/)).toBeNull()                                                // it is clear now
     const again = await press('Send to the old provider')
     await userEvent.click(again.getByRole('button', { name: 'Send 2 numbers' }))
     expect(await again.findByRole('alert')).toHaveTextContent('As far as PhotonVox knows, the transfer isn’t sent. Try again in a minute.')
