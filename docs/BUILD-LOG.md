@@ -1604,4 +1604,5 @@ second way out are off until somebody switches them on.
 - **Migrations** in one chain: 0031, 0032 (911), 0033 (Yealink), 0034 (the buttons). Once this is deployed their order is fixed, and a later one follows the last one deployed.
 - **What git didn't see:** 911's second way changed `_kept` to take the whole stored draft by name (`stored=`), and the spreadsheet's save still called it the old way. It would have failed at the first save.
 - **Hickory's shape,** built by the version that wrote its engine: this version writes nothing while it is held, the same 15 rows wait as with 8fa15f3, and 8fa15f3 and the images kept as `before-911` both work on the new schema.
+- **The sentences about 911** are the ones Connor approved on 2026-12-26 (branch `fix/911-wording`): no promise that a call goes through, and nothing said about what the operator sees.
 - **Not in it:** what belongs to the engine evening (feature/engine-follow-me, whose scripts are live since 2026-12-24, and the gateway and database commits of fix/attack).

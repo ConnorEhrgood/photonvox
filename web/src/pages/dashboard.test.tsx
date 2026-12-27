@@ -47,13 +47,19 @@ describe('the customer dashboard', () => {
     expect(within(now).getByText('Ringing in')).toBeInTheDocument()
   })
 
-  it('puts an emergency call today at the top: who, where, and the address given to 911', async () => {
+  it('puts an emergency call today at the top: who, where, and the site’s 911 address', async () => {
     page({ ...BUSY, emergency: [{ at: '2026-11-12T15:42:00Z', dialed: '911', extension: '101', who: 'Sam Ortiz', site: 'Headquarters',
       address: '1 Example Way, Pittsburgh, PA 15222', answered: true, seconds: 185 }] })
     const alert = await screen.findByRole('alert', { name: 'Emergency calls today' })
     expect(within(alert).getByText('An emergency call today')).toBeInTheDocument()
     expect(alert).toHaveTextContent('10:42 AM: Sam Ortiz (101) dialed 911 at Headquarters. Connected for 3:05.')
-    expect(alert).toHaveTextContent('The location given to 911: 1 Example Way, Pittsburgh, PA 15222')
+    expect(alert).toHaveTextContent('This site’s 911 address in PhotonVox: 1 Example Way, Pittsburgh, PA 15222')
+  })
+  it('names no address for an emergency call that did not connect: nobody was given one', async () => {
+    page({ ...BUSY, emergency: [{ at: '2026-11-12T15:42:00Z', dialed: '911', extension: '101', who: 'Sam Ortiz', site: 'Headquarters', address: '1 Example Way', answered: false, seconds: 0 }] })
+    const alert = await screen.findByRole('alert', { name: 'Emergency calls today' })
+    expect(alert).toHaveTextContent('It did not connect.')
+    expect(alert).not.toHaveTextContent('Example Way')
   })
 
   it('says plainly when the outside lines are in trouble', async () => {

@@ -83,7 +83,7 @@ export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSumm
               {sites.data.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </div>
-          <p className="ph-hint">The address 911 calls from this site are sent to. Photon checks it against the 911 database before the site can have phones;
+          <p className="ph-hint">Where help should go when someone calls 911 from this site: the street address, not a mailing address. Photon checks it against the 911 database before the site can have phones;
             you can carry on meanwhile. (If the site already has one, it is used.)</p>
           <div className="pv-row">
             <div className="ph-field"><label htmlFor="pv-street">Street</label><input id="pv-street" className="ph-input" value={address.street} onChange={set('street')} /></div>

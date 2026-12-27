@@ -8,7 +8,7 @@ import type { AlertSettings, AlertSite, RecentAlerts, RecentProblem } from '../a
 import type { Dashboard } from '../api/types'
 import { BUSY, trouble } from '../test/dashboard'
 import { meWith, OWNER, renderApp } from '../test/helpers'
-import { AlertsPage, FIXED, told, whoIsTold } from './Alerts'
+import { AlertsPage, FIXED, goes, told, whoIsTold } from './Alerts'
 import { DashboardPage } from './Dashboard'
 
 const T = '/tenants/t1'
@@ -123,6 +123,30 @@ const RECENT: RecentAlerts = { mode: 'on', problems: [problem(), problem({ id: '
 
 const alertsPage = (settings: AlertSettings = SETTINGS, recent: RecentAlerts | (() => unknown) = RECENT, me = meWith(OWNER), extra = {}) =>
   renderApp(<AlertsPage />, { me, routes: { [`GET ${T}/alert-settings`]: settings, [`GET ${T}/alerts`]: recent, ...extra } })
+
+describe('what is emailed, by the server’s mode', () => {
+  const [offline, , , , , called] = FIXED
+  it.each([
+    ['on', 1, 'After the site’s confirm time · Your contacts', 'At once · Your contacts and Photon'],
+    ['staff', 1, 'After the site’s confirm time · Photon only, for now', 'At once · Photon and your extra addresses, for now'],
+    ['staff', 0, 'After the site’s confirm time · Photon only, for now', 'At once · Photon only, for now'],
+    ['off', 1, 'Not emailed: alert email is off', 'Not emailed: alert email is off'],
+  ] as const)('%s, with %i extra address(es)', (mode, extra, ordinary, about911) => {
+    const d = { ...SETTINGS, mode, who: { ...SETTINGS.who, extra } }
+    expect([goes(offline, d), goes(called, d)]).toEqual([ordinary, about911])
+  })
+  it('promises nothing about 911 email while it is off', async () => {
+    alertsPage({ ...SETTINGS, mode: 'off' })
+    expect(await screen.findByText('Who will be told once alert email is on:')).toBeInTheDocument()
+    expect(screen.queryByText(/Alerts about 911 are sent at once/)).toBeNull()
+  })
+})
+
+it('acknowledging a problem about 911 says that its emails go on', async () => {
+  renderApp(<DashboardPage />, { routes: { [`GET ${T}/dashboard`]: { ...BUSY, problems: [trouble({ id: 'p1', kind: 'emergency_route_down', actions: ['acknowledge'] })] } } })
+  await userEvent.click(await screen.findByRole('button', { name: 'Acknowledge' }))
+  expect(screen.getByText(/stops none of its emails/)).toBeInTheDocument()
+})
 
 describe('Settings → Alerts', () => {
   it('lists what is emailed, who is told, and each site’s settings', async () => {

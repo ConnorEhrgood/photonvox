@@ -112,7 +112,7 @@ describe('what the organization reads', () => {
   })
 
   it('the Dashboard says how a 911 call went, and nothing it can not know', async () => {
-    const call = { at: '2026-11-12T19:00:00Z', dialed: '911', extension: '100', who: 'Ada', site: 'Main office', address: null, answered: false, seconds: 0 }
+    const call = { at: '2026-11-12T19:00:00Z', dialed: '911', extension: '100', who: 'Ada', site: 'Main office', address: '100 Main St, Pittsburgh', answered: false, seconds: 0 }
     const e: Dashboard['emergency'] = [{ ...call, way: 'second', answered: true, seconds: 65, hung_up: false }, { ...call, at: '2026-11-12T19:01:00Z', way: 'second', hung_up: false },
       { ...call, at: '2026-11-12T19:02:00Z', way: 'second', hung_up: true }, { ...call, at: '2026-11-12T19:03:00Z', way: 'first' }, { ...call, at: '2026-11-12T19:04:00Z', way: 'first', answered: true, seconds: 65 }]
     renderApp(<DashboardPage />, { me: meWith(OWNER), routes: { 'GET /tenants/t1/dashboard': { ...BUSY, emergency: e } } })
@@ -122,5 +122,8 @@ describe('what the organization reads', () => {
     expect(items[2]).toContain('The first carrier did not take the call. The caller hung up before anybody answered the second way.')
     expect(items[3]).toContain('It did not connect.')
     expect(items[4]).toContain('Connected for 1:05.')
+    // the site's address only beside a call that somebody took, whichever way it went out
+    expect(items.map((x) => /This site’s 911 address in PhotonVox: 100 Main St, Pittsburgh$/.test(x!))).toEqual([true, false, false, false, true])
+    expect(items.filter((x) => x!.includes('100 Main St'))).toHaveLength(2)
   })
 })

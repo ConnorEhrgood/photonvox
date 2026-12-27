@@ -63,7 +63,9 @@ export const STORE_STALE = 'PhotonVox was updated in another tab. Reload this pa
 export const STORE_FAILED = 'This browser won’t keep the key that calls need (a private window, or site data blocked). Use a normal window, or allow this site to store data.'
 export const SOUND = 'Click to turn on sound for incoming calls'
 export const MIC_BLOCKED = 'The microphone is blocked for this site, so calls are off in this browser.'
-export const MIC_MISSING_911 = 'Without a microphone, a 911 operator can’t hear you. For an emergency, use another phone if you can.'
+export const MIC_MISSING_911 = 'Without a microphone, a 911 operator can’t hear you. In an emergency, use another phone if you can.'
+/** Under the keypad while the browser can't call: a 911 number is dialed all the same (hub.dial), but with no connection it reaches nobody. */
+export const NOT_READY_911 = 'In an emergency, use another phone: a 911 call from here may not go through.'
 /** The sign-in ended (or failed) while a call is up: the call stays, and signing in waits for it (D15 for 911). */
 export const SIGN_IN_AFTER_CALL = 'PhotonVox needs you to sign in again. Your call stays connected: finish it here, and signing in goes on once it ends.'
 export const SIGN_IN_AFTER_911 = 'PhotonVox needs you to sign in again, but your 911 call stays connected. Stay on the line: you can sign in again after the call.'
@@ -162,7 +164,7 @@ export function noticeText(n: Notice): string {
     case 'transfer_failed': return `The transfer didn’t go through. ${errorText(n.error)}`
     case 'park_failed': return `The call couldn’t be parked. ${errorText(n.error)}`
     case 'parked': return n.slot ? `Parked in ${n.slot}. Pick it up from any phone.` : 'Parked.'
-    case 'no_microphone': return 'Your microphone isn’t working, so the 911 operator can’t hear you. They have your call-back number and address. Stay on the line.'
+    case 'no_microphone': return 'The 911 operator can’t hear you: your microphone isn’t working. Call 911 from another phone if you can, and say where you are. If not, stay on the line: the operator may see your call-back number and the address registered for it.'
     case 'emergency_waiting': return 'Connecting your 911 call…'
     case 'emergency_no_line': return 'This browser can’t reach the phone system. Call 911 from another phone now.'
     case 'control_lost': return 'The phone system restarted. You can still talk, but hold, transfer and park won’t work on this call.'

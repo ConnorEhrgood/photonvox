@@ -10,7 +10,7 @@ import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
 import {
-  LINE_CHECK_FAILED, NOT_LINKED, NOT_LINKED_ADMIN, NOT_OFFERED, NO_LINES_HERE, PRESENCE, PRESENCE_STALE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
+  LINE_CHECK_FAILED, MIC_MISSING_911, NOT_LINKED, NOT_LINKED_ADMIN, NOT_OFFERED, NOT_READY_911, NO_LINES_HERE, PRESENCE, PRESENCE_STALE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
   stateText, who,
 } from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
@@ -91,7 +91,7 @@ export function CallsPage() {
         <SoundButton calling={calling} />
       </PageHeader>
       {live.some((c) => c.emergency) && (
-        <div className="ph-banner ph-banner-error pv-emergency" role="alert"><strong>Emergency call</strong> in progress. Stay on the line.</div>
+        <div className="ph-banner ph-banner-error pv-emergency" role="alert"><strong>Emergency call</strong> in progress.{!live.some((c) => c.emergency && c.noMicrophone) && ' Stay on the line.'}</div>
       )}
       {(!load || load.status === 'loading') && <Loading what="your line" />}
       {load?.status === 'none' && <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : NOT_LINKED}</p></div>}
@@ -294,7 +294,7 @@ function Dialer({ sessions, calling }: { sessions: SessionView[]; calling: Calli
         <button type="button" className="ph-btn ph-btn-ghost" disabled={!number} onClick={() => setNumber((n) => n.slice(0, -1))}>Delete</button>
       </div>
       <ErrorText>{error}</ErrorText>
-      {!ready && !emergency && <p className="ph-hint">You can call once this browser is available. A 911 call always goes through.</p>}
+      {!ready && !emergency && <p className="ph-hint">You can call once this browser is available. {s.phase === 'mic_denied' ? MIC_MISSING_911 : NOT_READY_911}</p>}
     </form>
   )
 }

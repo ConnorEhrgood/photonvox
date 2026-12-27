@@ -15,6 +15,9 @@ export const BADGE_MS = 30_000
 /** How long a site's alerts can be snoozed from here (the API allows up to a week). */
 export const SNOOZE_HOURS = [1, 4, 24]
 
+/** The problems about 911 whose emails no acknowledgement holds back (api/app/alerts.py EXEMPT_KINDS; the ones an organization sees). */
+const NEVER_HELD = new Set(['emergency_call', 'emergency_route_down', 'emergency_address_invalid'])
+
 /** The open problems (docs/STEP5-PLAN.md §3.12): the rules' own words, whose problem it is, since when, and what callers get meanwhile; one
  *  back to normal says so while it waits out its hold. Its actions are the ones the server offers this person (WP7): acknowledge it with a
  *  note (its email to the organization's contacts is held; Photon's never), withdraw an acknowledgement, snooze its site's alerts; and
@@ -77,7 +80,8 @@ function Actions({ p, onChange }: { p: Trouble; onChange?: () => unknown }) {
             <span>Note <span className="ph-hint">(optional)</span></span>
             <input className="ph-input" value={note} maxLength={500} placeholder="ISP ticket 123" onChange={(e) => setNote(e.target.value)} />
           </label>
-          <p className="ph-hint">While it is acknowledged, this organization’s contacts are not emailed about it. Photon is still told, and 911 always.</p>
+          <p className="ph-hint">{NEVER_HELD.has(p.kind) ? 'This is about 911: acknowledging it shows that somebody is looking at it, and stops none of its emails.'
+            : 'While it is acknowledged, this organization’s contacts are not emailed about it. Emails about 911 are not affected.'}</p>
           <div className="ph-actions">
             <button className="ph-btn ph-btn-sm" type="submit" disabled={busy}>Acknowledge</button>
             <button className="ph-btn ph-btn-secondary ph-btn-sm" type="button" onClick={() => setOpen(null)}>Cancel</button>
