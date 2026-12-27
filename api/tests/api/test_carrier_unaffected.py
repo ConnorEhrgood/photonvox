@@ -24,7 +24,8 @@ def test_without_an_override_the_context_is_what_it_always_was(client, world, bu
     assert ctx.carrier_gate is None and ctx.upstreams == dict(i.routing) == {"national": ["htc"]} and ctx.emergency_gateway == i.emergency_upstream == "htc"
     assert {f.name for f in fields(Context)} == {"domain", "timezones", "upstreams", "emergency_gateway", "validated_locations", "premium_allowed",
                                                 "assigned_numbers", "adopted", "dial_formats", "apps", "carrier_gate", "enforce_carrier", "provider_held", "applied_carrier", "unconfirmed_911",
-                                                "backup_gates", "backup_after_s"}
+                                                "backup_gates", "backup_after_s", "porting"}
+    assert ctx.porting == frozenset() == ctx.provider_held      # (nothing on its way from another provider: docs/PORTING.md)
     assert ctx.backup_gates == {}                               # (no number of a carrier with an API: nothing is read, and no second way out)
     assert ctx.unconfirmed_911 == frozenset()                  # (asked in production only: December audit VOX-A-7)
     plan = compile_plan(Document.model_validate(ps.draft), ctx)
