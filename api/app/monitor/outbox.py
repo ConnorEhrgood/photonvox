@@ -122,9 +122,12 @@ class Outbox:
             self.addresses_at = now
             self._addresses(now)
             self._carrier(now)
-            self._transfers(now)
             self._changes(now)
             self._dials(now)
+            try:
+                self._transfers(now)
+            except Exception as e:  # noqa: BLE001 - what tells staff of a transfer may never keep back what tells them of 911
+                log.warning("alerts: the transfers: %s", type(e).__name__)
         with self.sessions() as db:
             rows = self._candidates(db, now)
             items = [item(r) for r in rows]
@@ -406,14 +409,14 @@ class Outbox:
                  "within 14 days, Telnyx ends it.", min((o.problem_since for o in orders if o.problem_since is not None), default=now))
         elif r.state == "canceled" and r.submitted_at is not None and r.cancel_asked_at is None:
             want("port_attention", f"{org}: the transfer of {count} was ended at Telnyx, and nobody here canceled it. The numbers stay with the old provider. See Platform, Transfers.", r.closed_at)
-        # The day somebody confirmed, of each order that isn't canceled; an order that has moved keeps its own.
-        days = {o.id: o.day_confirmed for o in orders if o.day_confirmed is not None and ports.state_of(o) != "canceled"}
+        days = {o.id: at for o in orders if (at := ports.moves_at(o)) is not None}
         ours = set(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == r.tenant_id)).scalars())      # (one given to somebody else since is theirs to use)
         near = [n for n in numbers if n.order_id in days and n.number in ours and now >= days[n.order_id] - READY_BEFORE]
         if near:
             silent, gateway = port_views.not_ringing(db, r, near), port_views.has_gateway(db, r.tenant_id)
             first = min(days[n.order_id] for n in near)
-            when = f"{'move' if first > now else 'were to move'} on {port_rules.said_day(first)}"
+            one = len(numbers) == 1
+            when = f"{('moves' if one else 'move') if first > now else 'was to move' if one else 'were to move'} on {port_rules.said_day(first)}"
             if silent:
                 want("port_not_ready", f"{org}: {count} {when}, and {port_rules.listed(silent)} {'is' if len(silent) == 1 else 'are'} not in the published phone system. Calls to "
                      f"{'it' if len(silent) == 1 else 'them'} would reach nobody. Put {'it' if len(silent) == 1 else 'them'} into the phone system and publish.", first - READY_BEFORE)

@@ -137,6 +137,7 @@ reference and becomes one more order of the transfer.
 - `port_attention`: Telnyx or the old provider refused something. Customer, numbers' count, the reason. Closes when it is corrected. Also, for three days, when a transfer ended at Telnyx and nobody here canceled it.
 - `port_not_ready`: three days or less before the confirmed day, a number isn't in the published phone system, or the engine has no Telnyx gateway. "Calls to it would reach nobody." Also when a number moved and still rings nobody (three days).
 - `port_late`: two hours after the confirmed time the numbers aren't here.
+Should Telnyx say that a day is confirmed and not name it, the alerts reckon with the one that was asked for; nobody is shown it as confirmed. A fault in this never keeps back the alerts about 911.
 The day's confirmation and the end are on the page; mails to customers are not part of this (new mails to customers need Connor's yes).
 
 ## API

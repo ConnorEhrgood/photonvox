@@ -366,11 +366,36 @@ def test_a_number_that_moved_and_rings_nobody_is_still_an_alert_unless_it_is_som
     on.put_number(A)
     assert again(client, t)["state"] == "done"
     p = staffs_problems(utcnow())
-    assert list(p) == ["port_not_ready"] and "1 number were to move on" in p["port_not_ready"].words
+    assert list(p) == ["port_not_ready"] and "1 number was to move on" in p["port_not_ready"].words
     with SystemSession() as s:
         s.get(HeldNumber, A).tenant_id = uuid.UUID(world.b)
         s.commit()
     assert staffs_problems(utcnow()) == {}
+
+
+def test_a_day_that_telnyx_confirms_without_naming_it_is_watched_and_never_shown(client, world, on, staffs_problems):
+    t = sent(client, world, A)
+    wished = row(t).day_wished
+    on.port_becomes(A, "foc-date-confirmed")
+    r = again(client, t)
+    assert (r["state"], r["day"]["confirmed"], r["orders"][0]["confirmed"]) == ("confirmed", None, None)
+    assert client.get(f"/tenants/{world.a}/transfers", headers=auth("a-owner")).json()[0]["day"] is None
+    assert staffs_problems(wished - timedelta(days=3, seconds=1)) == {} and "1 number moves on" in staffs_problems(wished - timedelta(days=3))["port_not_ready"].words
+    assert "port_late" in staffs_problems(wished + timedelta(hours=2))
+
+
+def test_a_bug_about_a_transfer_never_keeps_back_the_other_alerts(alerting, caplog, monkeypatch):
+    from tests.api.test_carrier_alerts import registered, set_number
+    o = alerting
+    monkeypatch.setattr(outbox_mod.Outbox, "_transfer", staticmethod(lambda *_a: 1 / 0))
+    with SystemSession() as s:
+        s.add(PortRequest(tenant_id=uuid.UUID(o.world.a), note="Example Bakery LLC"))
+        s.commit()
+    registered(o.world)
+    set_number(e911_status="failed")
+    o.run(0, 60)
+    assert [x[1] for x in flush(o)] == ["PhotonVox (staff): Cedar Works: a number's 911 registration is lost"]
+    assert "alerts: the transfers: ZeroDivisionError" in caplog.text
 
 
 def test_two_hours_after_the_day_a_number_that_is_not_here_is_an_alert(client, world, on, published, staffs_problems):

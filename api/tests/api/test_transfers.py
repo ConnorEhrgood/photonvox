@@ -1029,6 +1029,15 @@ def test_the_conversation_with_telnyxs_porting_team(client, world, on):
     assert all("Which" not in json.dumps(a.detail) for a in audits())
 
 
+def test_a_draft_that_was_talked_about_shows_the_answer_too(client, world, on):
+    t = begin(client, world)
+    again(client, t)
+    assert not [c for c in on.calls if c["path"].endswith("/comments")]                                        # nobody said anything: nothing to look for
+    api(client, "post", f"/{t['id']}/comments", json={"text": "Can this one be moved?"})
+    on.telnyx_says(on.port(A), "Yes.")
+    assert [c["text"] for c in again(client, t)["comments"]] == ["Can this one be moved?", "Yes."]
+
+
 def test_the_worker_reads_the_same_as_the_button_and_the_list_is_open_ones_first(client, world, on):
     first = begin(client, world, A)
     cancel(client, first)

@@ -322,7 +322,7 @@ def read(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortReque
     if r.record_state == "asked" and r.closed_at is None:
         _read_record(s, client, r, now)
     for o in going(orders_of(s, r)):
-        if o.status not in ("draft", rules.MISSING):
+        if o.status != rules.MISSING and (o.status != "draft" or r.comments):
             _keep_comments(r, telnyx_ports.comments(client, o.ref))
             s.commit()
 
@@ -448,6 +448,12 @@ def _tell(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortRequ
 def first_day(orders: Iterable[PortOrder]) -> Optional[datetime]:
     """The first day that somebody confirmed, among the orders that are still going."""
     return min((o.day_confirmed for o in going(orders) if o.day_confirmed is not None), default=None)
+
+
+def moves_at(o: PortOrder) -> Optional[datetime]:
+    """When an order's numbers move, for whoever must be ready (the alerts, the worker): the confirmed day; should Telnyx say that the day is confirmed and not name it, the one that was asked
+    for. Never shown to anybody as confirmed."""
+    return o.day_confirmed or (o.day_wished if state_of(o) in ("confirmed", "moving", "done") else None)
 
 
 def day_takers(orders: Sequence[PortOrder], now: datetime) -> List[PortOrder]:
@@ -955,8 +961,8 @@ def due(s: Session, now: datetime) -> List[uuid.UUID]:
                      .order_by(PortRequest.checked_at.nulls_first(), PortRequest.created_at)).scalars().all()
     for r in rows:
         orders = orders_of(s, r)
-        first = first_day(orders)
-        first = min([first] if first else [o.day_confirmed for o in orders if o.day_confirmed], default=None)      # (all ported, and a number still missing)
+        # (the orders still going; when all have moved and a number is still missing, theirs)
+        first = min((at for o in going(orders) or orders if (at := moves_at(o)) is not None), default=None)
         soon = (r.record_state == "asked" or (not orders and now - r.created_at < ON_TIME_FOR) or (first is not None and first - ON_TIME_FOR <= now < first + AFTER_FOR))
         if r.checked_at is None or now - r.checked_at >= (SOON if soon else OFTEN):
             out.append(r.id)
