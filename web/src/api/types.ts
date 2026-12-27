@@ -19,7 +19,7 @@ export interface TenantAccess {
   source: 'direct' | 'partner'
   expires_at: string | null
   capabilities: string[]
-  /** What is switched on for this organization and not for every one: `phone_buttons` (docs/PHONE-BUTTONS.md). Left out when nothing is. */
+  /** What is switched on for this organization and not for every one: `phone_buttons` (docs/PHONE-BUTTONS.md), `number_transfers` (docs/PORTING.md). Left out when nothing is. */
   features?: string[]
 }
 
@@ -30,6 +30,8 @@ export interface Me {
   /** Photon staff (the directory's platform administrators and partner Photon's members): the Platform pages. */
   is_staff: boolean
   is_platform_admin: boolean
+  /** What is switched on for Photon staff's own pages: `number_transfers` (docs/PORTING.md). Left out when nothing is. */
+  features?: string[]
   tenants: TenantAccess[]
 }
 
@@ -567,7 +569,7 @@ export interface E911Info { status: E911Status; detail: string; location_id: str
 /** A row of Photon's number stock. The carrier fields are absent on an API that only knows HTC numbers. */
 export interface HeldNumber {
   number: string; tenant_id: string | null; organization: string | null; carrier: string; note: string
-  state?: 'ordering' | 'active' | 'failed' | 'releasing'; state_detail?: string; provider?: 'telnyx' | null
+  state?: 'ordering' | 'active' | 'failed' | 'releasing' | 'porting'; state_detail?: string; provider?: 'telnyx' | null
   monthly_cents?: number | null; upfront_cents?: number | null; ordered_at?: string | null; e911?: E911Info | null
 }
 export interface CarrierStatus {

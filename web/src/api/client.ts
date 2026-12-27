@@ -23,6 +23,8 @@ export interface Api {
   put<T>(path: string, body?: unknown): Promise<T>
   patch<T>(path: string, body?: unknown): Promise<T>
   del(path: string): Promise<void>
+  /** A file as the request's whole body (PUT). */
+  upload<T>(path: string, file: Blob): Promise<T>
   /** Fetches a protected file and returns an object URL for <img src>; the caller revokes it. */
   blobUrl(path: string): Promise<string>
 }
@@ -71,10 +73,12 @@ export function ignoreNotFound(e: unknown): void {
   if (!(e instanceof ApiError && e.status === 404)) throw e
 }
 
+const JSON_TYPE = 'application/json'
+
 export function createApi(opts: ApiOptions): Api {
   const doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a))
 
-  async function raw(method: string, path: string, body?: BodyInit | null, json = false): Promise<Response> {
+  async function raw(method: string, path: string, body?: BodyInit | null, type?: string): Promise<Response> {
     let token: string | null
     try {
       token = await opts.getToken()
@@ -84,7 +88,7 @@ export function createApi(opts: ApiOptions): Api {
     }
     const headers: Record<string, string> = {}
     if (token) headers.Authorization = `Bearer ${token}`
-    if (json) headers['Content-Type'] = 'application/json'
+    if (type) headers['Content-Type'] = type
     let res: Response
     try {
       res = await doFetch(`${opts.baseUrl}${path}`, { method, headers, body })
@@ -111,10 +115,11 @@ export function createApi(opts: ApiOptions): Api {
 
   return {
     get: async (p) => parse(await raw('GET', p)),
-    post: async (p, b) => parse(await raw('POST', p, b === undefined ? null : JSON.stringify(b), true)),
-    put: async (p, b) => parse(await raw('PUT', p, b === undefined ? null : JSON.stringify(b), true)),
-    patch: async (p, b) => parse(await raw('PATCH', p, b === undefined ? null : JSON.stringify(b), true)),
+    post: async (p, b) => parse(await raw('POST', p, b === undefined ? null : JSON.stringify(b), JSON_TYPE)),
+    put: async (p, b) => parse(await raw('PUT', p, b === undefined ? null : JSON.stringify(b), JSON_TYPE)),
+    patch: async (p, b) => parse(await raw('PATCH', p, b === undefined ? null : JSON.stringify(b), JSON_TYPE)),
     del: async (p) => { await raw('DELETE', p) },
+    upload: async (p, f) => parse(await raw('PUT', p, f, f.type || 'application/octet-stream')),
     blobUrl: async (p) => URL.createObjectURL(await (await raw('GET', p)).blob()),
   }
 }

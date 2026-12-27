@@ -10,6 +10,7 @@ import { ChangeStatus, useUserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { plural } from '../lib/format'
 import type { Around } from '../lib/people'
+import { useOnTheWay } from '../lib/useOnTheWay'
 import { alsoSent, directNumbers } from '../lib/users'
 import { useLoad } from '../lib/useLoad'
 import { refusedRows } from './Setup'
@@ -227,7 +228,8 @@ function ImportModal({ draft, all, read, onClose, onDone }: { draft: Draft; all:
   const group = groups.includes(chosen) ? chosen : ''
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const around = useMemo<Around>(() => ({ draft, site, sites, numbers: directNumbers(draft) }), [draft, site, sites])
+  const { away } = useOnTheWay()
+  const around = useMemo<Around>(() => ({ draft, site, sites, numbers: directNumbers(draft).filter((n) => !away.has(n)), away }), [draft, site, sites, away])
   const people = usePeople(`pv.import.${me!.id}.${current!.id}`, around, 500)
   const send = async () => {
     setBusy(true); setError(null)

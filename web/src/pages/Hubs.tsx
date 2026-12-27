@@ -1,4 +1,6 @@
 import { Navigate, NavLink, Outlet } from 'react-router-dom'
+import { NUMBER_TRANSFERS } from '../api/transfers'
+import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { PageHeader } from '../components/ui'
 
@@ -39,17 +41,19 @@ export function SettingsIndex() {
   return tabs.length ? <Navigate to={tabs[0].to} replace /> : <NotForYou as="h2" />
 }
 
-export const PlatformHub = () => (
-  <Hub title="Platform" tabs={[
+export function PlatformHub() {
+  const { me } = useAuth()
+  return <Hub title="Platform" tabs={[
     { to: '/platform', label: 'Organizations', end: true },
     { to: '/platform/instances', label: 'Instances' },
     { to: '/platform/911', label: '911' },
     { to: '/platform/upstreams', label: 'Upstreams' },
     { to: '/platform/gdms', label: 'GDMS' },
     { to: '/platform/numbers', label: 'Number stock' },
+    ...(me?.features?.includes(NUMBER_TRANSFERS) ? [{ to: '/platform/transfers', label: 'Transfers' }] : []),
     { to: '/platform/records', label: 'Records' },
   ]} />
-)
+}
 
 /** The API says no (404/403) for anything outside a person's role; this is what they see if they follow a link there anyway. `as`: under a tab, whose
  *  page has its h1 already. */
