@@ -77,7 +77,7 @@ export const transfersFixtures = (phoneSystem, tenant) => {
     ['transfer-canceled', P, 'staff', [['wait', 300]], {}, table('canceled')],
     ['transfer-big', P, 'staff', [['wait', 300]], {}, table('big')],
     ['transfer-send', P, 'staff', [['wait', 300], 'Send to the old provider'], {}, table('filled')],
-    ['transfer-send-lost', P, 'staff', [['wait', 300], 'Send to the old provider', ['clicklast', 'button', 'Send 3 numbers'], ['wait', 300]], {}, table('filled', { [`POST ${P}/submit`]: [502, { detail: { code: 'carrier_unreachable', detail: 'Telnyx is not answering right now.' } }] })],
+    ['transfer-send-lost', P, 'staff', [['wait', 300], 'Send to the old provider', ['clicklast', 'button', 'Send 3 numbers'], ['wait', 300]], {}, table('filled', { [`POST ${P}/submit`]: [502, { detail: { code: 'carrier_unreachable', detail: 'Nothing was sent. Telnyx is not answering right now.' } }] })],
     ['transfer-cancel', P, 'staff', [['wait', 300], 'Cancel the transfer'], {}, table('attention')],
     ['transfer-not-admin', P, 'staff', [['wait', 300]], {}, table('filled', { '/me': [200, me({ is_platform_admin: false })] })],
     ['transfer-gone', P, 'staff', [['wait', 300]], {}, table('filled', { [P]: [404, { detail: 'Not found' }] })],

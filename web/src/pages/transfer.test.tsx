@@ -113,8 +113,8 @@ describe('one transfer: where it stands', () => {
     expect(screen.getByText(/Now register each number for 911/)).toHaveTextContent('publish. Nothing does that by itself.')
     expect(section(RECORD).queryByText('PIN')).toBeNull()
     expect(section(RECORD).getByText('Example Bakery LLC')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx/ })).toBeInTheDocument()                    // the note can still be saved
-    expect(screen.queryByRole('button', { name: 'Cancel the transfer' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx/ })).toEqual([saveIn('Note')])
+    for (const name of ['4. The day', '5. Sent', 'Ready for the day?']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
     expect(within(screen.getByRole('group', { name: 'Latest bill' })).getByText('None.')).toBeInTheDocument()
   })
 
@@ -733,11 +733,14 @@ describe('one transfer: sending and canceling', () => {
   })
 
   it('canceling a draft of one number, and one of which a part has moved', async () => {
-    const draft = open(transfer('draft', { numbers: [{ number: '+17245550142', state: 'draft', order_id: 'o1' }] }))
+    const draft = open(transfer('draft', { numbers: [{ number: '+17245550142', state: 'draft', order_id: 'o1' }] }), { [`POST ${PATH}/cancel`]: () => (draft.server.t = transfer('canceled')) })
     await ready()
     const dialog = await press('Cancel the transfer')
     expect(dialog.getByText('The number stays with the old provider and goes on working there.')).toBeInTheDocument()
     expect(dialog.getByText(/so nobody notices/)).toBeInTheDocument()
+    await userEvent.click(dialog.getByRole('button', { name: 'Yes, cancel it' }))
+    await waitFor(() => expect(stands()).toHaveTextContent('Canceled. The numbers stay with the old provider.'))
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus()                                  // what was pressed is gone, and so is its dialog
     draft.unmount()
     open(transfer('waiting', { numbers: [{ number: '+17245550142', state: 'done', order_id: 'o1' }, { number: '+17245550143', state: 'waiting', order_id: 'o1' }] }))
     await ready()

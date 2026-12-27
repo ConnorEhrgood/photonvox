@@ -53,21 +53,22 @@ export function dayText({ day, wished, state }: { day: string | null; wished?: s
 }
 
 /** One plain sentence: where the transfer stands. */
-export function headline(t: Pick<Transfer, 'state' | 'day' | 'orders'>, tz: string, now: Date = new Date()): string {
+export function headline(t: Pick<Transfer, 'state' | 'day' | 'orders' | 'numbers'>, tz: string, now: Date = new Date()): string {
   const at = t.day.confirmed
   const several = new Set(t.orders.map((o) => (isOver(o.state) ? null : o.confirmed)).filter(Boolean)).size > 1
+  const [one, many] = [t.numbers.length === 1, (single: string, all: string) => (t.numbers.length === 1 ? single : all)]
   switch (t.state) {
     case 'draft': return 'Not sent yet. Nothing moves until it is sent.'
     case 'waiting': return 'Waiting for the old provider.'
     case 'attention': return t.orders.some((o) => o.problems.length) ? 'Something was refused. Correct it below.' : 'Telnyx can’t go on with this yet.'
     case 'confirmed':
       if (!at) return 'The old provider agreed. The day isn’t here yet.'
-      if (new Date(at) < now) return `The ${several ? 'first ' : ''}numbers were due to move on ${dayAndZone(at, tz, now)}. Telnyx doesn’t say yet that they moved.`
-      return several ? `The first numbers move on ${dayAndZone(at, tz, now)}. The others follow, each on its own day.` : `The numbers move on ${dayAndZone(at, tz, now)}.`
-    case 'moving': return 'The numbers are moving now.'
-    case 'done': return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The numbers moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : 'The numbers have moved.'
+      if (new Date(at) < now) return `The ${several ? 'first ' : ''}${many('number was', 'numbers were')} due to move on ${dayAndZone(at, tz, now)}. Telnyx doesn’t say yet that ${many('it', 'they')} moved.`
+      return several ? `The first numbers move on ${dayAndZone(at, tz, now)}. The others follow, each on its own day.` : `The ${many('number moves', 'numbers move')} on ${dayAndZone(at, tz, now)}.`
+    case 'moving': return `The ${many('number is', 'numbers are')} moving now.`
+    case 'done': return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The number${one ? '' : 's'} moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : `The ${many('number has', 'numbers have')} moved.`
     case 'canceling': return 'Being canceled. It counts once the old provider has agreed.'
-    case 'canceled': return 'Canceled. The numbers stay with the old provider.'
+    case 'canceled': return `Canceled. The ${many('number stays', 'numbers stay')} with the old provider.`
     default: return `Telnyx’s word for where it stands: “${String(t.state)}”.`
   }
 }

@@ -72,6 +72,13 @@ describe('where it stands, in one sentence', () => {
     expect(headline(SAMPLES.attention, NY, NOW)).toBe('Something was refused. Correct it below.')
     expect(say('attention')).toBe('Telnyx can’t go on with this yet.')
   })
+  it('of one number as of one', () => {
+    const numbers = [{ number: '+17245550142', state: 'draft' as const, order_id: null }]
+    expect(say('confirmed', { numbers, day: { confirmed: DAY } })).toBe('The number moves on Tuesday, January 12, at 10:00 AM (Eastern Time).')
+    expect(say('confirmed', { numbers, day: { confirmed: '2026-12-24T15:00:00Z' } })).toMatch(/^The number was due to move on .* that it moved\.$/)
+    expect([say('moving', { numbers }), say('done', { numbers }), say('done', { numbers, day: { confirmed: DAY } }), say('canceled', { numbers })]).toEqual(['The number is moving now.', 'The number has moved.', 'The number moved on Tuesday, January 12.',
+      'Canceled. The number stays with the old provider.'])
+  })
   it('a day that has passed is no promise any more', () => {
     expect(say('confirmed', { day: { confirmed: '2026-12-24T15:00:00Z' } })).toBe('The numbers were due to move on Thursday, December 24, at 10:00 AM (Eastern Time). Telnyx doesn’t say yet that they moved.')
   })

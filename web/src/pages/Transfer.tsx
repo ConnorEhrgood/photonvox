@@ -87,9 +87,7 @@ function One({ id }: { id: string }) {
       <Numbers t={t} tz={tz} />
       <TransferRecord desk={desk} />
       <TransferPapers desk={desk} />
-      <Day desk={desk} />
-      <SendIt desk={desk} />
-      <Checklist t={t} />
+      {!isOver(t.state) && <><Day desk={desk} /><SendIt desk={desk} /><Checklist t={t} /></>}
       <Messages desk={desk} />
       <Note desk={desk} />
     </div>
@@ -129,8 +127,8 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {confirmed && t.state === 'attention' && <p>The day was to be {dayAndZone(confirmed, tz)}. It can change now.</p>}
       {t.ends_on && !isOver(t.state) && <p>{t.state === 'draft' ? `A transfer that isn’t sent by ${dateWords(t.ends_on)} is deleted.` : `If nothing is corrected by ${dateWords(t.ends_on)}, Telnyx ends the transfer.`}</p>}
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
-      {t.state === 'done' && <p>Now register each number for 911 under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number and caller ID in the customer’s phone system, and publish. Nothing does that by itself.</p>}
-      {t.state === 'canceled' && <p>Take the numbers out of the customer’s phone system if they are in it: calls to them don’t come here.</p>}
+      {t.state === 'done' && <p>Now register {t.numbers.length === 1 ? 'it' : 'each number'} for 911 under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number and caller ID in the customer’s phone system, and publish. Nothing does that by itself.</p>}
+      {t.state === 'canceled' && <p>{t.numbers.length === 1 ? 'If it is in the customer’s phone system, take it out: calls to it don’t come here.' : 'If they are in the customer’s phone system, take them out: calls to them don’t come here.'}</p>}
       {t.error && <ErrorText>Telnyx didn’t take the last change: {t.error}</ErrorText>}
       {problems.length > 0 && (
         <Todo title="To correct" list={problems.map((p) => {
@@ -204,7 +202,7 @@ function Day({ desk }: { desk: Desk }) {
   return (
     <section className="ph-card" aria-labelledby="pv-tr-h-day">
       <h2 id="pv-tr-h-day">4. The day</h2>
-      {confirmed && !isOver(t.state) && <p><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(confirmed, tz)}</p>}
+      {confirmed && <p><StatusBadge tone="ok">Confirmed</StatusBadge> {dayAndZone(confirmed, tz)}</p>}
       {!confirmed && wished && <p><StatusBadge tone="info">Asked for</StatusBadge> {dayAndZone(wished, tz)}. Not confirmed yet.</p>}
       {!confirmed && !wished && !t.can.edit_day && <p>No day was asked for.</p>}
       {t.can.edit_day ? (
@@ -216,7 +214,7 @@ function Day({ desk }: { desk: Desk }) {
         </>
       ) : (
         <div id={id} tabIndex={-1}>
-          {!isOver(t.state) && <p className="ph-hint">The day can’t be changed now.{until ? ` That was possible until ${dayAndZone(until, tz)}.` : ''}</p>}
+          <p className="ph-hint">The day can’t be changed now.{until ? ` That was possible until ${dayAndZone(until, tz)}.` : ''}</p>
           <Refusals id={`${id}-refused`} list={refused} />
         </div>
       )}
@@ -260,7 +258,6 @@ function SendIt({ desk }: { desk: Desk }) {
   const [asking, setAsking] = useState<'send' | 'cancel' | null>(null)
   const [unclear, setUnclear] = useState(false)              // no answer came and the page couldn't be read again: nobody presses twice on a guess
   useEffect(() => setUnclear(false), [t])
-  if (isOver(t.state)) return null
   const again = t.state !== 'draft'
   const sendable = t.state === 'draft' || t.state === 'attention' || t.can.submit
   const unsaved = edits.changed.some((k) => k !== 'note')
@@ -344,7 +341,7 @@ function SendIt({ desk }: { desk: Desk }) {
 function Checklist({ t }: { t: Transfer }) {
   const { me } = useAuth()
   const org = me?.tenants.find((x) => x.id === t.tenant_id)
-  if (!t.checklist.length || t.state === 'canceled') return null
+  if (!t.checklist.length) return null
   const link = (to: string | null | undefined) => {
     if (to === 'upstreams') return <Link to="/platform/upstreams">Go to Upstreams</Link>
     if (to === 'papers') return <button type="button" className="ph-link-button" onClick={() => goTo(idOf('papers.letter'))}>Go to the papers</button>
