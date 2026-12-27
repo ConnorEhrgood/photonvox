@@ -27,12 +27,12 @@ def test_there_are_tenant_routes_to_check():
                                    "/tenants/{tenant_id}/phone-system/users/{key}/removal", "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/ext",
                                    "/tenants/{tenant_id}/phones/ext/{extension}", "/tenants/{tenant_id}/phones/removed", "/tenants/{tenant_id}/phones/setup",
                                    "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/phones/{phone_id}/paging", "/tenants/{tenant_id}/problems",
-                                   "/tenants/{tenant_id}/sites", "/tenants/{tenant_id}/yealink/move"]
+                                   "/tenants/{tenant_id}/sites", "/tenants/{tenant_id}/transfers", "/tenants/{tenant_id}/yealink/move"]
 
 
 @pytest.mark.parametrize("path", tenant_get_routes())
 def test_every_tenant_route_is_404_for_another_organization_and_for_strangers(client, world, path, monkeypatch):
-    for name, value in {"phone_buttons": "all", "move_over_import": True, "yealink_phones": "on", "yealink_files_url": "https://phones.example"}.items():
+    for name, value in {"phone_buttons": "all", "move_over_import": True, "yealink_phones": "on", "yealink_files_url": "https://phones.example", "number_transfers": True}.items():
         monkeypatch.setattr(settings, name, value)               # switched off, their routes are 404s for everybody, which would prove nothing
     for who in ("b-owner", "stranger"):
         r = client.get(path.format(tenant_id=world.a, phone_id=uuid.uuid4(), extension="101", key="u-ada-front", scope="org"), headers=auth(who))

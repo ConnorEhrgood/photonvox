@@ -33,6 +33,7 @@ SITE_AWARE = {
     ("POST", T + "/sites/{site_id}/emergency-locations"): "the capability at the named site",
     ("GET", T + "/emergency"): "only the sites where they may view",
     ("GET", T + "/numbers"): "the organization's assigned numbers (needed to give one to their site)",
+    ("GET", T + "/transfers"): "the organization's numbers that are on their way here, as in /numbers: they belong to no site yet; how they stand and the day, nothing else",
     ("GET", T + "/members"): "only people who share a site where they may see members",
     ("GET", T + "/dashboard"): "only the sites where they may view",
     ("GET", T + "/dashboard/phones"): "the Dashboard's Phones card and problems alone: only the sites where they may view",
