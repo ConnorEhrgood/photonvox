@@ -1,0 +1,414 @@
+{
+ "me_features": [
+  "number_transfers"
+ ],
+ "check": [
+  {
+   "number": "+17245550142",
+   "portable": true,
+   "reason": ""
+  },
+  {
+   "number": "+17245550199",
+   "portable": false,
+   "reason": "Telnyx: No coverage"
+  },
+  {
+   "number": "+18005550143",
+   "portable": false,
+   "reason": "Toll-free numbers can't be moved in here yet: they move in another way."
+  }
+ ],
+ "list": [
+  {
+   "id": "5d7c5a34-2f8e-4d0b-9f0e-0c4a4f5f1a01",
+   "tenant_id": "0b6f2a52-6d1c-4a5f-8f53-7f7f2e9a1c10",
+   "organization": "Example Bakery",
+   "state": "attention",
+   "count": 2,
+   "first_number": "+17245550142",
+   "day": null,
+   "wished": "2027-01-05T15:00:00+00:00",
+   "created_at": "2026-12-21T15:02:11+00:00",
+   "checked_at": "2026-12-27T14:45:03+00:00",
+   "text": "The person or company name does not match the one the losing service provider has on record."
+  },
+  {
+   "id": "5d7c5a34-2f8e-4d0b-9f0e-0c4a4f5f1a02",
+   "tenant_id": "0b6f2a52-6d1c-4a5f-8f53-7f7f2e9a1c10",
+   "organization": "Example Bakery",
+   "state": "draft",
+   "count": 1,
+   "first_number": "+17245550144",
+   "day": null,
+   "wished": null,
+   "created_at": "2026-12-27T15:02:11+00:00",
+   "checked_at": null,
+   "text": null
+  },
+  {
+   "id": "5d7c5a34-2f8e-4d0b-9f0e-0c4a4f5f1a03",
+   "tenant_id": "0b6f2a52-6d1c-4a5f-8f53-7f7f2e9a1c10",
+   "organization": "Example Bakery",
+   "state": "done",
+   "count": 3,
+   "first_number": "+17245550160",
+   "day": "2026-12-15T15:00:00+00:00",
+   "wished": "2026-12-15T15:00:00+00:00",
+   "created_at": "2026-11-30T15:02:11+00:00",
+   "checked_at": "2026-12-15T16:10:00+00:00",
+   "text": null
+  }
+ ],
+ "attention": {
+  "id": "5d7c5a34-2f8e-4d0b-9f0e-0c4a4f5f1a01",
+  "tenant_id": "0b6f2a52-6d1c-4a5f-8f53-7f7f2e9a1c10",
+  "organization": "Example Bakery",
+  "state": "attention",
+  "note": "Moves with the new phones",
+  "created_at": "2026-12-21T15:02:11+00:00",
+  "created_by": "Pat Photon",
+  "submitted_at": "2026-12-22T16:20:00+00:00",
+  "checked_at": "2026-12-27T14:45:03+00:00",
+  "error": "",
+  "ends_on": "2027-01-10",
+  "numbers": [
+   {
+    "number": "+17245550142",
+    "state": "attention",
+    "order_id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b11"
+   },
+   {
+    "number": "+14125550143",
+    "state": "confirmed",
+    "order_id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b12"
+   }
+  ],
+  "holder": {
+   "name": "Example Bakery LLC",
+   "signer": "Pat Example",
+   "billing_number": "+17245550142",
+   "account_number": {
+    "set": true,
+    "ends_in": "1234"
+   },
+   "pin": {
+    "set": true
+   },
+   "address": {
+    "street": "1 Example St",
+    "unit": "",
+    "city": "Washington",
+    "state": "PA",
+    "zip": "15301"
+   }
+  },
+  "scope": {
+   "type": "partial",
+   "rest": "keep",
+   "new_billing_number": "+17245550150"
+  },
+  "record": {
+   "state": "got",
+   "asked_at": "2026-12-21T15:10:00+00:00",
+   "detail": "",
+   "provider": "EXAMPLE TELEPHONE CO",
+   "numbers": [
+    "+17245550142",
+    "+17245550150"
+   ],
+   "holder": {
+    "name": "EXAMPLE BAKERY LLC",
+    "signer": "PAT EXAMPLE",
+    "billing_number": "+17245550142",
+    "account_number": {
+     "set": true,
+     "ends_in": "1234"
+    },
+    "address": {
+     "street": "1 EXAMPLE STREET",
+     "unit": "",
+     "city": "WASHINGTON",
+     "state": "PA",
+     "zip": "15301"
+    }
+   }
+  },
+  "papers": {
+   "letter": {
+    "name": "letter.pdf",
+    "size": 48211,
+    "signed_on": "2026-12-20",
+    "uploaded_at": "2026-12-22T16:01:00+00:00",
+    "too_old_on": "2027-02-18"
+   },
+   "bill": {
+    "name": "bill.pdf",
+    "size": 90112,
+    "signed_on": "2026-12-05",
+    "uploaded_at": "2026-12-22T16:03:00+00:00",
+    "too_old_on": "2027-01-04"
+   }
+  },
+  "day": {
+   "wished": "2027-01-05T15:00:00+00:00",
+   "confirmed": null,
+   "change_until": "2027-01-02T15:00:00+00:00",
+   "cancel_until": "2027-01-03T15:00:00+00:00"
+  },
+  "orders": [
+   {
+    "id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b11",
+    "state": "attention",
+    "telnyx_status": "exception",
+    "support_key": "sr_1a2b3c",
+    "count": 1,
+    "confirmed": null,
+    "problems": [
+     {
+      "code": "ENTITY_NAME_MISMATCH",
+      "text": "The person or company name does not match the one the losing service provider has on record.",
+      "fix": "holder.name",
+      "paper": null,
+      "ends_on": "2027-01-10"
+     },
+     {
+      "code": "INVALID_OR_MISSING_INVOICE",
+      "text": "The invoice is missing or was not accepted for this port.",
+      "fix": null,
+      "paper": "bill",
+      "ends_on": "2027-01-10"
+     }
+    ]
+   },
+   {
+    "id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b12",
+    "state": "confirmed",
+    "telnyx_status": "foc-date-confirmed",
+    "support_key": "sr_1a2b3d",
+    "count": 1,
+    "confirmed": "2027-01-05T15:00:00+00:00",
+    "problems": []
+   }
+  ],
+  "missing": [],
+  "checklist": [
+   {
+    "key": "rings",
+    "ok": false,
+    "text": "(724) 555-0142 isn't in the published phone system: calls to it would reach nobody.",
+    "link": "numbers"
+   },
+   {
+    "key": "gateway",
+    "ok": true,
+    "text": "The engine has the Telnyx gateway.",
+    "link": null
+   },
+   {
+    "key": "911",
+    "ok": true,
+    "text": "Every site has a registered 911 number that stays.",
+    "link": null
+   },
+   {
+    "key": "letter",
+    "ok": true,
+    "text": "The letter was 2 days old when the transfer was sent.",
+    "link": null
+   }
+  ],
+  "comments": [
+   {
+    "at": "2026-12-23T18:00:00+00:00",
+    "from": "telnyx",
+    "text": "The old provider asks for the name exactly as on the bill."
+   },
+   {
+    "at": "2026-12-23T18:30:00+00:00",
+    "from": "photon",
+    "text": "We are asking the customer."
+   }
+  ],
+  "can": {
+   "edit": true,
+   "edit_day": true,
+   "submit": true,
+   "cancel": true,
+   "why_not_submit": "",
+   "why_not_cancel": ""
+  }
+ },
+ "draft": {
+  "id": "5d7c5a34-2f8e-4d0b-9f0e-0c4a4f5f1a02",
+  "tenant_id": "0b6f2a52-6d1c-4a5f-8f53-7f7f2e9a1c10",
+  "organization": "Example Bakery",
+  "state": "draft",
+  "note": "",
+  "created_at": "2026-12-27T15:02:11+00:00",
+  "created_by": "Pat Photon",
+  "submitted_at": null,
+  "checked_at": null,
+  "error": "",
+  "ends_on": "2027-01-26",
+  "numbers": [
+   {
+    "number": "+17245550144",
+    "state": "draft",
+    "order_id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b11"
+   }
+  ],
+  "holder": {
+   "name": "",
+   "signer": "",
+   "billing_number": "",
+   "account_number": {
+    "set": false,
+    "ends_in": ""
+   },
+   "pin": {
+    "set": false
+   },
+   "address": {
+    "street": "",
+    "unit": "",
+    "city": "",
+    "state": "",
+    "zip": ""
+   }
+  },
+  "scope": {
+   "type": null,
+   "rest": null,
+   "new_billing_number": ""
+  },
+  "record": {
+   "state": "none",
+   "asked_at": null,
+   "detail": "",
+   "provider": "",
+   "numbers": [],
+   "holder": null
+  },
+  "papers": {
+   "letter": null,
+   "bill": null
+  },
+  "day": {
+   "wished": null,
+   "confirmed": null,
+   "change_until": null,
+   "cancel_until": null
+  },
+  "orders": [
+   {
+    "id": "a1f4c6d8-0c1b-4c3e-9b57-6a0d2f3e4b11",
+    "state": "draft",
+    "telnyx_status": "draft",
+    "support_key": "",
+    "count": 1,
+    "confirmed": null,
+    "problems": []
+   }
+  ],
+  "missing": [
+   {
+    "what": "holder.name",
+    "text": "Fill in the name on the old provider's account."
+   },
+   {
+    "what": "papers.bill",
+    "text": "Upload the latest bill from the old provider."
+   }
+  ],
+  "checklist": [
+   {
+    "key": "rings",
+    "ok": false,
+    "text": "(724) 555-0144 isn't in the published phone system: calls to it would reach nobody.",
+    "link": "numbers"
+   },
+   {
+    "key": "gateway",
+    "ok": false,
+    "text": "This organization has no phone system yet, so nothing rings for these numbers.",
+    "link": null
+   },
+   {
+    "key": "911",
+    "ok": false,
+    "text": "This organization has no published phone system yet, so no site has a 911 number.",
+    "link": "911"
+   },
+   {
+    "key": "letter",
+    "ok": false,
+    "text": "The signed letter isn't here yet.",
+    "link": "papers"
+   }
+  ],
+  "comments": [],
+  "can": {
+   "edit": true,
+   "edit_day": true,
+   "submit": false,
+   "cancel": true,
+   "why_not_submit": "Fill in the name on the old provider's account.",
+   "why_not_cancel": ""
+  }
+ },
+ "days": [
+  {
+   "day": "2027-01-05",
+   "from": "2027-01-05T15:00:00+00:00",
+   "to": "2027-01-05T23:00:00+00:00"
+  },
+  {
+   "day": "2027-01-06",
+   "from": "2027-01-06T15:00:00+00:00",
+   "to": "2027-01-06T23:00:00+00:00"
+  }
+ ],
+ "customer": [
+  {
+   "numbers": [
+    "+17245550142"
+   ],
+   "state": "attention",
+   "day": null
+  },
+  {
+   "numbers": [
+    "+14125550143"
+   ],
+   "state": "confirmed",
+   "day": "2027-01-05T15:00:00+00:00"
+  }
+ ],
+ "refusals": {
+  "not_portable": {
+   "code": "not_portable",
+   "detail": "Nothing was started: some of these numbers can't be moved in.",
+   "numbers": [
+    {
+     "number": "+17245550199",
+     "reason": "Telnyx: No coverage"
+    }
+   ]
+  },
+  "missing": {
+   "code": "missing",
+   "detail": "Upload the latest bill from the old provider.",
+   "missing": [
+    {
+     "what": "papers.bill",
+     "text": "Upload the latest bill from the old provider."
+    }
+   ]
+  },
+  "too_late": {
+   "code": "too_late",
+   "detail": "The numbers move in less than 48 hours. Now only Telnyx can stop it, by phone."
+  }
+ }
+}

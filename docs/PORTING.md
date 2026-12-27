@@ -99,48 +99,65 @@ A status or an exception code nobody knows is shown as it came, as `attention`, 
 The day's confirmation and the end are on the page; mails to customers are not part of this (new mails to customers need Connor's yes).
 
 ## API
+The shapes below are also in `contract/transfers/samples.json`, which the API's and the web app's tests both read.
+**How the web app learns that it is on:** `GET /me` says `"features": ["number_transfers"]` for Photon staff (beside `is_staff`), and in each of a customer's `tenants[].features`. Left out while it is off.
+
 Staff (`platform_admin`; `submit` and `cancel`: `administrator`), 404 while the switch is off:
 ```
 GET    /platform/transfers                        the list, open ones first
 POST   /platform/transfers/check                  {numbers}  ->  [{number, portable, reason}]
 POST   /platform/transfers                        {tenant_id, numbers, note}  ->  201 the transfer
-GET    /platform/transfers/{id}                   the transfer, its orders, checklist and comments
-PATCH  /platform/transfers/{id}                   {holder?, scope?, day?, note?}; to Telnyx in the same request
+GET    /platform/transfers/{id}                   the transfer, its orders, checklist and comments. Asks Telnyx nothing
+PATCH  /platform/transfers/{id}                   {holder?, scope?, day?, note?, from_record?}; to Telnyx in the same request
 POST   /platform/transfers/{id}/record            {customer_agreed: true}  ->  202; the answer is in the transfer
-GET    /platform/transfers/{id}/letter            the letter to sign (PDF from Telnyx)
+GET    /platform/transfers/{id}/letter            the letter to sign (PDF from Telnyx); ?order=<orders[].id> when there are several
 PUT    /platform/transfers/{id}/papers/{kind}     the file as the body; ?name=&signed_on=
 GET    /platform/transfers/{id}/papers/letter     the signed letter back (audited)
-GET    /platform/transfers/{id}/days              the days Telnyx offers
+GET    /platform/transfers/{id}/days              the days Telnyx offers  ->  [{day, from, to}]
 POST   /platform/transfers/{id}/submit            ?confirm=<how many numbers>
 POST   /platform/transfers/{id}/cancel            ?confirm=<how many numbers>
 POST   /platform/transfers/{id}/comments          {text}: to Telnyx's porting team
 POST   /platform/transfers/{id}/refresh
 GET    /tenants/{tenant_id}/transfers             customers: [{numbers, state, day}]
 ```
+Every change answers with the transfer as it is afterward. `numbers` may be typed as people write them; at most 50 in one transfer (Telnyx names only the first 50 of an order).
+- **PATCH:** what is left out stays; in `holder`, `account_number: ""` and `pin: ""` take them out; `scope` is sent whole; `day` is the `from` of one of the offered days, or null. `from_record: true` takes name, signer, billing number, account number and
+  address from the old provider's record (the page can't copy the account number: it never gets it). Saved here even when Telnyx doesn't take it: then the answer is 200 and `error` says so.
+- **papers:** `kind` is `letter` or `bill`. `signed_on` is the date on the paper: a must for the letter, for the bill the date of the bill, if known.
+- **letter with several orders:** each order has a letter of its own, with its own numbers. Without `order` the answer is 409 `several_letters`. The customer signs all of them; they are uploaded as one file.
+- **submit** also sends again after a correction: only the orders Telnyx refused, never one that is under way.
 
 ### The transfer, as staff's page gets it
 ```json
 {
   "id": "uuid", "tenant_id": "uuid", "organization": "Example Bakery", "state": "attention", "note": "",
-  "created_at": "iso", "created_by": "Pat Example", "submitted_at": "iso or null", "checked_at": "iso or null", "error": "",
-  "numbers": [{"number": "+17245550142", "state": "attention", "order_id": "uuid"}],
+  "created_at": "iso", "created_by": "Pat Example", "submitted_at": "iso or null", "checked_at": "iso or null", "error": "", "ends_on": "2027-01-10 or null",
+  "numbers": [{"number": "+17245550142", "state": "attention", "order_id": "uuid or null"}],
   "holder": {"name": "Example Bakery LLC", "signer": "Pat Example", "billing_number": "+17245550142", "account_number": {"set": true, "ends_in": "1234"}, "pin": {"set": false},
              "address": {"street": "1 Example St", "unit": "", "city": "Washington", "state": "PA", "zip": "15301"}},
-  "scope": {"type": "partial", "rest": "keep", "new_billing_number": "+17245550150"},
-  "record": {"state": "none | asked | got | failed", "asked_at": null, "detail": "", "holder": null},
+  "scope": {"type": "full | partial | null", "rest": "keep | disconnect | null", "new_billing_number": "+17245550150"},
+  "record": {"state": "none | asked | got | failed", "asked_at": null, "detail": "", "provider": "", "numbers": [], "holder": null},
   "papers": {"letter": {"name": "letter.pdf", "size": 48211, "signed_on": "2026-12-20", "uploaded_at": "iso", "too_old_on": "2027-02-18"}, "bill": null},
   "day": {"wished": "iso or null", "confirmed": "iso or null", "change_until": "iso or null", "cancel_until": "iso or null"},
-  "orders": [{"id": "uuid", "state": "attention", "telnyx_status": "exception", "support_key": "sr_1", "count": 1,
+  "orders": [{"id": "uuid", "state": "attention", "telnyx_status": "exception", "support_key": "sr_1", "count": 1, "confirmed": "iso or null",
               "problems": [{"code": "ENTITY_NAME_MISMATCH", "text": "Telnyx's sentence", "fix": "holder.name", "paper": null, "ends_on": "2027-01-10"}]}],
   "missing": [{"what": "papers.bill", "text": "Upload the latest bill from the old provider."}],
   "checklist": [{"key": "rings", "ok": false, "text": "(724) 555-0142 isn't in the published phone system: calls to it would reach nobody.", "link": "numbers"}],
   "comments": [{"at": "iso", "from": "photon | telnyx", "text": "..."}],
-  "can": {"edit": true, "submit": false, "cancel": true, "why_not_submit": "Upload the latest bill first."}
+  "can": {"edit": true, "edit_day": true, "submit": false, "cancel": true, "why_not_submit": "Upload the latest bill first.", "why_not_cancel": ""}
 }
 ```
-The list has `id, tenant_id, organization, state, count, first_number, day, created_at, checked_at`, and for one that needs attention its first problem's `text`.
+- `ends_on`: the day Telnyx ends it by itself: a draft after 30 days, a refusal nobody corrected after 14. Null when nothing ends it.
+- `day.confirmed` is null until **every** open order has its day; it is then the first of them, and each order has its own in `orders[].confirmed`. `cancel_until` and `change_until` count from the first confirmed one, also while others are open.
+- `record.holder` has the shape of `holder` without `pin`; `record.numbers` are the other numbers on that account, `record.provider` the old provider's name.
+- `checklist[].key` is `rings`, `gateway`, `911` or `letter`; `link` is `numbers`, `911` (the organization's pages), `upstreams` (Platform), `papers` (this page) or null. The sentence about the old service isn't in it: the page always shows it.
+- `ends_in` is empty for an account number shorter than eight characters.
+
+The list has `id, tenant_id, organization, state, count, first_number, day, wished, created_at, checked_at, text`: `day` is the confirmed day or null, `text` the first problem of one that needs attention, else null.
+A customer gets one entry for each group of numbers that moves together, open ones and those that ended in the last 30 days; `day` only once it is confirmed.
 `fix` is one of our own field names (`holder.name`, `holder.signer`, `holder.billing_number`, `holder.account_number`, `holder.pin`, `holder.address`, `scope`, `day`), from Telnyx's `remediation.fields`; `paper` is `letter` or `bill`; both null: the text alone.
-Refusals are `{"code", "detail"}` as everywhere; `detail` is the sentence the page shows.
+A detail of Telnyx's that names two fields is two entries with the same text.
+Refusals are `{"code", "detail"}` as everywhere; `detail` is the sentence the page shows. `bad_numbers` (422) and `not_portable` (409) also have `numbers`: `[{number, reason}]`; `missing` (409, from `submit`) has `missing` as above.
 
 ## Trying it
 1. Everything against the fake (`tests/fake_telnyx.py` grows the calls above, with lost answers, splits, each kind of exception, a late number); then the same client once against Telnyx's sandbox, by hand.
