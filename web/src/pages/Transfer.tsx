@@ -404,10 +404,12 @@ function Note({ desk }: { desk: Desk }) {
   return (
     <section className="ph-card" aria-labelledby="pv-tr-h-note">
       <h2 id="pv-tr-h-note">Note</h2>
-      <div className="ph-field"><label htmlFor={id}>For Photon’s staff only</label>
-        <input id={id} className="ph-input" maxLength={NOTE_MOST} autoComplete="off" value={edits.value('note')} onChange={(e) => edits.set('note', e.target.value)} />
-        {edits.theirs.note !== undefined && <Theirs desk={desk} k="note" label="Note" theirs={edits.theirs.note} />}</div>
-      <SaveBar desk={desk} place="note" keys={['note']} />
+      {isOver(t.state) ? <p>{t.note || <span className="ph-hint">None.</span>}</p> : <>
+        <div className="ph-field"><label htmlFor={id}>For Photon’s staff only</label>
+          <input id={id} className="ph-input" maxLength={NOTE_MOST} autoComplete="off" value={edits.value('note')} onChange={(e) => edits.set('note', e.target.value)} />
+          {edits.theirs.note !== undefined && <Theirs desk={desk} k="note" label="Note" theirs={edits.theirs.note} />}</div>
+        <SaveBar desk={desk} place="note" keys={['note']} />
+      </>}
       <p className="ph-hint">Started {dateWords(t.created_at)}{t.created_by ? ` by ${t.created_by}` : ''}.</p>
     </section>
   )

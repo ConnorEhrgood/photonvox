@@ -113,7 +113,8 @@ describe('one transfer: where it stands', () => {
     expect(screen.getByText(/Now register each number for 911/)).toHaveTextContent('publish. Nothing does that by itself.')
     expect(section(RECORD).queryByText('PIN')).toBeNull()
     expect(section(RECORD).getByText('Example Bakery LLC')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx/ })).toEqual([saveIn('Note')])
+    expect(screen.queryByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx|Send/ })).toBeNull()
+    expect(section('Note').getByText('Moves with the new phones')).toBeInTheDocument()
     for (const name of ['4. The day', '5. Sent', 'Ready for the day?']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
     expect(within(screen.getByRole('group', { name: 'Latest bill' })).getByText('None.')).toBeInTheDocument()
   })
