@@ -17,7 +17,9 @@ export interface Row { id: number; name: string; extension: string; auto: boolea
 
 /** What the rows are checked against: the phone system they go into, the site of a row that names none, the sites and the numbers a row may have. `numbers`
  *  null: nobody is given a direct number here (a new phone system has only its main number, which every call shows already). */
-export interface Around { draft: Draft; site: string; sites: Site[]; numbers: string[] | null }
+export interface Around { draft: Draft; site: string; sites: Site[]; numbers: string[] | null
+  /** Numbers that are still with the old provider (docs/PORTING.md): nobody's direct number yet. */
+  away?: ReadonlySet<string> }
 
 /** What is said beside a field. `note`: worth knowing, and it stops nothing. */
 export interface Finding { text: string; note?: boolean }
@@ -123,6 +125,7 @@ export function check(rows: Row[], around: Around): Map<number, Findings> {
       say('email', who && `${who} has this email too. That’s fine if they share it.`, true)
     }
     if (r.direct) {
+      if (around.away?.has(r.direct)) say('direct', `${phone(r.direct)} is still with the old provider. It can be a direct number once it has moved.`)
       if (!around.numbers?.includes(r.direct) && !directs.has(r.direct)) say('direct', `${phone(r.direct)} isn’t a number of this phone system. Choose another.`)
       const who = directs.get(r.direct) ?? other('direct', i)
       say('direct', who && `${who} already has this number.`)

@@ -6,10 +6,12 @@ import type { CallRulesView, Draft, EmergencyState, PhoneSystemSummary, Site } f
 import { useDraft } from '../components/draft'
 import { DIRECTORY_URL } from '../components/Layout'
 import { LayerRules, useCallRules } from '../components/LayerRules'
+import { StillThere } from '../components/OnTheWay'
 import { PublishStatus, usePublish } from '../components/publish'
 import { ChangeStatus, useUserChange, type UserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
+import { useOnTheWay } from '../lib/useOnTheWay'
 import { followers, inOrder } from '../lib/ways911'
 import { reaches } from './UsersApp'
 
@@ -126,6 +128,9 @@ function SiteCalls({ site, draft, view, base, uc, save, names, onClose }: {
   )
 }
 
+const siteOptions = (numbers: string[], away: ReadonlySet<string>) =>
+  numbers.map((n) => <option key={n} value={n} disabled={away.has(n)}>{n}{away.has(n) ? ' (still with the old provider)' : ''}</option>)
+
 function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   site: Site; draft: Draft; known: { key: string } | null; saving: boolean; error: string | null; onClose: () => void
   onSave: (key: string, address: typeof EMPTY | null, emergency: string, caller: string, hours: string, unreachable: Unreachable) => Promise<void>
@@ -134,8 +139,12 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   const follow = followers(draft)                     // (a number of 911's second way out is no choice here: Photon staff's, and not this carrier's)
   const numbers = Object.keys(draft.numbers ?? {}).filter((n) => !follow[n]).sort()
   const [address, setAddress] = useState(EMPTY)
-  const [emergency, setEmergency] = useState(was?.emergency_number ?? numbers[0] ?? '')
-  const [caller, setCaller] = useState(was?.caller_id ?? numbers[0] ?? '')
+  // Neither may show a number that is still with the old provider: the first one that is here stands there until somebody chooses.
+  const { away } = useOnTheWay()
+  const here = numbers.find((n) => !away.has(n)) ?? ''
+  const [emergencyChosen, setEmergency] = useState(was?.emergency_number ?? null)
+  const [callerChosen, setCaller] = useState(was?.caller_id ?? null)
+  const [emergency, caller] = [emergencyChosen ?? here, callerChosen ?? here]
   const [hours, setHours] = useState(was?.hours ?? '')
   const [unreachable, setUnreachable] = useState<Unreachable>(was?.unreachable ?? 'voicemail')
   const [failed, setFailed] = useState<string | null>(null)
@@ -162,13 +171,15 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
           </div>
         </>
       ) : <p className="ph-hint">Its emergency address is set (the Phone system page shows whether Photon has validated it).</p>}
-      {numbers.length === 0 ? <p className="ph-error">Add the site’s numbers first (Numbers): 911 calls must show one of them.</p> : (
-        <div className="pv-row">
+      {numbers.length === 0 ? <p className="ph-error">Add the site’s numbers first (Numbers): 911 calls must show one of them.</p>
+        : !here && !was ? <p className="ph-error">All of the numbers are still with the old provider. Until they have moved, 911 calls and calls out need a number that is here already: ask Photon for one.</p> : (
+        <><div className="pv-row">
           <div className="ph-field"><label htmlFor="pv-s-911">A 911 call from here shows</label>
-            <select id="pv-s-911" className="ph-input" value={emergency} onChange={(e) => setEmergency(e.target.value)}>{numbers.map((n) => <option key={n}>{n}</option>)}</select></div>
+            <select id="pv-s-911" className="ph-input" value={emergency} onChange={(e) => setEmergency(e.target.value)}>{siteOptions(numbers, away)}</select></div>
           <div className="ph-field"><label htmlFor="pv-s-cid">Other calls show</label>
-            <select id="pv-s-cid" className="ph-input" value={caller} onChange={(e) => setCaller(e.target.value)}>{numbers.map((n) => <option key={n}>{n}</option>)}</select></div>
+            <select id="pv-s-cid" className="ph-input" value={caller} onChange={(e) => setCaller(e.target.value)}>{siteOptions(numbers, away)}</select></div>
         </div>
+        <StillThere numbers={numbers} away={away} /></>
       )}
       <div className="ph-field"><label htmlFor="pv-s-hours">Office hours</label>
         <select id="pv-s-hours" className="ph-input" value={hours} onChange={(e) => setHours(e.target.value)}>

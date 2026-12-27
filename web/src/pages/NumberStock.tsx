@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import type { CarrierStatus, E911Location, HeldNumber, NumberSearch, NumberSearchResult, OrderResult, PlatformOrganization } from '../api/types'
+import { NUMBER_TRANSFERS } from '../api/transfers'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { E911_BADGE, NOT_CONNECTED, ORDER_NOT_DONE, carrierError, money, newPrice, onAccount, spaced } from '../lib/carrier'
 import { useLoad } from '../lib/useLoad'
@@ -85,7 +87,7 @@ export function NumberStockPage() {
                         remove={() => ask({ title: `Remove 911 registration for ${n.number}?`, button: 'Remove registration',
                           text: 'The number stays with Photon, but it can no longer be a site’s emergency number until it is registered again.',
                           run: () => api.del(path(n.number, `/e911?confirm=${encodeURIComponent(n.number)}`)) })} />}
-                      {n.tenant_id
+                      {orderState(n) === 'porting' ? me?.features?.includes(NUMBER_TRANSFERS) && <Link className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`See the transfers: ${n.number}`} to="/platform/transfers">See the transfers</Link> : n.tenant_id
                         ? <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Back to stock: ${n.number}`} onClick={() => void assign(n.number, null)}>Back to stock</button>
                         : orderState(n) !== 'ordering' && (isTelnyx(n)
                           ? <button className="ph-btn ph-btn-danger ph-btn-sm" aria-label={`Give ${n.number} back to the carrier`} {...adminOnly(admin)}
@@ -111,6 +113,7 @@ export function NumberStockPage() {
 }
 
 function E911Cell({ n }: { n: HeldNumber }) {
+  if (orderState(n) === 'porting') return <><StatusBadge tone="info">On its way</StatusBadge> <small className="ph-hint">Still with the old provider. 911 can be registered once it has moved.</small></>
   if (orderState(n) === 'ordering') return <><StatusBadge tone="warning">Ordering</StatusBadge> <small className="ph-hint">Telnyx is processing the order.</small></>
   if (orderState(n) === 'failed') return <><StatusBadge tone="error">Order failed</StatusBadge> <small className="ph-hint">{n.state_detail}</small></>
   const e = e911Of(n)

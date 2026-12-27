@@ -4,11 +4,13 @@ import { useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
 import type { CustomerNumber, EmergencyState, ImportRow, PhoneSystemSummary, Site, Template } from '../api/types'
 import { PeopleButton, PeopleTable, usePeople } from '../components/PeopleTable'
+import { StillThere } from '../components/OnTheWay'
 import { ErrorText, Loading, Modal } from '../components/ui'
 import { plural } from '../lib/format'
 import { useKept } from '../lib/kept'
 import type { Around } from '../lib/people'
 import { useLoad } from '../lib/useLoad'
+import { useOnTheWay } from '../lib/useOnTheWay'
 
 const STEPS = ['Site and 911 address', 'Main number and template', 'People']
 const EMPTY = { street: '', unit: '', city: '', state: '', zip: '' }
@@ -30,6 +32,7 @@ export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSumm
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
   const templates = useLoad(() => api.get<Template[]>(`${base}/phone-system/templates`), [api, base])
   const assigned = useLoad(() => api.get<CustomerNumber[]>(`${base}/numbers`), [api, base])
+  const { away } = useOnTheWay()                 // the main number is also what 911 and calls out show: one that is still with the old provider can't be it yet
   const place = `pv.setup.${me!.id}.${current!.id}`
   const [entered, setEntered, startOver] = useKept(place, START)
   const [earlier, setEarlier] = useState(entered.step > 0)          // it opened on what was entered before
@@ -105,10 +108,11 @@ export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSumm
             <label htmlFor="pv-number">Main number</label>
             <select id="pv-number" className="ph-input" value={number} onChange={(e) => put({ number: e.target.value })}>
               <option value="">Choose…</option>
-              {(assigned.data ?? []).map((n) => <option key={n.number} value={n.number}>{n.number}</option>)}
+              {(assigned.data ?? []).map((n) => <option key={n.number} value={n.number} disabled={away.has(n.number)}>{n.number}{away.has(n.number) ? ' (still with the old provider)' : ''}</option>)}
             </select>
+            <StillThere numbers={(assigned.data ?? []).map((n) => n.number)} away={away} />
           </div>
-          {assigned.data?.find((n) => n.number === number)?.e911 && <p className="ph-hint">{assigned.data.find((n) => n.number === number)!.e911!.text}</p>}
+          {!away.has(number) && assigned.data?.find((n) => n.number === number)?.e911 && <p className="ph-hint">{assigned.data.find((n) => n.number === number)!.e911!.text}</p>}
           {assigned.data?.length === 0 && <p className="ph-error">Photon has not assigned this customer any numbers yet: ask Photon for one (from stock or ported).</p>}
           <p className="ph-hint">One of this customer’s numbers. It is also the number a 911 call from the site shows, so the dispatcher can call back.</p>
           <fieldset className="ph-field">
@@ -122,7 +126,7 @@ export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSumm
           </fieldset>
           <div className="ph-modal-footer">
             <button className="ph-btn ph-btn-secondary" onClick={() => put({ step: 0 })}>Back</button>
-            <button className="ph-btn" disabled={!number.trim()} onClick={() => put({ step: 2 })}>Next</button>
+            <button className="ph-btn" disabled={!number.trim() || away.has(number)} onClick={() => put({ step: 2 })}>Next</button>
           </div>
         </>
       )}

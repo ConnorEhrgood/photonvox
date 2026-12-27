@@ -4,13 +4,14 @@ import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
 import type { Draft, DraftUser, PhoneSystemSummary, Site, UserRemoval } from '../api/types'
 import { CallRulesFields } from '../components/CallRulesFields'
+import { numberOptions, StillThere } from '../components/OnTheWay'
 import { ChangeStatus, type UserChange } from '../components/userChange'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
-import { phone } from '../lib/format'
 import { directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, voicemailUses, withDirect } from '../lib/users'
 import { formOf, formProblem, rulesOf, sameForm } from '../lib/callrules'
 import { useCallPreview } from '../lib/useCallPreview'
 import { useLoad } from '../lib/useLoad'
+import { useOnTheWay } from '../lib/useOnTheWay'
 
 type Save = (fn: (d: Draft) => Draft) => Promise<{ summary: PhoneSystemSummary } | { error: string }>
 
@@ -38,12 +39,15 @@ function useReturnFocus(away: boolean, button: React.RefObject<HTMLButtonElement
 }
 
 /** The numbers a person can pick as a user's direct number, as a select: none (the site's number shows) or one of the phone system's. */
-function DirectSelect({ id, value, onChange, numbers }: { id: string; value: string; onChange: (v: string) => void; numbers: string[] }) {
+function DirectSelect({ id, value, onChange, numbers, away }: { id: string; value: string; onChange: (v: string) => void; numbers: string[]; away: ReadonlySet<string> }) {
   return (
-    <select id={id} className="ph-input" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={`${id}-hint`}>
-      <option value="">None: show the site’s number</option>
-      {numbers.map((n) => <option key={n} value={n}>{phone(n)}</option>)}
-    </select>
+    <>
+      <select id={id} className="ph-input" value={value} onChange={(e) => onChange(e.target.value)} aria-describedby={`${id}-hint${numbers.some((n) => away.has(n)) ? ` ${id}-away` : ''}`}>
+        <option value="">None: show the site’s number</option>
+        {numberOptions(numbers, away)}
+      </select>
+      <StillThere id={`${id}-away`} numbers={numbers} away={away} />
+    </>
   )
 }
 /** What calling a ring group does, by the group's own way of ringing. */
@@ -75,6 +79,7 @@ export function AddUserModal({ ps, sites, save, saving, uc, canEnroll, reaches, 
   const [ext, setExt] = useState<string | null>(null)             // null: not typed in, so the suggestion follows the site
   const [email, setEmail] = useState('')
   const [direct, setDirect] = useState('')
+  const { away } = useOnTheWay()
   const [voicemail, setVoicemail] = useState(true)
   const [group, setGroup] = useState(groups.includes('everyone') ? 'everyone' : '')
   const [tried, setTried] = useState(false)
@@ -141,7 +146,7 @@ export function AddUserModal({ ps, sites, save, saving, uc, canEnroll, reaches, 
             aria-invalid={!!show(problem.email)} aria-describedby={describedBy(`${id}-email`, true, show(problem.email))} />
         </Field>
         <Field id={`${id}-direct`} label="Direct number (optional)" hint={DIRECT_HINT}>
-          <DirectSelect id={`${id}-direct`} value={direct} onChange={setDirect} numbers={directNumbers(d)} />
+          <DirectSelect id={`${id}-direct`} value={direct} onChange={setDirect} numbers={directNumbers(d)} away={away} />
         </Field>
         {groups.length > 0 && (
           <Field id={`${id}-group`} label="Also add them to" hint={group ? ringWords(group, d.groups?.[group]?.strategy) : 'A ring group rings its people when someone calls it.'}>
@@ -175,6 +180,7 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
   const [name, setName] = useState(user.name)
   const [email, setEmail] = useState(user.email ?? '')
   const [direct, setDirect] = useState(user.direct_number ?? '')
+  const { away } = useOnTheWay()
   const [voicemail, setVoicemail] = useState(user.voicemail !== false)
   const [tried, setTried] = useState(false)
   const [noCheck, setNoCheck] = useState(false)
@@ -214,7 +220,9 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
       window.setTimeout(() => (callsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? callsRef.current?.querySelector<HTMLElement>('select'))?.focus(), 0)
       return
     }
-    const { email: _email, call_rules: _rules, ...rest } = withDirect({ ...user, name: name.trim(), voicemail }, direct)
+    // A direct number that is still with the old provider rings them already (an import can say so), and their calls can't show it yet: left alone, it stays like that.
+    const base = { ...user, name: name.trim(), voicemail }
+    const { email: _email, call_rules: _rules, ...rest } = away.has(direct) && direct === user.direct_number && user.show === 'site' ? base : withDirect(base, direct)
     await uc.start({
       verb: 'edit', key: id, name: name.trim(), extension: user.extension,
       save: () => save((doc) => ({ ...doc, users: { ...doc.users, [id]: { ...rest, ...(email.trim() ? { email: email.trim() } : {}), ...(newRules ? { call_rules: newRules } : user.call_rules ? { call_rules: null } : {}) } } })),
@@ -235,7 +243,7 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
             aria-invalid={tried && !!problem.email} aria-describedby={describedBy(`${uid}-email`, true, tried ? problem.email : null)} />
         </Field>
         <Field id={`${uid}-direct`} label="Direct number (optional)" hint={DIRECT_HINT}>
-          <DirectSelect id={`${uid}-direct`} value={direct} onChange={setDirect} numbers={numbers} />
+          <DirectSelect id={`${uid}-direct`} value={direct} onChange={setDirect} numbers={numbers} away={away} />
         </Field>
         <label className="ph-check"><input ref={voicemailRef} type="checkbox" checked={voicemail} onChange={(e) => setVoicemail(e.target.checked)}
           aria-describedby={`${uid}-vm-hint${uses.length ? ` ${uid}-vm-problem` : ''}`} /> Their voicemail box answers</label>
