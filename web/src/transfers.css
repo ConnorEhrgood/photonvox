@@ -80,3 +80,4 @@
   .pv-tr-inner { margin-left: 0.5rem; }
 }
 .pv-way-group p { margin: 0 0 0.35rem; }
+.pv-way > :last-child { margin-bottom: 0; }

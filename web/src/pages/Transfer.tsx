@@ -249,6 +249,7 @@ function DayChoice({ desk, refused }: { desk: Desk; refused: boolean }) {
   )
 }
 
+const UNDER_WAY: TransferState[] = ['waiting', 'confirmed', 'moving', 'done']
 const UNCLEAR = 'It isn’t clear yet what came of the last try. Wait until the page has been read again.'
 
 /** Step 5: sending and canceling, for a platform administrator, each after a dialog that says what happens. */
@@ -277,7 +278,8 @@ function SendIt({ desk }: { desk: Desk }) {
     } catch (e) {
       const now = await look()
       // The answer was lost, or somebody else was quicker: the transfer says whether it was done.
-      if (now && (what === 'send' ? now.submitted_at !== was.submitted_at || (now.state !== was.state && !isOver(now.state)) : now.state === 'canceling' || now.state === 'canceled')) { setAsking(null); return done }
+      const went = now && (what === 'send' ? now.submitted_at !== was.submitted_at || UNDER_WAY.includes(now.state) : now.state === 'canceling' || now.state === 'canceled')
+      if (went) { setAsking(null); return done }
       if (!unsure(e)) throw e
       if (!now) setUnclear(true)
       if (now && hasWords(e)) throw e

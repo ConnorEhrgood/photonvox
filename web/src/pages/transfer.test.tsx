@@ -236,9 +236,11 @@ describe('one transfer: the record', () => {
     await ready()
     await userEvent.type(screen.getByLabelText('Name on the account'), ' West')
     await userEvent.type(screen.getByLabelText('PIN'), '86420')
+    await userEvent.click(screen.getByRole('radio', { name: 'The old provider ends them' }))
     await userEvent.click(screen.getByRole('button', { name: 'Ask Telnyx now' }))
     const kept = await screen.findByText(/can’t be changed any more, so what you typed isn’t saved/)
     expect(kept.parentElement).toHaveTextContent('Name on the account: Example Bakery LLC West')
+    expect(kept.parentElement).toHaveTextContent('The numbers that stay: The old provider ends them')
     expect(document.body.textContent).not.toContain('86420')
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
     expect(screen.queryByText(/can’t be changed any more/)).toBeNull()
@@ -685,6 +687,15 @@ describe('one transfer: sending and canceling', () => {
     await userEvent.click(again.getByRole('button', { name: 'Send 2 numbers' }))
     expect(await screen.findByText('Sent. The old provider has to confirm a day now.')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('a refusal after which the draft needs attention isn’t called sent', async () => {
+    const page = open(transfer('draft'), { [`POST ${PATH}/submit`]: () => { page.server.t = transfer('attention', { submitted_at: null }); return refusal(409, 'missing', 'Upload the signed letter.') } })
+    await ready()
+    const dialog = await press('Send to the old provider')
+    await userEvent.click(dialog.getByRole('button', { name: 'Send 2 numbers' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Upload the signed letter.')
+    expect(screen.queryByText(/^Sent\. The old provider/)).toBeNull()
   })
 
   it('the API’s own sentence about a silent Telnyx isn’t talked over', async () => {

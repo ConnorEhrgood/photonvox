@@ -31,6 +31,10 @@ export function TransferRecord({ desk }: { desk: Desk }) {
   )
 }
 
+/** A field's value in words: the choices are stored as short names. */
+const CHOICES: Record<string, string> = { full: 'All of them', partial: 'Only some', keep: 'They stay with the old provider', disconnect: 'The old provider ends them' }
+const say = (k: FieldKey, v: string) => (k === 'scope.type' || k === 'scope.rest' ? CHOICES[v] ?? v : v)
+
 /** Somebody sent the transfer while this person was typing: what they typed isn't lost, only not saved. */
 function TooLate({ desk }: { desk: Desk }) {
   const { edits } = desk
@@ -38,7 +42,7 @@ function TooLate({ desk }: { desk: Desk }) {
   return (
     <div className="ph-banner ph-banner-warning" role="alert">
       <p>The transfer can’t be changed any more, so what you typed isn’t saved:</p>
-      <ul className="pv-plain">{typed.map((k) => <li key={k}>{LABEL[k]}{(SECRETS as readonly string[]).includes(k) ? '' : `: ${edits.value(k)}`}</li>)}</ul>
+      <ul className="pv-plain">{typed.map((k) => <li key={k}>{LABEL[k]}{(SECRETS as readonly string[]).includes(k) ? '' : `: ${say(k, edits.value(k))}`}</li>)}</ul>
       <p>Tell Telnyx in a message below if it matters.</p>
       <button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => edits.drop(RECORD_FIELDS)}>Clear</button>
     </div>
@@ -106,18 +110,18 @@ function RecordForm({ desk }: { desk: Desk }) {
       <fieldset className="pv-tr-set" id={idOf('scope.type')} tabIndex={-1} aria-describedby={scope.length ? 'pv-tr-scope-refused' : undefined}>
         <legend>Which of the account’s numbers move?</legend>
         <Refusals id="pv-tr-scope-refused" list={scope} />
-        <label className="ph-check"><input type="radio" name="pv-tr-scope" checked={value('scope.type') === 'full'} onChange={() => edits.set('scope.type', 'full')} /> All of them</label>
+        <label className="ph-check"><input type="radio" name="pv-tr-scope" checked={value('scope.type') === 'full'} onChange={() => edits.set('scope.type', 'full')} /> {CHOICES.full}</label>
         <label className="ph-check"><input type="radio" name="pv-tr-scope" checked={partial}
           onChange={() => { edits.set('scope.type', 'partial'); if (!value('scope.rest')) edits.set('scope.rest', 'keep') }} /> Only {t.numbers.length === 1 ? 'the number' : `the ${t.numbers.length} numbers`} above; the account has others</label>
-        {edits.theirs['scope.type'] !== undefined && <Theirs desk={desk} k="scope.type" label={LABEL['scope.type']} theirs={edits.theirs['scope.type']} say={(v) => (v === 'full' ? 'All of them' : 'Only some')} />}
+        {edits.theirs['scope.type'] !== undefined && <Theirs desk={desk} k="scope.type" label={LABEL['scope.type']} theirs={edits.theirs['scope.type']} say={(v) => say('scope.type', v)} />}
         {partial && (
           <fieldset className="pv-tr-set pv-tr-inner" id={idOf('scope.rest')} tabIndex={-1}>
             <legend>What happens to the others?</legend>
-            <label className="ph-check"><input type="radio" name="pv-tr-rest" checked={value('scope.rest') === 'keep'} onChange={() => edits.set('scope.rest', 'keep')} /> They stay with the old provider</label>
-            <label className="ph-check"><input type="radio" name="pv-tr-rest" checked={ends} onChange={() => edits.set('scope.rest', 'disconnect')} /> The old provider ends them</label>
+            <label className="ph-check"><input type="radio" name="pv-tr-rest" checked={value('scope.rest') === 'keep'} onChange={() => edits.set('scope.rest', 'keep')} /> {CHOICES.keep}</label>
+            <label className="ph-check"><input type="radio" name="pv-tr-rest" checked={ends} onChange={() => edits.set('scope.rest', 'disconnect')} /> {CHOICES.disconnect}</label>
             {ends && <p className="ph-hint pv-warning">The customer then loses those numbers for good. Only if they asked for that.</p>}
             {others.length > 0 && <p className="ph-hint">The old provider’s record names {others.length === 1 ? 'this one' : 'these'}: {others.map(phone).join(', ')}.</p>}
-            {edits.theirs['scope.rest'] !== undefined && <Theirs desk={desk} k="scope.rest" label={LABEL['scope.rest']} theirs={edits.theirs['scope.rest']} say={(v) => (v === 'keep' ? 'They stay' : 'The old provider ends them')} />}
+            {edits.theirs['scope.rest'] !== undefined && <Theirs desk={desk} k="scope.rest" label={LABEL['scope.rest']} theirs={edits.theirs['scope.rest']} say={(v) => say('scope.rest', v)} />}
           </fieldset>
         )}
         {needsNew && (
@@ -163,7 +167,7 @@ function AskForRecord({ desk }: { desk: Desk }) {
   const { record } = t
   const [agreed, setAgreed] = useState(false)
   const found = record.state === 'got' && record.holder ? differences(record.holder, edits.value, { typed: edits.typed('holder.account_number'), stored: t.holder.account_number }) : []
-  const unsaved = edits.changed.length > 0
+  const unsaved = edits.changed.some((k) => k !== 'note' && k !== 'day')
   const ask = () => one.run('ask', async () => {
     try { await change((p) => desk.api.post(`${p}/record`, { customer_agreed: true })) } catch (e) {
       // The answer was lost: asked already, as the transfer says it now, is asked.
