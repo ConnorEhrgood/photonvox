@@ -72,7 +72,7 @@ function One({ id }: { id: string }) {
     if (after) edits.saved(sent)
     if (!after) return { bad: true, text: 'Saved. The page couldn’t be read again just now: it catches up by itself.' }
     if (after.error) return { bad: true, text: `Saved here, but Telnyx didn’t take it: ${after.error}` }
-    return after.state === 'attention' ? 'Saved. Send it again once everything is corrected.' : 'Saved.'
+    return after.submitted_at && after.can.edit ? 'Saved. Send it again once everything is corrected.' : 'Saved.'
   }), [api, one, read, change, edits])
 
   if (!t) {
@@ -259,7 +259,8 @@ function SendIt({ desk }: { desk: Desk }) {
   const [unclear, setUnclear] = useState(false)              // no answer came and the page couldn't be read again: nobody presses twice on a guess
   useEffect(() => setUnclear(false), [t])
   const again = t.state !== 'draft'
-  const sendable = t.state === 'draft' || t.state === 'attention' || t.can.submit
+  // One part can wait for us while another moves already: then the whole is "moving", and there is still something to correct and send.
+  const sendable = t.state === 'draft' || t.state === 'attention' || t.can.submit || t.can.edit
   const unsaved = edits.changed.some((k) => k !== 'note')
   const whyNotSend = !admin ? ADMIN_ONLY : unsaved ? 'Save your changes first, or undo them.' : unclear ? UNCLEAR
     : t.can.submit ? null : t.can.why_not_submit || 'It can’t be sent now.'
@@ -294,7 +295,7 @@ function SendIt({ desk }: { desk: Desk }) {
   return (
     <section className="ph-card" aria-labelledby="pv-tr-h-send">
       <h2 id="pv-tr-h-send">5. {!again ? 'Send it' : sendable ? 'Send it again' : 'Sent'}</h2>
-      {t.submitted_at && <p>Sent {dateWords(t.submitted_at)}.{t.state === 'attention' ? ' Correct what was refused, save it, then send it again.' : ''}</p>}
+      {t.submitted_at && <p>Sent {dateWords(t.submitted_at)}.{sendable ? ' Correct what was refused, save it, then send it again.' : ''}</p>}
       {sendable && (
         <div className="pv-tr-act">
           <button type="button" className="ph-btn" disabled={whyNotSend !== null || one.busy !== null} aria-describedby={whyNotSend ? 'pv-tr-why-send' : undefined} onClick={() => { one.hush(); setAsking('send') }}>{again ? 'Send it again' : 'Send to the old provider'}</button>

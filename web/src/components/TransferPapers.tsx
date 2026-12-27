@@ -21,7 +21,7 @@ export function TransferPapers({ desk }: { desk: Desk }) {
   const parts = t.orders.length > 1 ? t.orders : []
   const letter = (order?: string, n = 0) => one.run('download', async () => { await download(desk, `${base}/letter${order ? `?order=${order}` : ''}`, `letter-to-sign${n ? `-${n}` : ''}.pdf`); return null })
   const { letter: signed, bill } = t.papers
-  const open = t.state === 'draft' || t.state === 'attention'
+  const open = t.can.edit
   return (
     <section className="ph-card" aria-labelledby="pv-tr-h-papers">
       <h2 id="pv-tr-h-papers">3. Papers</h2>

@@ -690,6 +690,17 @@ describe('one transfer: sending and canceling', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('one part moves while another was refused: that one can still be corrected and sent', async () => {
+    const t = transfer('moving', { can: { edit: true, submit: false, why_not_submit: 'Upload the latest bill from the old provider.' }, missing: [{ what: 'papers.bill', text: 'Upload the latest bill from the old provider.' }] })
+    const { server } = open(t, { [`PATCH ${PATH}`]: () => (server.t = { ...t, holder: { ...t.holder, signer: 'Pat Example Jr' }, can: { ...t.can, submit: true, why_not_submit: '' } }) })
+    await ready()
+    expect(screen.getByRole('button', { name: 'Send it again' })).toHaveAccessibleDescription('Upload the latest bill from the old provider.')
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(saveIn(RECORD))
+    expect(await section(RECORD).findByText('Saved. Send it again once everything is corrected.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send it again' })).toBeEnabled()
+  })
+
   it('a refusal after which the draft needs attention isn’t called sent', async () => {
     const page = open(transfer('draft'), { [`POST ${PATH}/submit`]: () => { page.server.t = transfer('attention', { submitted_at: null }); return refusal(409, 'missing', 'Upload the signed letter.') } })
     await ready()
