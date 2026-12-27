@@ -40,9 +40,9 @@ export const once = (list: TransferProblem[]): TransferProblem[] => list.filter(
 /** Telnyx's own sentence, marked as such: its words are the trade's, not ours. */
 export const Quoted = ({ text }: { text: string }) => <>Telnyx says: “{text}”</>
 
-/** Why something was refused: in plain words where we have them, and always what Telnyx says. */
-export function Reason({ problem: { code, text } }: { problem: Pick<TransferProblem, 'code' | 'text'> }) {
-  const plain = plainly(code)
+/** Why something was refused: in plain words where we have them, and always what Telnyx says. `listed`: not on the transfer's page, whose messages are what "below" means. */
+export function Reason({ problem: { code, text }, listed = false }: { problem: Pick<TransferProblem, 'code' | 'text'>; listed?: boolean }) {
+  const plain = listed ? plainly(code)?.replace(' below', '') : plainly(code)
   return plain ? <>{plain} <span className="ph-hint"><Quoted text={text} /></span></> : <Quoted text={text} />
 }
 

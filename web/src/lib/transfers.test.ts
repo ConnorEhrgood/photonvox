@@ -3,7 +3,7 @@ import { ApiError } from '../api/client'
 import type { TransferState } from '../api/transfers'
 import { order, SAMPLES, transfer } from '../test/transfers'
 import {
-  canTellAgain, customerWords, dateWords, dayAgain, dayAndZone, dayText, dayWords, differences, fieldsOf, fileProblem, hasWords, headline, isGone, numbersOf, numbersWords, placeOf, readNumbers, shortName, sizeWords, STATE, stateOf,
+  canTellAgain, customerWords, dateWords, dayAgain, dayAndZone, dayText, dayWords, differences, errorOf, fieldsOf, fileProblem, hasWords, headline, isGone, numbersOf, numbersWords, placeOf, readNumbers, shortName, sizeWords, STATE, stateOf,
   storedWords, unsure, withoutSecrets, words, zoneWords, plainly,
 } from './transfers'
 
@@ -71,6 +71,10 @@ describe('days', () => {
     expect(dayAgain(transfer('waiting'), now)).toBe(false)
     const untold = 'Saved here, but not at Telnyx yet: Telnyx is not answering right now. Choose the day again to ask for it.'
     expect(dayAgain(transfer('waiting', { error: untold }), now)).toBe(true)
+    const agreed = confirmed('2027-01-05T15:00:00.000Z', { error: untold, day: { confirmed: '2027-01-05T15:00:00+00:00' } })
+    expect([dayAgain(agreed, now), errorOf(agreed)]).toEqual([false, ''])                                              // they confirmed that very day: Telnyx has it
+    expect(errorOf(transfer('waiting', { error: untold }))).toBe(untold)
+    expect(errorOf({ ...agreed, error: 'Another one.' })).toBe('Another one.')
     expect(dayAgain(transfer('waiting', { error: 'Telnyx may not have canceled all of it.' }), now)).toBe(false)
     expect(dayAgain(transfer('draft', { error: untold }), now)).toBe(false)                                           // that one is told everything again
     expect([canTellAgain(transfer('draft', { error: untold })), canTellAgain(transfer('waiting', { error: untold })), canTellAgain(transfer('draft'))]).toEqual([true, false, false])

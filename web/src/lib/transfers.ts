@@ -34,7 +34,12 @@ const CHANGE_BEFORE = 72 * 36e5
 export function dayAgain(t: Transfer, now: number = Date.now()): boolean {
   if (!t.day.wished || !t.can.edit_day || t.orders.some(waitsForUs)) return false
   const at = Date.parse(t.day.wished)
-  return notAtTelnyx(t) || t.orders.some((o) => o.state === 'confirmed' && !!o.confirmed && Date.parse(o.confirmed) !== at && now < Date.parse(o.confirmed) - CHANGE_BEFORE)
+  return t.orders.some((o) => (o.state === 'confirmed' && o.confirmed ? Date.parse(o.confirmed) !== at && now < Date.parse(o.confirmed) - CHANGE_BEFORE : o.state === 'waiting' && notAtTelnyx(t)))
+}
+/** What went wrong, as the API says it; nothing, when the old provider has confirmed the very day that Telnyx is said not to have. */
+export function errorOf(t: Transfer): string {
+  const agreed = t.day.confirmed !== null && t.orders.every((o) => isOver(o.state) || (!!o.confirmed && Date.parse(o.confirmed) === Date.parse(t.day.wished ?? '')))
+  return notAtTelnyx(t) && agreed ? '' : t.error
 }
 
 /** The numbers that stand elsewhere than the transfer as a whole, which is only as far as the worst of its parts: some may move on a confirmed day while another was refused. */

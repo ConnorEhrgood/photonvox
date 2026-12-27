@@ -10,7 +10,7 @@ import { TransferRecord } from '../components/TransferRecord'
 import { ErrorText, LoadFailed, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { ago, plural } from '../lib/format'
 import {
-  ADDRESS_FIELDS, apart, canTellAgain, dateWords, dayAgain, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isChangedMeanwhile, isGone, isOver, NOTE_MOST, numbersWords, placeOf, plainly, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
+  ADDRESS_FIELDS, apart, canTellAgain, dateWords, dayAgain, dayAndZone, dayWords, DONT_CANCEL, errorOf, fieldsOf, hasWords, headline, idOf, isChangedMeanwhile, isGone, isOver, NOTE_MOST, numbersWords, placeOf, plainly, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
 } from '../lib/transfers'
 import { useEdits } from '../lib/useEdits'
 import { useLoad } from '../lib/useLoad'
@@ -151,7 +151,7 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
       {t.state === 'done' && <p>A number that has moved can be shown on calls now: choose it as a site’s caller ID in the customer’s phone system. For 911, first register the number under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.</p>}
       {t.state === 'canceled' && <p>{t.numbers.length === 1 ? 'If it is in the customer’s phone system, take it out: calls to it don’t come here.' : 'If they are in the customer’s phone system, take them out: calls to them don’t come here.'}</p>}
-      {t.error && <><ErrorText>{t.error}</ErrorText><TellAgain desk={desk} place="refresh" />
+      {errorOf(t) && <><ErrorText>{errorOf(t)}</ErrorText><TellAgain desk={desk} place="refresh" />
         {!canTellAgain(t) && dayAgain(t) && <p><button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => goTo(idOf('day'))}>Go to the day</button></p>}</>}
       {problems.length > 0 && (
         <Todo title="To correct" list={problems.map((p) => {

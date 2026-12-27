@@ -59,7 +59,7 @@ function Rows({ label, rows }: { label: string; rows: TransferRow[] }) {
               <td data-label="Numbers">{r.count === 1 ? phone(r.first_number) : <>{r.count}<br /><small className="ph-hint">{phone(r.first_number)}, …</small></>}</td>
               <td data-label="Where it stands"><StatusBadge tone={stateOf(r.state).tone}>{stateOf(r.state).label}</StatusBadge>
                 {r.canceled > 0 && r.state !== 'canceled' && <><br /><small>{r.canceled} {r.canceled === 1 ? 'stays' : 'stay'} with the old provider</small></>}
-                {r.text && <><br /><small>{r.code ? <Reason problem={{ code: r.code, text: r.text }} /> : r.text}</small></>}</td>
+                {r.text && <><br /><small>{r.code ? <Reason listed problem={{ code: r.code, text: r.text }} /> : r.text}</small></>}</td>
               <td data-label="Day">{dayText(r, PHOTON_ZONE) ?? '—'}</td>
               <td data-label="Started">{dateWords(r.created_at)}</td>
             </tr>

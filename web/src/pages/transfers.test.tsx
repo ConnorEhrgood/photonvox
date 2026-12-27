@@ -36,12 +36,13 @@ describe('Platform, Transfers', () => {
   })
 
   it('a wish, a transfer that left a number behind, and a state only PhotonVox has a sentence for', async () => {
-    open(LIST, { [`GET ${LIST}`]: [row({ id: 'a', state: 'waiting', wished: '2027-01-05T15:00:00+00:00' }), row({ id: 'b', state: 'attention', code: null, text: 'Telnyx shows a state PhotonVox doesn’t know.' }),
+    open(LIST, { [`GET ${LIST}`]: [row({ id: 'a', state: 'waiting', wished: '2027-01-05T15:00:00+00:00' }), row({ id: 'b', state: 'attention', code: null, text: 'Telnyx shows a state PhotonVox doesn’t know.' }), row({ id: 'f', state: 'attention', code: 'TN_BUILD_CONFLICT', text: 'TN build conflict' }),
       row({ id: 'c', state: 'done', count: 3, canceled: 1, day: '2026-12-15T15:00:00+00:00' }), row({ id: 'd', state: 'done', count: 4, canceled: 2 }), row({ id: 'e', state: 'canceled', count: 2, canceled: 2 })] })
     const rows = within(await screen.findByRole('table', { name: 'Open' })).getAllByRole('row').slice(1)
     expect(rows[0]).toHaveTextContent('Asked for Tuesday, January 5, at 10:00 AM (Eastern Time). Not confirmed yet.')
     expect(rows[0]).not.toHaveTextContent('with the old provider')
     expect(rows[1]).toHaveTextContent('Needs attentionTelnyx shows a state PhotonVox doesn’t know.')                               // not Telnyx's words
+    expect(rows[2]).toHaveTextContent('already has one of these numbers. Ask Telnyx’s team. Telnyx says: “TN build conflict”')           // on the transfer's page their team is "below"
     const over = within(screen.getByRole('table', { name: 'Moved or canceled' })).getAllByRole('row').slice(1)
     expect(over[0]).toHaveTextContent('Moved1 stays with the old provider')
     expect(over[1]).toHaveTextContent('Moved2 stay with the old provider')
