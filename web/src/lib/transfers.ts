@@ -152,7 +152,7 @@ export function placeOf(what: string | null | undefined, paper?: PaperKind | nul
   return hit ? { id: hit[0], words: hit[1] } : null
 }
 
-// Why an order was refused, by Telnyx's code for it (its API description names the codes and doesn't explain them). Its own sentences are the trade's ("does not match that on the CSR"):
+// Why an order was refused, by Telnyx's code for it (`GET /porting_orders/exception_types` explains them). Its own sentences are the trade's ("does not match that on the CSR"):
 // they are shown behind ours, and alone for a code that isn't here.
 const BECAUSE: [string, string][] = [
   ['ENTITY_NAME_MISMATCH', 'The old provider has another name for this account. Write it exactly as on their bill.'],
@@ -162,18 +162,23 @@ const BECAUSE: [string, string][] = [
   ['POSTAL_CODE_MISMATCH', 'The old provider has another ZIP code for this account. Compare it with their bill.'],
   ['ACCOUNT_NUMBER_MISMATCH ACCOUNT_NUMBER_MISMATCH_OR_MISSING ACCOUNT_NUMBER_REQUIRED', 'The account number is wrong or missing. Copy it from the latest bill.'],
   ['PASSCODE_PIN_INVALID J2_PASSCODE_PIN_INVALID', 'The PIN is wrong or missing. The customer gets it from the old provider.'],
-  ['BTN_ATN_MISMATCH', 'This isn’t the number the old provider bills the account under. It is often at the top of the bill.'],
-  ['ALL_DATA_MISMATCH', 'Almost nothing agrees with the old provider’s record. Compare every field with the latest bill.'],
+  ['BTN_ATN_MISMATCH', 'The main billing number or the account number isn’t the one the old provider has. Both are often at the top of the bill.'],
+  ['ALL_DATA_MISMATCH', 'More than one detail differs from the old provider’s record. Compare every field with the latest bill.'],
   ['INVALID_OR_MISSING_INVOICE', 'The bill wasn’t accepted. Upload the latest one, not older than 30 days, with the numbers on it.'],
-  ['INVALID_OR_MISSING_LOA INCORRECT_LOA_TEMPLATE LOA_ILLEGIBLE', 'The letter wasn’t accepted. Download it here again, have it signed, and upload all of it, easy to read.'],
+  ['INVALID_OR_MISSING_LOA DOCUMENT_BLOCKED LOA_ILLEGIBLE', 'The letter wasn’t accepted. Download it here again, have it signed, and upload every page, clearly scanned.'],
+  ['INCORRECT_LOA_TEMPLATE', 'The old provider wants this letter on a form of its own. The customer gets it from them. Upload that one, signed.'],
   ['INVALID_SIGNATURE_ON_THE_LOA', 'The signature on the letter wasn’t accepted. Have the letter signed and dated again, then upload it.'],
   ['PHONE_NUMBER_MISMATCH', 'A number isn’t on this account at the old provider. Compare the numbers with the bill.'],
   ['TNS_ON_MULTIPLE_ACCOUNTS', 'The numbers are on more than one account at the old provider. Each account needs a transfer of its own.'],
   ['TN_DISCONNECTED', 'A number isn’t in service at the old provider any more. The customer has to have it turned on again first.'],
-  ['MAIN_BTN_PORTING STRANDED_SERVICES_NEED_NEW_BTN', 'The main billing number moves while others stay. Say which of the others takes its place.'],
-  ['NUMBER_HAS_ASSOCIATED_SERVICES PHONE_NUMBER_HAS_SPECIAL_FEATURE', 'Another service hangs on a number at the old provider, often the internet. The customer has to have it taken off the number first.'],
-  ['FOC_REJECTED', 'The old provider doesn’t take this day. Choose another one.'],
+  ['MAIN_BTN_PORTING', 'The main billing number moves too. If others stay, say which one takes its place. If none does, ask Telnyx’s team below.'],
+  ['STRANDED_SERVICES_NEED_NEW_BTN', 'Other services stay on the account and need a new main billing number. Say which number that is.'],
+  ['NUMBER_HAS_ASSOCIATED_SERVICES PHONE_NUMBER_HAS_SPECIAL_FEATURE', 'The old provider has another service on one of these numbers, often the internet. The customer has to have it taken off first.'],
+  ['FOC_REJECTED', 'The old provider turned this day down. Choose another one, or ask Telnyx’s team below.'],
   ['FOC_EXPIRED', 'The day has passed. Choose another one.'],
+  ['PHONE_NUMBER_NOT_PORTABLE RATE_CENTER_NOT_PORTABLE', 'Telnyx can’t take over one or more of these numbers. Ask Telnyx’s team below which ones.'],
+  ['TN_BUILD_CONFLICT', 'Another account at Telnyx already has one of these numbers. Ask Telnyx’s team below.'],
+  ['LSR_PENDING OSP_IRRESPONSIVE LOSING_CARRIER_OUTAGE ORDER_REFLOW', 'The old provider hasn’t answered yet. There is nothing to correct: wait, or ask Telnyx’s team below.'],
 ]
 const PLAIN = new Map(BECAUSE.flatMap(([codes, text]) => codes.split(' ').map((c): [string, string] => [c, text])))
 /** Why it was refused, in plain words; null for a code nobody wrote a sentence for. */
