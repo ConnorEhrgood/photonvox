@@ -10,7 +10,7 @@ import { TransferRecord } from '../components/TransferRecord'
 import { ErrorText, LoadFailed, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { ago, plural } from '../lib/format'
 import {
-  ADDRESS_FIELDS, apart, dateWords, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isGone, isOver, NOTE_MOST, numbersWords, placeOf, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
+  ADDRESS_FIELDS, apart, dateWords, dayAndZone, dayWords, DONT_CANCEL, fieldsOf, hasWords, headline, idOf, isGone, isOver, NOTE_MOST, numbersWords, placeOf, plainly, SECRETS, stateOf, unsure, waitsForUs, withoutSecrets, words, zoneWords, type FieldKey,
 } from '../lib/transfers'
 import { useEdits } from '../lib/useEdits'
 import { useLoad } from '../lib/useLoad'
@@ -131,14 +131,14 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
       {confirmed && t.state === 'attention' && <p>The day was to be {dayAndZone(confirmed, tz)}. It can change now.</p>}
       {t.ends_on && !isOver(t.state) && <p>{t.state === 'draft' ? `A transfer that isn’t sent by ${dateWords(t.ends_on)} is deleted.` : `If nothing is corrected by ${dateWords(t.ends_on)}, Telnyx ends the transfer.`}</p>}
       {!isOver(t.state) && <p className="pv-tr-warning"><strong>{DONT_CANCEL}</strong></p>}
-      {t.state === 'done' && <p>{t.numbers.length === 1 ? 'It can be shown on calls now: choose it' : 'They can be shown on calls now: choose one'} as a site’s caller ID in the customer’s phone system. For 911, first register the number under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.</p>}
+      {t.state === 'done' && <p>A number that has moved can be shown on calls now: choose it as a site’s caller ID in the customer’s phone system. For 911, first register the number under <Link to="/platform/numbers">Number stock</Link>, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.</p>}
       {t.state === 'canceled' && <p>{t.numbers.length === 1 ? 'If it is in the customer’s phone system, take it out: calls to it don’t come here.' : 'If they are in the customer’s phone system, take them out: calls to them don’t come here.'}</p>}
       {t.error && <ErrorText>{t.error}</ErrorText>}
       {problems.length > 0 && (
         <Todo title="To correct" list={problems.map((p) => {
           const parts = t.orders.length > 1 ? t.orders.filter((o) => o.problems.some((q) => q.code === p.code && q.text === p.text)) : []
           const place = placeOf(p.fix, p.paper)
-          return { text: <>{place && <strong>{place.words.replace(/^./, (c) => c.toUpperCase())}. </strong>}<Reason problem={p} />{parts.length > 0 && <span className="ph-hint"> For {numbersWords(t.numbers.filter((n) => parts.some((o) => o.id === n.order_id)).map((n) => n.number))}.</span>}</>, place, key: `${p.code} ${p.text} ${p.fix} ${p.paper}` }
+          return { text: <>{place && !plainly(p.code) && <strong>{place.words.replace(/^./, (c) => c.toUpperCase())}. </strong>}<Reason problem={p} />{parts.length > 0 && <span className="ph-hint"> For {numbersWords(t.numbers.filter((n) => parts.some((o) => o.id === n.order_id)).map((n) => n.number))}.</span>}</>, place, key: `${p.code} ${p.text} ${p.fix} ${p.paper}` }
         })} />
       )}
       {strange && <p>Telnyx says: “{t.orders.map((o) => o.telnyx_status).filter(Boolean).join('”, “') || 'nothing more'}”. Ask them in a message below.</p>}

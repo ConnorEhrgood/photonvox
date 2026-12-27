@@ -53,13 +53,13 @@ export function Refusals({ id, list }: { id: string; list: TransferProblem[] }) 
 /** After a save that Telnyx didn't get: the API's own sentence, which mostly says already that it is saved here. */
 export const savedOnlyHere = (error: string): { bad: true; text: string } => ({ bad: true, text: error.startsWith('Saved here') ? error : `Saved here. ${error}` })
 
-/** What came of the button that was pressed here. */
-export function Outcome({ one, place }: { one: OneAtATime; place: string }) {
+/** What came of the button that was pressed here. `stale`: something was typed since, so "Saved." isn't true of it any more. */
+export function Outcome({ one, place, stale = false }: { one: OneAtATime; place: string; stale?: boolean }) {
   const mine = one.said?.place === place ? one.said : null
   return (
     <>
       <ErrorText>{mine?.bad && mine.text}</ErrorText>
-      <p role="status" className="ph-hint pv-tr-news">{mine && !mine.bad ? mine.text : ''}</p>
+      <p role="status" className="ph-hint pv-tr-news">{mine && !mine.bad && !stale ? mine.text : ''}</p>
     </>
   )
 }
@@ -111,7 +111,7 @@ export function SaveBar({ desk, place, keys, submit = false }: { desk: Desk; pla
         {mine.length > 0 && one.busy !== place && <button type="button" className="ph-btn ph-btn-ghost" onClick={() => { edits.drop(keys); one.hush() }}>Undo</button>}
         {mine.length > 0 && one.busy !== place && <span className="ph-hint">Not saved yet.</span>}
       </div>
-      <Outcome one={one} place={place} />
+      <Outcome one={one} place={place} stale={mine.length > 0} />
     </>
   )
 }

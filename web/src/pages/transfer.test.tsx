@@ -127,7 +127,7 @@ describe('one transfer: where it stands', () => {
   it('once moved it says what is left to do by hand; the deleted account number and PIN aren’t called “not set”', async () => {
     open(transfer('done', { holder: { ...SAMPLES.attention.holder, account_number: { set: false }, pin: { set: false } }, papers: { letter: SAMPLES.attention.papers.letter, bill: null }, checklist: SAMPLES.attention.checklist.map((c) => ({ ...c, ok: true })) }))
     await ready()
-    expect(screen.getByText(/They can be shown on calls now/)).toHaveTextContent('For 911, first register the number under Number stock, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.')
+    expect(screen.getByText(/A number that has moved can be shown on calls now/)).toHaveTextContent('For 911, first register the number under Number stock, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.')
     expect(section(RECORD).queryByText('PIN')).toBeNull()
     expect(section(RECORD).getByText('Example Bakery LLC')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx|Send/ })).toBeNull()
@@ -201,6 +201,9 @@ describe('one transfer: the record', () => {
     expect(saveIn(RECORD)).toBeDisabled()
     expect(billing).toHaveValue('(724) 555-0143')
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeEnabled()
+    await userEvent.type(street, ' 2')
+    expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
+    expect(section(RECORD).queryByText('Saved.')).toBeNull()                                               // that was about what was there before
   })
 
   it('a failed save loses nothing, and a reading in between fills in only the fields nobody touched', async () => {
@@ -488,7 +491,7 @@ describe('one transfer: the old provider’s own record', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Use theirs: Street' }))
     expect(screen.getByLabelText('Street')).toHaveValue('1 EXAMPLE STREET')
     expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
-    expect(screen.getByText(/agrees with the old provider’s record/)).toBeInTheDocument()
+    expect(screen.getByText(/agrees with the old provider’s record/)).toHaveTextContent('Of the account number only the end is known here: compare the rest with the bill.')
     await userEvent.click(section(RECORD).getByRole('button', { name: 'Undo' }))
     await userEvent.click(screen.getByRole('button', { name: 'Use the whole record' }))
     expect(await screen.findByText('Saved, as the old provider has it.')).toBeInTheDocument()

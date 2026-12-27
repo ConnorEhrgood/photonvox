@@ -191,7 +191,7 @@ function AskForRecord({ desk }: { desk: Desk }) {
       {record.state === 'got' && (record.holder ? (
         <div role="status">
           {record.provider && <p>Old provider: <strong>{record.provider}</strong></p>}
-          {found.length === 0 ? <p><StatusBadge tone="ok">The same</StatusBadge> What is written below agrees with the old provider’s record.</p> : (
+          {found.length === 0 ? <p><StatusBadge tone="ok">The same</StatusBadge> What is written below agrees with the old provider’s record.{record.holder.account_number?.set && ' Of the account number only the end is known here: compare the rest with the bill.'}</p> : (
             <>
               <p><StatusBadge tone="warning">Differs</StatusBadge> The old provider’s record says something else for {found.length === 1 ? 'one field' : `${found.length} fields`}:</p>
               <ul className="pv-plain pv-tr-differs">{found.map(({ key, theirs }) => (
