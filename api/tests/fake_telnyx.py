@@ -7,12 +7,15 @@ It is a transport (the shape of app/gdms/client.py's): no sockets. The key is ch
 NEVER in `calls`, so a test can search everything the fake saw for the key. `writes` are the calls that are not GETs: a test that must prove "no
 second order" counts the POSTs to /number_orders. `fail_next` makes the next call matching "METHOD /path" (or "METHOD /prefix*") fail as Telnyx would (a status and an error
 code), or as the network would (status None); `applied=True` does the work first and then loses the answer (the order was placed, the reply was not
-seen). Not production code. Shapes follow the docs read on 2026-12-21; the ones marked VERIFY there (the `voice` read-back, `features`) are what the
+seen). Moving numbers in (docs/PORTING.md) follows Telnyx's API description and what its sandbox answered on 2026-12-27: numbers in an order without the plus, a PATCH that replaces whole
+groups, a second order for the same reference when it is asked twice. Not production code. Shapes follow the docs read on 2026-12-21; the ones marked VERIFY there (the `voice` read-back, `features`) are what the
 lead checks once against the real API."""
 from __future__ import annotations
 
+import base64
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.carrier.telnyx import NOT_ANSWERING, TelnyxClient, TelnyxError
@@ -20,6 +23,24 @@ from app.carrier.telnyx import NOT_ANSWERING, TelnyxClient, TelnyxError
 DEFAULT_KEY = "KEY0123456789ABCDEF_fake0123456789ABCDEF"
 CONNECTION_NAME, CONNECTION_ID = "photonvox-live-a", "3119451161250235727"
 PROFILE_NAME, PROFILE_ID = "photonvox-live-a", "3119451117939852620"
+
+
+HOLDER = ("entity_name", "auth_person_name", "billing_phone_number", "account_number", "pin_passcode", "tax_identifier", "business_identifier")
+PLACE = ("street_address", "extended_address", "locality", "administrative_area", "postal_code", "country_code")
+PORT_GROUPS = {"documents": ("loa", "invoice"), "misc": ("type", "remaining_numbers_action", "new_billing_phone_number"),
+               "phone_number_configuration": ("billing_group_id", "connection_id", "emergency_address_id", "messaging_profile_id")}
+
+
+def iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def next_weekday(days: int, hour: int = 15, now: Optional[datetime] = None) -> datetime:
+    """A Monday to Friday, that many days from now or a little later, at this hour in UTC (the morning in Pennsylvania)."""
+    t = ((now or datetime.now(timezone.utc)) + timedelta(days=days)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    while t.weekday() > 4:
+        t += timedelta(days=1)
+    return t
 
 
 def _regions(city: str, state: str) -> List[Dict[str, str]]:
@@ -51,6 +72,19 @@ class FakeTelnyx:
         self.features: Tuple[str, ...] = ("voice", "sms")
         self.hooks: Dict[str, Callable[[], None]] = {}      # "METHOD /path" -> what happens on Telnyx's side just before that call is answered (a race)
         self._ids = 3119458000000000000
+        # Moving numbers in (docs/PORTING.md; app/carrier/telnyx_ports.py), as Telnyx's sandbox answered on 2026-12-27.
+        self.port_orders: Dict[str, Dict[str, Any]] = {}
+        self.unportable: Dict[str, str] = {}              # number -> Telnyx's reason
+        self.unanswered: set = set()                      # numbers the portability check says nothing about
+        self.by_area = False                              # one order for each area code, as Telnyx does by old provider and area
+        self.left_out: set = set()                        # numbers no order is made for
+        self.port_windows: List[Tuple[datetime, datetime]] = [(next_weekday(d), next_weekday(d) + timedelta(hours=8)) for d in (10, 11, 14, 15, 20)]
+        self.documents: Dict[str, Dict[str, Any]] = {}
+        self.port_comments: List[Dict[str, Any]] = []
+        self.filter_ignored = False                       # the list answers with everybody's orders, whatever was asked
+        self.requirements: List[Dict[str, Any]] = []
+        self.coverage: Dict[str, Any] = {"has_csr_coverage": True, "additional_data_required": []}
+        self.records: Dict[str, Dict[str, Any]] = {}
 
     # ---- helpers for tests ----
 
@@ -167,7 +201,143 @@ class FakeTelnyx:
             aid = self._id()
             self.addresses[aid] = dict(body)
             return 200, {"data": {"id": aid, **{k: v for k, v in body.items()}}}
-        return 404, {"errors": [{"code": "10005", "title": "Resource not found"}]}
+        found = self._porting(method, path, query, body)
+        return found if found is not None else (404, {"errors": [{"code": "10005", "title": "Resource not found"}]})
+
+    # ---- moving numbers in ----
+
+    def port(self, number: str) -> Dict[str, Any]:
+        """The order a number is in."""
+        return next(o for o in self.port_orders.values() if number[1:] in [n["phone_number"] for n in o["phone_numbers"]])
+
+    def port_becomes(self, number: str, status: str, details: Optional[List[Dict[str, Any]]] = None, day: Optional[datetime] = None) -> Dict[str, Any]:
+        """The number's order gets this status, as the old provider and Telnyx's porting team would bring about."""
+        o = self.port(number)
+        o["status"] = {"value": status, "details": details or []}
+        if day is not None:
+            o["activation_settings"]["foc_datetime_actual"] = iso(day)
+        if status != "draft":
+            o["support_key"] = o["support_key"] or f"sr_{o['id'][-6:]}"
+        return o
+
+    @staticmethod
+    def detail(code: str, description: str = "Something does not match.", fields: Tuple[str, ...] = (), paper: Optional[str] = None) -> Dict[str, Any]:
+        return {"code": code, "description": description, "remediation": {"action": "update_order_fields", "fields": list(fields), "required_document": paper or "null", "retryable": False}}
+
+    def split(self, number: str) -> Dict[str, Any]:
+        """Telnyx moves one number out of its order into a new one."""
+        o = self.port(number)
+        new = json.loads(json.dumps(o))
+        new["id"] = self._uuid()
+        new["phone_numbers"] = [n for n in o["phone_numbers"] if n["phone_number"] == number[1:]]
+        o["phone_numbers"] = [n for n in o["phone_numbers"] if n["phone_number"] != number[1:]]
+        self.port_orders[new["id"]] = new
+        return new
+
+    def record_done(self, record_id: str, status: str = "completed", **result: Any) -> None:
+        self.records[record_id].update(status=status, **result)
+
+    def _uuid(self) -> str:
+        self._ids += 1
+        return f"00000000-0000-4000-8000-{self._ids % 10 ** 12:012d}"
+
+    def _new_port(self, numbers: List[str], reference: Optional[str]) -> Dict[str, Any]:
+        o = {"id": self._uuid(), "customer_reference": reference, "status": {"value": "draft", "details": []}, "support_key": None,
+             "phone_numbers": [{"phone_number": n.lstrip("+"), "activation_status": "New", "porting_order_status": "draft"} for n in numbers],
+             "end_user": {"admin": dict.fromkeys(HOLDER), "location": dict.fromkeys(PLACE)}, "activation_settings": {"foc_datetime_requested": None, "foc_datetime_actual": None},
+             **{g: dict.fromkeys(fields) for g, fields in PORT_GROUPS.items()}}
+        self.port_orders[o["id"]] = o
+        return o
+
+    def _porting(self, method: str, path: str, query: Mapping[str, str], body: Any) -> Optional[Tuple[int, Any]]:
+        if (method, path) == ("POST", "/portability_checks"):
+            return 201, {"data": [{"phone_number": n, "portable": n not in self.unportable, "not_portable_reason": self.unportable.get(n, ""), "fast_portable": True}
+                                  for n in body["phone_numbers"] if n not in self.unanswered]}
+        if (method, path) == ("POST", "/porting_orders"):
+            groups: Dict[str, List[str]] = {}
+            for n in body["phone_numbers"]:
+                if n not in self.left_out:
+                    groups.setdefault(n[2:5] if self.by_area else "", []).append(n)
+            return 201, {"data": [json.loads(json.dumps(self._new_port(g, body.get("customer_reference")))) for g in groups.values()]}
+        if (method, path) == ("GET", "/porting_orders"):
+            found = [o for o in self.port_orders.values() if self.filter_ignored or o["customer_reference"] == query.get("filter[customer_reference]")]
+            size, page = int(query.get("page[size]", 20)), int(query.get("page[number]", 1))
+            return 200, {"data": json.loads(json.dumps(found[(page - 1) * size:page * size])), "meta": {"total_pages": max(1, -(-len(found) // size)), "page_number": page}}
+        if (method, path) == ("POST", "/documents"):
+            did = self._uuid()
+            self.documents[did] = {"content": base64.b64decode(body["file"]), "filename": body["filename"], "customer_reference": body.get("customer_reference")}
+            return 200, {"data": {"id": did, "filename": body["filename"], "status": "pending"}}
+        if path.startswith("/porting/customer_service_records"):
+            return self._records(method, path, query, body)
+        m = re.fullmatch(r"/porting_orders/([\w-]+)(/.*)?", path)
+        if not m:
+            return None
+        o = self.port_orders.get(m.group(1))
+        if o is None:
+            return None
+        return self._port(method, m.group(2) or "", o, body)
+
+    def _port(self, method: str, what: str, o: Dict[str, Any], body: Any) -> Optional[Tuple[int, Any]]:
+        value = o["status"]["value"]
+        no = lambda why: (422, {"errors": [{"code": "10027", "title": "Unprocessable Entity", "detail": why}]})       # noqa: E731
+        if (method, what) == ("PATCH", ""):
+            # Telnyx replaces a whole group with what is sent of it: its other fields are empty then.
+            for group, sent in body.items():
+                if group == "end_user":
+                    o["end_user"] = {"admin": {**dict.fromkeys(HOLDER), **sent.get("admin", {})}, "location": {**dict.fromkeys(PLACE), **sent.get("location", {})}}
+                elif group == "activation_settings":
+                    o[group]["foc_datetime_requested"] = sent["foc_datetime_requested"]
+                else:
+                    o[group] = {**dict.fromkeys(PORT_GROUPS[group]), **sent}
+            return 200, {"data": json.loads(json.dumps(o))}
+        if (method, what) == ("DELETE", ""):
+            if value != "draft":
+                return no("the porting order is not in draft state and cannot be deleted")
+            del self.port_orders[o["id"]]
+            return 204, None
+        if (method, what) == ("POST", "/actions/confirm"):
+            admin, place = o["end_user"]["admin"], o["end_user"]["location"]
+            full = (all(admin[k] for k in HOLDER[:4]) and all(place[k] for k in PLACE if k != "extended_address") and all(o["documents"].values()) and o["misc"]["type"]
+                    and o["activation_settings"]["foc_datetime_requested"])
+            if value not in ("draft", "exception"):
+                return no("the porting order has been submitted already")
+            if not full:
+                return no("the requirements of the porting order are not met")
+            o["status"], o["support_key"] = {"value": "in-process", "details": []}, f"sr_{o['id'][-6:]}"
+            return 200, {"data": json.loads(json.dumps(o))}
+        if (method, what) == ("POST", "/actions/cancel"):
+            if value in ("ported", "cancelled"):
+                return no("the porting order can not be cancelled")
+            o["status"] = {"value": "cancelled" if value == "draft" else "cancel-pending", "details": []}
+            return 200, {"data": json.loads(json.dumps(o))}
+        if (method, what) == ("GET", "/allowed_foc_windows"):
+            return 200, {"data": [{"started_at": iso(a), "ended_at": iso(b)} for a, b in self.port_windows]}
+        if (method, what) == ("GET", "/requirements"):
+            return 200, {"data": self.requirements}
+        if (method, what) == ("GET", "/loa_template"):
+            return 200, b"%PDF-1.4 " + json.dumps([o["end_user"]["admin"]["entity_name"], *(n["phone_number"] for n in o["phone_numbers"])]).encode()
+        if (method, what) == ("GET", "/comments"):
+            return 200, {"data": [c for c in self.port_comments if c["porting_order_id"] == o["id"]]}
+        if (method, what) == ("POST", "/comments"):
+            self.telnyx_says(o, body["body"], "user")
+            return 201, {"data": self.port_comments[-1]}
+        return None
+
+    def telnyx_says(self, o: Mapping[str, Any], text: str, who: str = "admin") -> None:
+        self.port_comments.append({"id": self._uuid(), "body": text, "porting_order_id": o["id"], "user_type": who, "created_at": iso(datetime.now(timezone.utc))})
+
+    def _records(self, method: str, path: str, query: Mapping[str, str], body: Any) -> Optional[Tuple[int, Any]]:
+        if (method, path) == ("POST", "/porting/customer_service_records/phone_number_coverages"):
+            return 201, {"data": [{"phone_number": n, **self.coverage} for n in body["phone_numbers"]]}
+        if (method, path) == ("POST", "/porting/customer_service_records"):
+            rid = self._uuid()
+            self.records[rid] = {"id": rid, "phone_number": body["phone_number"], "status": "pending", "error_message": None, "result": None, "created_at": iso(datetime.now(timezone.utc)),
+                                 "asked_with": body.get("additional_data")}
+            return 201, {"data": {k: v for k, v in self.records[rid].items() if k != "asked_with"}}
+        if (method, path) == ("GET", "/porting/customer_service_records"):
+            return 200, {"data": [r for r in reversed(list(self.records.values())) if r["phone_number"] == query.get("filter[phone_number][eq]")]}
+        r = self.records.get(path.rsplit("/", 1)[1])
+        return (200, {"data": r}) if r is not None else None
 
     def _flat(self, n: Mapping[str, Any]) -> Dict[str, Any]:
         return {k: v for k, v in n.items() if k != "reads"}

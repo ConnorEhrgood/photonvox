@@ -88,6 +88,8 @@ def httpx_transport(method: str, url: str, query: Mapping[str, str], body: Optio
         r = httpx.request(method, url, params=dict(query), content=body, headers=dict(headers), timeout=timeout)
     except httpx.HTTPError:
         raise TelnyxError(None, None, NOT_ANSWERING, transient=True) from None
+    if r.headers.get("content-type", "").startswith("application/pdf"):
+        return r.status_code, r.content                  # the letter of a transfer (app/carrier/telnyx_ports.py): the one answer that isn't JSON
     try:
         return r.status_code, r.json()
     except ValueError:
@@ -248,17 +250,17 @@ class TelnyxClient:
         return TelnyxError(status, code, message.replace(self._key, "…") if self._key else message, transient)
 
     def request(self, method: str, path: str, query: Optional[Mapping[str, str]] = None, body: Optional[Any] = None,
-                allow: Tuple[int, ...] = ()) -> Tuple[int, Any]:
+                allow: Tuple[int, ...] = (), accept: str = "application/json", timeout_s: Optional[float] = None) -> Tuple[int, Any]:
         """One call. Returns (status, JSON) for a 2xx and for the statuses in `allow`; anything else raises TelnyxError."""
         raw = json.dumps(body, separators=(",", ":")).encode() if body is not None else None
-        headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {self._key}", "Accept": accept, "Content-Type": "application/json"}
         tries = self.retries + 1 if method in ("GET", "DELETE") else 1
         wait = 0.5
         for attempt in range(tries):
             if self.deadline is not None and self.clock() > self.deadline:
                 raise TelnyxError(None, None, OUT_OF_TIME)
             try:
-                status, data = self.transport(method, BASE + path, dict(query or {}), raw, self.timeout_s, headers)
+                status, data = self.transport(method, BASE + path, dict(query or {}), raw, timeout_s or self.timeout_s, headers)
                 if status < 400 or status in allow:
                     return status, data
                 err = self._error(status, data)
