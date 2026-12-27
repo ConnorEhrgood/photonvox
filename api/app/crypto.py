@@ -30,6 +30,15 @@ def unseal(token: str) -> str:
     return _box().decrypt(token.encode()).decode()
 
 
+def seal_bytes(value: bytes) -> bytes:
+    """A file at rest (a customer's signed letter), sealed as a secret is."""
+    return _box().encrypt(value)
+
+
+def unseal_bytes(token: bytes) -> bytes:
+    return _box().decrypt(token)
+
+
 def mac(value: str, purpose: str) -> str:
     """A keyed hash (HMAC-SHA256, 64 hex characters) of a value, under a key derived from SECRETS_KEY (its newest) and the purpose. For recording that a
     password was set without keeping something an attacker with only the database could guess against offline (an unkeyed hash of a person's password

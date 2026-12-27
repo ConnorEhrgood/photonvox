@@ -444,6 +444,9 @@ def put_number(number: str, body: NumberIn, who: Who = Depends(platform_admin)) 
         elif body.carrier is not None and body.carrier != n.carrier:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "carrier_fixed", "detail": "A number's carrier does not change."})
         before = n.tenant_id
+        if n.state == "porting" and before != body.tenant_id:
+            # its transfer brings it to this organization, and to no other (docs/PORTING.md)
+            raise HTTPException(status.HTTP_409_CONFLICT, {"code": "number_porting", "detail": carrier_service.ON_ITS_WAY})
         if before is not None and before != body.tenant_id and _in_use(s, before, number):
             # (audit VOX-A-10) moved away while its organization still uses it, that organization's next publish would fail
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "in_use", "detail": "Its organization's phone system still uses this number "

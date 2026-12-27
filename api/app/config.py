@@ -116,6 +116,9 @@ class Settings(BaseSettings):
     # What the engine can do for buttons that FusionPBX's standard dial plans can't (docs/PHONE-BUTTONS.md, section 4): `pickup` and `intercom`, once Photon has added each
     # to every engine. Words separated by commas or spaces.
     phone_buttons_engine: str = ""
+    # Moving numbers in from another provider (docs/PORTING.md). Off: its routes are 404s and the web app shows nothing of it. Transfers that are under way when it is switched
+    # off go on being read by the worker, and staff go on being told about them: the numbers move whether the page is there or not.
+    number_transfers: bool = False
     # Photon staff are told when the balance at Telnyx is under this many dollars (docs/TELNYX.md, "The balance"; December audit OPS-10). Telnyx refills it by
     # itself before that, so it means that the refill failed: keep it under the point where Telnyx refills. 0: never told, and not read by itself.
     carrier_low_balance: float = 15.0

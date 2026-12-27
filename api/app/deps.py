@@ -166,10 +166,10 @@ def administrator(who: Who = Depends(platform_admin)) -> Who:
     return who
 
 
-def require_administrator(who: Who) -> None:
+def require_administrator(who: Who, what: str = "order a number, give one back to Telnyx, or remove a 911 registration") -> None:
     if not who.is_platform_admin:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "platform_administrators_only", "detail": "Only a platform administrator can order a number, "
-                            "give one back to Telnyx, or remove a 911 registration. Ask one to do it. Nothing was changed."})
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "platform_administrators_only", "detail": f"Only a platform administrator can {what}. "
+                            "Ask one to do it. Nothing was changed."})
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 """Carriers: what PhotonVox knows of each (`CARRIERS`), and for one with an API (Telnyx: docs/TELNYX.md) the adapter (`telnyx`), the 911 address helpers
-(`e911`), what a phone system must prove before it may publish a carrier's routes (`gate`), the orchestration the routes and manage use (`service`) and
-the worker's sweep (`sweep`)."""
+(`e911`), what a phone system must prove before it may publish a carrier's routes (`gate`), the orchestration the routes and manage use (`service`), the
+worker's sweep (`sweep`), and moving numbers in from another provider (`ports`, with its calls in `telnyx_ports`: docs/PORTING.md)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -40,6 +40,11 @@ PROVIDER_CARRIERS = frozenset(k for k, c in CARRIERS.items() if c.registers_911)
 def carrier(key: str) -> Carrier:
     """The carrier's entry; one nobody wrote is known by its key alone, and carries nobody's 911 as the second way."""
     return CARRIERS.get(key) or Carrier(key, key, key, no_backup=f"PhotonVox has no adapter for the carrier {key}, so it can't check its 911 registrations.")
+
+
+def shown(number: str) -> str:
+    """A North American number as people read it: (724) 555-0100."""
+    return f"({number[2:5]}) {number[5:8]}-{number[8:]}"
 
 
 def of_gateway(gateway: str) -> Carrier:

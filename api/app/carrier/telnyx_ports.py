@@ -104,31 +104,31 @@ def _fix(path: str) -> Optional[str]:
     return next((ours for theirs, ours in FIELDS if path == theirs or path.startswith(theirs + ".")), None)
 
 
-def problem(detail: Mapping[str, Any]) -> Dict[str, Any]:
+def problem(c: TelnyxClient, detail: Mapping[str, Any]) -> Dict[str, Any]:
     """One of an order's details: Telnyx's code and sentence, and what to correct. A code or a field nobody knows is kept as it came, never dropped."""
     remedy = _dict(detail.get("remediation"))
     code = _text(detail.get("code"))[:60] or "UNKNOWN"
     fields = remedy.get("fields") if isinstance(remedy.get("fields"), list) else []
     fixes = [f for f in (_fix(str(p)) for p in fields) if f]
-    return {"code": code, "text": quotable(_text(detail.get("description"))) or code, "fixes": list(dict.fromkeys(fixes)),
+    return {"code": code, "text": quotable(c.without(_text(detail.get("description")))) or code, "fixes": list(dict.fromkeys(fixes)),
             "paper": PAPERS.get(str(remedy.get("required_document")))}
 
 
-def _order(d: Mapping[str, Any]) -> Seen:
+def _order(c: TelnyxClient, d: Mapping[str, Any]) -> Seen:
     status, days, papers = _dict(d.get("status")), _dict(d.get("activation_settings")), _dict(d.get("documents"))
     word = _text(status.get("value"))[:40] or "unknown"
-    return Seen(_text(d.get("id")), word, tuple(problem(x) for x in _items(status.get("details"))),
+    return Seen(_text(d.get("id")), word, tuple(problem(c, x) for x in _items(status.get("details"))),
                 tuple(n for n in (e164(x.get("phone_number")) for x in _items(d.get("phone_numbers"))) if n),
                 moment(days.get("foc_datetime_requested")), moment(days.get("foc_datetime_actual")) if word in CONFIRMED_WHILE else None,
                 _text(d.get("support_key"))[:60], _text(papers.get("loa"))[:40], _text(papers.get("invoice"))[:40])
 
 
-def _ours(answer: Any, reference: str) -> List[Seen]:
+def _ours(c: TelnyxClient, answer: Any, reference: str) -> List[Seen]:
     """The orders in an answer that carry our reference. An answer that is no list says nothing: that is "not answering", never "there are none"."""
     data = answer.get("data") if isinstance(answer, dict) else None
     if not isinstance(data, list):
         raise TelnyxError(None, None, NOT_ANSWERING, transient=True)
-    return [_order(d) for d in _items(data) if d.get("customer_reference") == reference and d.get("id")]
+    return [_order(c, d) for d in _items(data) if d.get("customer_reference") == reference and d.get("id")]
 
 
 # ---- the check and the orders ----
@@ -145,7 +145,7 @@ def portable(c: TelnyxClient, numbers: Sequence[str]) -> Dict[str, Tuple[bool, s
 def create(c: TelnyxClient, numbers: Sequence[str], reference: str) -> List[Seen]:
     """A draft at Telnyx for these numbers: one order or several (by old provider and area). Costs nothing and moves nothing until it is sent (`confirm`)."""
     _status, answer = c.request("POST", "/porting_orders", body={"phone_numbers": list(numbers), "customer_reference": reference})
-    made = _ours(answer, reference)
+    made = _ours(c, answer, reference)
     if not made:                                # a 2xx without an order of ours: whether there is one is for `orders` to say
         raise TelnyxError(None, None, NOT_ANSWERING, transient=True)
     return made
@@ -158,7 +158,7 @@ def orders(c: TelnyxClient, reference: str) -> List[Seen]:
     while True:
         _status, answer = c.request("GET", "/porting_orders", {"filter[customer_reference]": reference, "include_phone_numbers": "true",
                                                                "page[size]": str(PAGE), "page[number]": str(page)})
-        out += _ours(answer, reference)
+        out += _ours(c, answer, reference)
         if page >= int(_dict(answer.get("meta")).get("total_pages") or 1):
             return out
         page += 1
@@ -168,7 +168,7 @@ def change(c: TelnyxClient, ref: str, body: Mapping[str, Any]) -> Optional[Seen]
     """Edit an order. Every group in `body` must be whole: Telnyx empties what a group leaves out. The order as it is afterward, when the answer is about it."""
     _status, answer = c.request("PATCH", f"/porting_orders/{ref}", body=dict(body))
     d = _dict(_dict(answer).get("data"))
-    return _order(d) if d.get("id") == ref else None
+    return _order(c, d) if d.get("id") == ref else None
 
 
 def confirm(c: TelnyxClient, ref: str) -> None:
@@ -221,7 +221,7 @@ def upload(c: TelnyxClient, content: bytes, filename: str, reference: str) -> st
 def comments(c: TelnyxClient, ref: str) -> List[Dict[str, str]]:
     """The conversation with Telnyx's porting team on an order: {at, from: photon | telnyx, text}."""
     _status, answer = c.request("GET", f"/porting_orders/{ref}/comments", {"page[size]": str(PAGE)})
-    return [{"at": _text(d.get("created_at")), "from": "photon" if d.get("user_type") == "user" else "telnyx", "text": _text(d.get("body"))}
+    return [{"at": _text(d.get("created_at")), "from": "photon" if d.get("user_type") == "user" else "telnyx", "text": c.without(_text(d.get("body")))}
             for d in _items(_dict(answer).get("data"))]
 
 
@@ -231,7 +231,7 @@ def comment(c: TelnyxClient, ref: str, text: str) -> None:
 
 # ---- the old provider's record ----
 
-def _record(d: Mapping[str, Any]) -> Record:
+def _record(c: TelnyxClient, d: Mapping[str, Any]) -> Record:
     result, status = _dict(d.get("result")), _text(d.get("status"))
     admin, address = _dict(result.get("admin")), _dict(result.get("address"))
     others = result.get("associated_phone_numbers")
@@ -240,7 +240,7 @@ def _record(d: Mapping[str, Any]) -> Record:
              "account_number": _text(admin.get("account_number")),
              "address": {"street": _text(address.get("street_address")), "unit": "", "city": _text(address.get("locality")), "state": _text(address.get("administrative_area")).upper(),
                          "zip": _text(address.get("postal_code"))}} if status == "completed" and result else None
-    return Record(_text(d.get("id")), status, quotable(_text(d.get("error_message"))), found)
+    return Record(_text(d.get("id")), status, quotable(c.without(_text(d.get("error_message")))), found)
 
 
 def coverage(c: TelnyxClient, number: str) -> Tuple[bool, str, List[str]]:
@@ -255,7 +255,7 @@ def coverage(c: TelnyxClient, number: str) -> Tuple[bool, str, List[str]]:
 
 def ask_record(c: TelnyxClient, number: str, extra: Mapping[str, str]) -> Record:
     _status, answer = c.request("POST", "/porting/customer_service_records", body={"phone_number": number, **({"additional_data": dict(extra)} if extra else {})})
-    r = _record(_dict(_dict(answer).get("data")))
+    r = _record(c, _dict(_dict(answer).get("data")))
     if not r.ref:
         raise TelnyxError(None, None, NOT_ANSWERING, transient=True)
     return r
@@ -263,7 +263,7 @@ def ask_record(c: TelnyxClient, number: str, extra: Mapping[str, str]) -> Record
 
 def record(c: TelnyxClient, ref: str) -> Record:
     _status, answer = c.request("GET", f"/porting/customer_service_records/{ref}")
-    return _record(_dict(_dict(answer).get("data")))
+    return _record(c, _dict(_dict(answer).get("data")))
 
 
 def find_record(c: TelnyxClient, number: str, since: datetime) -> Optional[Record]:
@@ -272,5 +272,5 @@ def find_record(c: TelnyxClient, number: str, since: datetime) -> Optional[Recor
     for d in _items(_dict(answer).get("data")):
         at = moment(d.get("created_at"))
         if e164(d.get("phone_number")) == number and at is not None and at >= since:
-            return _record(d)
+            return _record(c, d)
     return None

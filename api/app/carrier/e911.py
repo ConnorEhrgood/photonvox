@@ -55,6 +55,8 @@ def staff_view(row: HeldNumber, location_address: Optional[Mapping[str, Any]]) -
 def customer_view(row: HeldNumber, location_address: Optional[Mapping[str, Any]]) -> Dict[str, str]:
     """What the organization's admins read of a number's 911 (never an id, a price or the carrier's words)."""
     status = _status(row, location_address)
+    if row.state == "porting":
+        return {"state": "not_set_up", "text": "This number is still with the old provider. 911 is set up for it once it has moved."}
     if status == "registered":
         return {"state": "registered", "text": f"911 is set up for this number at {address_line(location_address or {})}."}
     if status == "provisioning":

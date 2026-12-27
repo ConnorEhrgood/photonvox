@@ -21,7 +21,7 @@ from app.db import engine, system_engine
 from app.carrier.service import CarrierError
 from app.models import utcnow
 from app.routes import (alerts, backup911, buttons, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, move_over, phone_system, phones,
-                        platform, summary, tenants, yealink)
+                        platform, summary, tenants, transfers, yealink)
 
 problem = settings.production_safe()
 if problem:
@@ -38,6 +38,8 @@ app.include_router(alerts.router)
 app.include_router(platform.router)
 app.include_router(carriers.router)
 app.include_router(backup911.router)
+app.include_router(transfers.router)
+app.include_router(transfers.customer)
 app.include_router(directory_notify.router)
 app.include_router(summary.router)
 app.include_router(monitor.router)
@@ -118,12 +120,14 @@ async def security_headers(request: Request, call_next):
 # the whole body such as a model validator's, the whole body with it): the push token, a pairing code, a device's proof. So the device routes
 # (/devices/v1/: pair, self/push) never echo an input, and nor does any other route for an error that is about a field that holds a secret or
 # about a whole object. Everything else of FastAPI's answer (type, loc, msg, ctx, url) is kept, so the callers' error handling is unchanged.
+# A transfer's routes neither (docs/PORTING.md): a name, an address, an account number, a PIN.
 DEVICE_ROUTES = "/devices/v1/"
+QUIET_ROUTES = (DEVICE_ROUTES, "/platform/transfers")
 SECRET_FIELDS = frozenset({"token", "push", "code", "sig", "secret", "password", "credential", "credentials", "api_key", "private_key"})
 
 
 def _holds_a_secret(path: str, error: dict) -> bool:
-    if path.startswith(DEVICE_ROUTES):
+    if path.startswith(QUIET_ROUTES):
         return True
     loc = {str(part).lower() for part in error.get("loc", ())}
     return bool(SECRET_FIELDS & loc) or isinstance(error.get("input"), (dict, list))

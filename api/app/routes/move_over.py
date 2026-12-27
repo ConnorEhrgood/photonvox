@@ -73,11 +73,12 @@ def offered(ctx: Ctx = Depends(require(BUILD)), _on: None = Depends(switched_on)
 def _facts(db: Session, ctx: Ctx) -> checking.Facts:
     """What is this organization's: asked by its id, and row-level security says the same."""
     sites = {str(s.id): s.name for s in visible_sites(db, ctx, BUILD)}
-    held = db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == ctx.tenant_id)).scalars()
+    held = dict(db.execute(select(HeldNumber.number, HeldNumber.state).where(HeldNumber.tenant_id == ctx.tenant_id)).all())
     addresses: Dict[str, List[checking.Address]] = {}
     for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ctx.tenant_id).order_by(EmergencyLocation.created_at)).scalars():
         addresses.setdefault(str(loc.site_id), []).append(checking.Address(loc.key, address_line(loc.address), address_hash(loc.address), loc.status))
-    return checking.Facts(sites=sites, assigned=frozenset(held), addresses=addresses, same_address=address_hash)
+    return checking.Facts(sites=sites, assigned=frozenset(held), addresses=addresses, same_address=address_hash,
+                          porting=frozenset(n for n, state in held.items() if state == "porting"))
 
 
 def _review(db: Session, ctx: Ctx, ps: PhoneSystem, body: FilesIn) -> Tuple[checking.Review, Dict[str, Any], Dict[str, Any]]:

@@ -232,6 +232,8 @@ class TelnyxClient:
         # No call starts after `deadline` (on `clock`'s scale; the worker's sweep sets it): the call is not made and raises `OUT_OF_TIME`.
         self.clock = clock
         self.deadline: Optional[float] = None
+        # What a caller has sent to Telnyx and nobody may read back (a customer's account number and PIN: app/carrier/ports.py), taken out of whatever Telnyx says.
+        self.hidden: Tuple[str, ...] = ()
         # Looked up when the client is made, not when this module is read, so the test suite can replace the network function with one that fails.
         self.transport = transport if transport is not None else httpx_transport
         self.sleep, self.retries, self.timeout_s = sleep, retries, timeout_s
@@ -239,14 +241,20 @@ class TelnyxClient:
     def __repr__(self) -> str:
         return "TelnyxClient(<key hidden>)"
 
+    def without(self, text: str) -> str:
+        """Telnyx's words without what is `hidden`. Before anything else is done with them: half a number is a clue too."""
+        for secret in filter(None, self.hidden):
+            text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(secret)}(?![A-Za-z0-9])", "…", text)
+        return text
+
     # ---- one call ----
 
     def _error(self, status: Optional[int], data: Any) -> TelnyxError:
         first = ((data or {}).get("errors") or [{}])[0] if isinstance(data, dict) else {}
         first = first if isinstance(first, dict) else {}
         code = str(first["code"]) if first.get("code") is not None else None
-        detail = str(first.get("detail") or "")
-        message, transient = plain(status, code, str(first.get("title") or ""), detail.replace(self._key, " ") if self._key else detail)
+        detail = self.without(str(first.get("detail") or ""))
+        message, transient = plain(status, code, self.without(str(first.get("title") or "")), detail.replace(self._key, " ") if self._key else detail)
         return TelnyxError(status, code, message.replace(self._key, "…") if self._key else message, transient)
 
     def request(self, method: str, path: str, query: Optional[Mapping[str, str]] = None, body: Optional[Any] = None,

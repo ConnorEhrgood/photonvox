@@ -7,7 +7,7 @@ import re
 import secrets
 import string
 import uuid
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import audit, ways911
 from app.carrier import carrier, of_gateway, service as carrier_service
-from app.compiler.compile import CompileError, backup_problems, compile_plan, unconfirmed_911_problems
+from app.compiler.compile import CompileError, backup_problems, compile_plan, porting_problems, unconfirmed_911_problems
 from app.config import settings
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
@@ -25,7 +25,7 @@ from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import emergency_lines, notes, problems
 from app.emergency import not_checked, second_ways
 from app.engine import service
-from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
@@ -55,7 +55,7 @@ def _who(ctx: Ctx) -> Dict[str, Any]:
 
 def _problems(db: Session, ps: PhoneSystem, doc: Document) -> List[Dict[str, str]]:
     ctx = service.context(db, ps, _instance(ps))
-    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps) + unconfirmed_911_problems(doc, ctx)
+    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps) + porting_problems(doc, ctx) + unconfirmed_911_problems(doc, ctx)
     found += backup_problems(doc, ctx) if not any(p.code == "unknown_site" for p in found) else []
     return [{"path": p.path, "code": p.code, "message": p.message} for p in found]
 
@@ -315,7 +315,7 @@ def _new_problems(db: Session, ps: PhoneSystem, before: Document, after: Documen
     """What this change would add: the problems (they stop publishing) and notes (they do not) the draft would have that it does not have now."""
     ctx = service.context(db, ps, _instance(ps))
     def found(d: Document) -> set:
-        return {(p.path, p.code, p.message) for p in problems(d, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)}
+        return {(p.path, p.code, p.message) for p in [*problems(d, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps), *porting_problems(d, ctx)]}
     def noted(d: Document) -> set:
         return {(p.path, p.code, p.message) for p in notes(d)}
     new = lambda a, b: [{"path": p, "code": c, "message": m} for p, c, m in sorted(a - b)]
@@ -578,6 +578,11 @@ def remove_user(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Se
 
 # ---- templates and bulk import ----
 
+def _on_their_way(db: Session, ctx: Ctx) -> FrozenSet[str]:
+    """The organization's numbers that are still with the old provider (docs/PORTING.md): nothing may show them yet."""
+    return frozenset(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == ctx.tenant_id, HeldNumber.state == "porting")).scalars())
+
+
 @router.get("/phone-system/templates")
 def list_templates(ctx: Ctx = Depends(require(VIEW, sites=True))) -> List[Dict[str, str]]:
     return templates.catalog()
@@ -615,7 +620,7 @@ def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=Tru
     if body.site_id not in sites:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_site", "detail": "There is no such site."})
     number = importer._number(body.main_number)
-    rows = importer.preview(body.users, {"users": {}, "numbers": {number: {}}}, body.site_id, sites)
+    rows = importer.preview(body.users, {"users": {}, "numbers": {number: {}}}, body.site_id, sites, _on_their_way(db, ctx))
     _whole(rows, body.strict)
     users = {r["id"]: r["user"] for r in rows if not r["problems"]}
     if not users:
@@ -665,7 +670,7 @@ def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)),
     sites = {str(s.id): s.name for s in visible_sites(db, ctx, BUILD)}
     if body.site_id not in sites:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_site", "detail": "There is no such site."})
-    rows = importer.preview(body.text, ps.draft, body.site_id, sites)
+    rows = importer.preview(body.text, ps.draft, body.site_id, sites, _on_their_way(db, ctx))
     out: Dict[str, Any] = {"rows": rows, "ready": sum(1 for r in rows if not r["problems"])}
     if body.apply:
         _whole(rows, body.strict)

@@ -10,7 +10,8 @@ stops at the first answer that says Telnyx is not answering or has refused the k
 after Telnyx did not answer, the next passes do nothing for five minutes. While the connection holds the refused-key sentence, the pass makes no call
 but one: a GET /balance with the key itself, at most every five minutes, which clears the sentence (and the pass goes on) when Telnyx accepts the key
 again. A row Telnyx answered about with a refusal that is not about the key (a 4xx) still ages: an order or a registration waiting longer than the give-up
-time is failed, and the row is marked read so a registered or failed row waits its hour. Last, once an hour, the prepaid balance is read (`_read_balance`)."""
+time is failed, and the row is marked read so a registered or failed row waits its hour. Then, once an hour, the prepaid balance is read (`_read_balance`), and last
+the open transfers whose turn it is (`_transfers`; docs/PORTING.md), whether NUMBER_TRANSFERS is on or not: what is under way moves either way."""
 from __future__ import annotations
 
 import logging
@@ -21,7 +22,7 @@ from typing import Callable, Dict, Optional, Tuple
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.carrier import balance, service
+from app.carrier import balance, ports, service
 from app.carrier.telnyx import REFUSED_KEY, TelnyxClient, TelnyxError
 from app.config import settings
 from app.models import CarrierConnection, HeldNumber, utcnow
@@ -109,6 +110,38 @@ def run(db: Session, factory: Optional[Callable[[str], TelnyxClient]] = None, no
     moved, go_on = _numbers(db, conn, factory, now, clock)
     if go_on:
         _read_balance(db, conn, factory, now)
+        if conn.last_error != REFUSED_KEY and (_state["paused_until"] is None or now >= _state["paused_until"]):
+            moved += _transfers(db, conn, factory, now, clock)
+    return moved
+
+
+def _transfers(db: Session, conn: CarrierConnection, factory: Optional[Callable[[str], TelnyxClient]], now: datetime, clock: Callable[[], float]) -> int:
+    """The transfers whose turn it is, read at Telnyx (app/carrier/ports.py `read`): how many moved on. After everything else, so nothing about 911 waits for one; under the
+    same limits, and it stops at the same answers."""
+    ids = ports.due(db, now)
+    if not ids:
+        return 0
+    client = service.make_client(conn, factory)
+    until, moved = clock() + PASS_LIMIT_S, 0
+    client.retries, client.timeout_s, client.clock, client.deadline = 0, CALL_TIMEOUT_S, clock, until
+    for rid in ids:
+        try:
+            on, code = ports.look(db, conn, client, rid, now)
+        except service.CarrierError:                # staff are working on it right now: at the next pass
+            continue
+        except Exception as e:  # noqa: BLE001 - as in `_numbers`: the type only, and the others go on
+            db.rollback()
+            log.warning("carrier sweep: transfer %s: %s", rid, type(e).__name__)
+            continue
+        moved += on
+        if code:
+            log.warning("carrier sweep: transfer %s: %s", rid, code)
+        if code == "carrier_unreachable":
+            _state["paused_until"] = now + DOWN_PAUSE
+        elif code == "carrier_refused":
+            _state["probed_at"] = now
+        if code in STOP_ON or code == "out_of_time":
+            break
     return moved
 
 

@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
-from app.carrier import balance as balances, carrier, e911
+from app.carrier import balance as balances, carrier, e911, shown
 from app.emergency import address_line, refresh_provider_number, second_ways
 from app.carrier.telnyx import REFUSED_KEY, AccountNumber, Address, Balance, EmergencyState, NumberQuery, TelnyxClient, TelnyxError, is_registered
 from app.config import settings
@@ -35,6 +35,9 @@ GIVE_UP = timedelta(minutes=30)                 # an order or a 911 registration
 TIMEOUT = "Telnyx did not finish in time; check in Telnyx."
 POLLS, POLL_WAIT_S = 4, 2.0                     # an order is looked at this many times, this far apart, before the sweep takes over
 client_factory: Callable[[str], TelnyxClient] = TelnyxClient
+
+
+ON_ITS_WAY = "This number is on its way here from another provider. It changes only through its transfer (Platform, Transfers)."
 
 
 class CarrierError(Exception):
@@ -218,6 +221,8 @@ def order_number(s: Session, who: Actor, number: str, tenant_id: Optional[uuid.U
             raise CarrierError(409, "held_elsewhere", "Photon already holds this number with another carrier.")
         if held.state == "failed":
             raise CarrierError(409, "held_failed", "The last order failed: give it back, then order again.")
+        if held.state == "porting":
+            raise CarrierError(409, "number_porting", ON_ITS_WAY)
         return 200, order_body(held)
     client = make_client(conn)
     try:
@@ -370,6 +375,8 @@ def _apply(s: Session, row: HeldNumber, who: Actor, new: str, detail: str) -> No
 def register_e911(s: Session, who: Actor, number: str, location_id: uuid.UUID) -> Tuple[int, Dict[str, Any]]:
     """Register the number's 911 address with Telnyx and wait for Telnyx to say `active`. Returns (200 | 202, {"number", "e911"})."""
     row = _number(s, number)
+    if row.state == "porting":
+        raise CarrierError(409, "number_porting", f"{shown(number)} is still with the old provider. Its 911 address can be registered once it has moved.")
     if row.state != "active":
         raise CarrierError(409, "not_active", "The number is not in service with Telnyx yet.")
     if row.tenant_id is None:
@@ -542,6 +549,8 @@ def release_number(s: Session, who: Actor, number: str, confirm: Optional[str] =
     """Give a Telnyx number back: only unassigned, and not while an order is in flight. Irreversible; the upfront cost is not refunded. `confirm` must
     be the number."""
     row = _number(s, number)
+    if row.state == "porting":
+        raise CarrierError(409, "number_porting", ON_ITS_WAY)
     confirmed(number, confirm)
     if row.tenant_id is not None:
         raise CarrierError(409, "assigned", "Unassign it from its organization first.")
