@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0035": ({"port_request", "port_order", "port_number", "port_document"}, set(), set()),
     "0034": ({"button_layout", "button_setting", "phone_buttons"}, set(), set()),
     "0033": ({"yealink_connection", "yealink_device", "yealink_move"}, {("phone", "vendor"), ("phone", "provision")}, set()),
     "0032": (set(), set(), set()),
@@ -62,6 +63,8 @@ ADDED = {
 # this alone. 0023 allows `wake = 'fcm'` (0011 allowed only 'none').
 CHANGED = {# 0033 added a check on phone (which makes; the downgrade drops it).
            "0033": {("phone", "ck_phone_vendor")},
+           # 0035 allows a transfer's three problems, and a number that is still with the old provider.
+           "0035": {("problem", "ck_problem_kind"), ("held_number", "ck_held_number_state")},
            # 0032 allows emergency_second_way.
            "0032": {("problem", "ck_problem_kind")},
            # 0031 allows emergency_read_differs and carrier_balance_low.
@@ -202,7 +205,21 @@ def test_going_back_from_0033_takes_yealink_phones_out_and_leaves_grandstreams_a
         assert c.execute(text("select vendor, provision from phone")).all() == [("grandstream", {})]
 
 
-@pytest.mark.parametrize("undo", ["0034", "0033", "0032", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+def test_going_back_from_0035_is_refused_while_a_number_is_on_its_way():
+    """The version before could keep such a row; a schema without the state could not."""
+    with owner_engine.begin() as c:
+        c.execute(text("insert into held_number (number, tenant_id, carrier, note, created_at, state) values ('+17245550142', gen_random_uuid(), 'telnyx', '', now(), 'porting')"))
+    head = _version()
+    try:
+        with pytest.raises(Exception, match="numbers are still being moved in"):
+            command.downgrade(_cfg(), "0034")
+        assert _version() == head
+    finally:
+        with owner_engine.begin() as c:
+            c.execute(text("delete from held_number"))
+
+
+@pytest.mark.parametrize("undo", ["0035", "0034", "0033", "0032", "0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -231,10 +248,12 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
             assert {r for r in rows if (r[0], r[1]) not in changed} == kept, kind
         old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
         assert all("none" in d and "fcm" not in d for n, d in old.items() if n == "ck_app_device_wake"), old               # the old rule is back: `wake in ('none')`
-        assert all("emergency_second_way" not in d and ("carrier_balance_low" in d) is (undo == "0032") and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030", "0031", "0032", "0033")) for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030", "0031", "0032", "0033")) for n, d in old.items() if n == "ck_problem_kind"), old
-        assert not {c for c in changed if c[0] == "held_number"} & {(r[0], r[1]) for r in down["constraints"]}      # 0024's checks are gone
+        assert all(("emergency_second_way" in d) is (undo in ("0033", "0034", "0035")) and ("carrier_balance_low" in d) is (undo >= "0032") and "fraud_breaker" in d and "port_late" not in d
+                   for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035")) for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035")) for n, d in old.items() if n == "ck_problem_kind"), old
+        states = [r[2] for r in down["constraints"] if (r[0], r[1]) == ("held_number", "ck_held_number_state")]
+        assert ("0024" in undone) is (not states) and not any("porting" in d for d in states)                      # 0024's checks are gone, 0035's state is
     finally:
         command.upgrade(_cfg(), "head")
         for e in (engine, system_engine, owner_engine):

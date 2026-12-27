@@ -12,10 +12,10 @@ fails if one does not.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, Index, Integer, LargeBinary, SmallInteger, String, Text, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, Index, Integer, LargeBinary, SmallInteger, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -332,7 +332,7 @@ class HeldNumber(Base):
     # A carrier with an API (Telnyx, migration 0024). The rows of HTC numbers keep the defaults: active, no 911 state of PhotonVox's own.
     provider_ref: Mapped[str] = mapped_column(String(40), default="")                 # Telnyx's phone_number id
     provider_order_ref: Mapped[str] = mapped_column(String(40), default="")           # Telnyx's number_orders id
-    state: Mapped[str] = mapped_column(String(12), default="active")                  # ordering | active | failed | releasing
+    state: Mapped[str] = mapped_column(String(12), default="active")                  # ordering | active | failed | releasing | porting (still with the old provider: docs/PORTING.md)
     state_detail: Mapped[str] = mapped_column(String(300), default="")
     monthly_cents: Mapped[Optional[int]] = mapped_column(Integer)
     upfront_cents: Mapped[Optional[int]] = mapped_column(Integer)
@@ -345,7 +345,7 @@ class HeldNumber(Base):
     e911_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))      # when `registered` was last confirmed by a read-back
     e911_detail: Mapped[str] = mapped_column(String(300), default="")
     checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when the worker or staff last read it back from the carrier
-    __table_args__ = (CheckConstraint("state in ('ordering', 'active', 'failed', 'releasing')", name="ck_held_number_state"),
+    __table_args__ = (CheckConstraint("state in ('ordering', 'active', 'failed', 'releasing', 'porting')", name="ck_held_number_state"),
                       CheckConstraint("e911_status in ('none', 'provisioning', 'registered', 'failed')", name="ck_held_number_e911_status"),
                       CheckConstraint("e911_status = 'none' OR provider_ref <> ''", name="ck_held_number_e911_provider"))
 
@@ -1072,3 +1072,99 @@ class AlertMail(Base):
         Index("ix_alert_mail_created_at", "created_at"),
         Index("ix_alert_mail_problem_ids", "problem_ids", postgresql_using="gin"),
     )
+
+
+# ---- moving numbers in from another provider (docs/PORTING.md; migration 0035) ----
+
+PORT_STATES = ("draft", "waiting", "attention", "confirmed", "moving", "canceling", "done", "canceled")
+
+
+class PortRequest(Base):
+    """One transfer: an organization's numbers on their way from the old provider to Photon's Telnyx account. It can be several orders there (`PortOrder`). The system's
+    own, as the three tables after it: the API's role has no privilege on any, so what a customer's route says of a transfer is what app/carrier/ports.py picks for
+    it. The account number and the PIN are sealed, never answered, and deleted when it ends."""
+    __tablename__ = "port_request"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    state: Mapped[str] = mapped_column(String(12), default="draft")                   # PORT_STATES: the worst of its orders'
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_by_label: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    holder: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)               # {name, signer, billing_number, address: {street, unit, city, state, zip}}
+    account_number_sealed: Mapped[str] = mapped_column(Text, default="")
+    pin_sealed: Mapped[str] = mapped_column(Text, default="")
+    scope: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)                # {type: full | partial, rest: keep | disconnect, new_billing_number}
+    details_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when what the letter is printed with last changed
+    day_wished: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    untold: Mapped[bool] = mapped_column(Boolean, default=False)                      # something saved here has not reached Telnyx
+    record_state: Mapped[str] = mapped_column(String(8), default="none")              # none | asked | got | failed: the old provider's record
+    record_ref: Mapped[str] = mapped_column(String(40), default="")                   # Telnyx's customer service record id
+    record_asked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    record_detail: Mapped[str] = mapped_column(String(300), default="")
+    record: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB(none_as_null=True))          # {provider, numbers, holder} without the account number
+    record_account_sealed: Mapped[str] = mapped_column(Text, default="")
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    submitted_by_label: Mapped[str] = mapped_column(String(320), default="")
+    cancel_asked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    cancel_asked_by_label: Mapped[str] = mapped_column(String(320), default="")
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))    # done or canceled
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when its orders were last read at Telnyx
+    error: Mapped[str] = mapped_column(String(400), default="")
+    busy_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # one request or pass at a time talks to Telnyx about it
+    comments: Mapped[List[Dict[str, str]]] = mapped_column(JSONB, default=list)       # [{at, from: photon | telnyx, text}]
+    __table_args__ = (CheckConstraint(_one_of("state", PORT_STATES), name="ck_port_request_state"),
+                      CheckConstraint(_one_of("record_state", ("none", "asked", "got", "failed")), name="ck_port_request_record_state"))
+
+
+class PortOrder(Base):
+    """One of a transfer's orders at Telnyx, as last read there. `day_confirmed` only while Telnyx's status says the day is confirmed: never a wish."""
+    __tablename__ = "port_order"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    ref: Mapped[str] = mapped_column(String(40), unique=True)                         # Telnyx's porting order id
+    status: Mapped[str] = mapped_column(String(40), default="")                       # Telnyx's own word
+    problems: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list)       # [{code, text, fixes, paper}]
+    problem_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    day_wished: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    day_confirmed: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    support_key: Mapped[str] = mapped_column(String(60), default="")
+    letter_ref: Mapped[str] = mapped_column(String(40), default="")                   # Telnyx's ids of the papers on this order
+    bill_ref: Mapped[str] = mapped_column(String(40), default="")
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))      # when it was last sent, before Telnyx was asked
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PortNumber(Base):
+    """A number of a transfer. `open`: its transfer isn't over for it; a number is in one open transfer at most (a unique index)."""
+    __tablename__ = "port_number"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    order_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    number: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(12), default="draft")
+    open: Mapped[bool] = mapped_column(Boolean, default=True)
+    arrived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint(_one_of("state", PORT_STATES), name="ck_port_number_state"),
+                      CheckConstraint("open = (state not in ('done', 'canceled'))", name="ck_port_number_open"),
+                      Index("uq_port_number_open", "number", unique=True, postgresql_where=text("open")))
+
+
+class PortDocument(Base):
+    """A paper of a transfer. The signed letter is kept here, sealed; of the bill only what it was: Telnyx has the file. A newer one doesn't replace the row: the letter that
+    was sent stays on record."""
+    __tablename__ = "port_document"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    kind: Mapped[str] = mapped_column(String(8))                                      # letter | bill
+    name: Mapped[str] = mapped_column(String(120), default="")
+    content_type: Mapped[str] = mapped_column(String(40))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    signed_on: Mapped[Optional[date]] = mapped_column(Date)                           # the date on the paper
+    sealed: Mapped[Optional[bytes]] = mapped_column(LargeBinary, deferred=True)
+    uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    uploaded_by_label: Mapped[str] = mapped_column(String(320), default="")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (CheckConstraint("kind in ('letter', 'bill')", name="ck_port_document_kind"),
+                      CheckConstraint("kind <> 'letter' OR (sealed IS NOT NULL AND signed_on IS NOT NULL)", name="ck_port_document_letter"))

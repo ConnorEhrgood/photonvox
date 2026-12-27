@@ -134,6 +134,11 @@ KINDS: Dict[str, Kind] = {
     "emergency_read_differs": Kind("staff", "photon", "error"),
     # Telnyx's prepaid balance is under CARRIER_LOW_BALANCE: Outbox._carrier, staff's own.
     "carrier_balance_low": Kind("staff", "carrier", "warning"),
+    # Numbers on their way in from another provider (docs/PORTING.md): Outbox._transfers, staff's own. Somebody refused something; the day is near and a number would ring
+    # nobody; the day has passed and the numbers aren't here.
+    "port_attention": Kind("staff", "carrier", "warning"),
+    "port_not_ready": Kind("staff", "photon", "error"),
+    "port_late": Kind("staff", "carrier", "error"),
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")
