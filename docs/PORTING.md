@@ -1,0 +1,153 @@
+# Moving numbers in from another provider (porting)
+
+Plan, written 2026-12-27. Connor asked for it on that day. Off by default: `NUMBER_TRANSFERS=on` switches it on. "Transfer" is the word people see; "port" is the word in the code.
+Telnyx's calls and field names are from its published API description (github.com/team-telnyx/openapi, `openapi/spec3.json`, read on 2026-12-27); where a guide says otherwise, the API description counts.
+Tried on 2026-12-27 in Telnyx's sandbox (`https://api-sandbox.telnyx.com/v2`: the same calls with the normal key, nothing bought or billed) with made-up numbers: check, create, look up by reference, papers, days, letter, comments. The sandbox
+has no customer records (404) and can differ from the real thing. Nothing has been tried against the real one.
+
+## What it does
+Photon staff move a customer's US local numbers from the old provider to Photon's Telnyx account, and see at every moment what is missing, what was refused and why, and on which day the numbers move.
+
+| Not in this version | Why |
+|---|---|
+| Toll-free numbers | another process at the carriers. Refused with that sentence |
+| Numbers Photon already holds through Hickory Telephone | they are in use here; changing their carrier needs a plan of its own. Refused |
+| Customers starting a transfer themselves | later. They see the state and the day on their Numbers page |
+| Starting the move by hand on the day (Telnyx's "on-demand", FastPort only) | the numbers move by themselves at the confirmed time; that is Telnyx's default for every order |
+| Telnyx's webhooks | the worker reads the orders, as it does for number orders. No open address, no signature to get wrong |
+
+## The one rule that keeps calls working
+**A number must ring something here before the day it moves.** Calls arrive from the first minute, and a number that isn't in the published phone system rings nobody.
+So a number gets a `held_number` row when the transfer is started: carrier `telnyx`, the customer's organization, and the new state **`porting`**.
+
+| | `porting` | `active` |
+|---|---|---|
+| In the phone system as an incoming number, published | yes | yes |
+| Caller ID of a site or a user | **no**: a carrier only signs numbers it holds | yes |
+| A site's 911 number, or the second way out | **no**: the 911 address can only be registered once the number is here | yes, once registered |
+
+`app/carrier/gate.py` already takes `active` numbers only for the second and third row, and `service.context` takes every held number for the first. The words of the refusal get their own sentence: "(724) 555-0100 is still with the
+old provider. It can be used for calls out and for 911 once it has moved."
+Until then the customer's sites call out, and call 911, with a number bought from Telnyx, registered at the site's address (docs/TELNYX.md). **Nothing switches a site's 911 number by itself after the move**: staff register the moved number, then
+change it in the phone system and publish.
+
+## Steps, as staff see them (Platform, Transfers)
+1. **Numbers.** Choose the customer, paste the numbers. Telnyx says for each whether it can be moved (`POST /portability_checks`). One that can't is named with Telnyx's reason, and nothing is started.
+2. **The old provider's record.** Name on the account, who may sign, main billing number, account number, PIN if they use one, service address, and whether all of the account's numbers move or only these. "Get the record" asks the old
+   provider through Telnyx where that is possible (`/porting/customer_service_records`), only after "The customer agreed that Photon may ask for it" is ticked. Most refusals are a name or an address that differs from this record.
+3. **Papers.** Download the letter of authorization, already filled in (`loa_template`); the customer signs it; upload it with its date, and the latest bill.
+4. **The day.** Only the days Telnyx offers (`allowed_foc_windows`).
+5. **Send it.** The page lists what is still missing. Only a platform administrator can send or cancel.
+6. **Then:** waiting, needs attention (with the field to correct), day confirmed, moving, moved.
+
+**The checklist** stays on the page until the end, each line checked by PhotonVox and not by hand:
+every number is in the published phone system and rings something; the engine has the Telnyx gateway; each site has a registered 911 number that isn't one of these; the letter is not older than 60 days on the day it is sent (47 CFR 64.1130(j));
+and, always shown: "The customer must not cancel the old service before the numbers have moved: they would be lost."
+
+## What Telnyx and the rules ask (read 2026-12-27; each in the page's words where staff need it)
+| | |
+|---|---|
+| Cost | $0 for US numbers. After the move $1 a month for a number and $1.50 for its 911. Telnyx's price list also has fees of $25 to $50 for a canceled, changed or refused order and doesn't say whether they apply here: **ask Telnyx** |
+| How long | a simple one about 7 business days, any other 15 or more. Monday to Friday only. A day is a wish until the old provider has confirmed it |
+| The letter | every number, the name, the service address, signed by the person the old provider knows. Telnyx takes it up to 90 days old; the order must go out within 60 days of it (47 CFR 64.1130(j)): we take **60**. An electronic signature is fine |
+| The bill | from the old provider, not older than 30 days, with the numbers on it (else a second page that shows them) |
+| The address | Telnyx's texts say "service address" in one place and "billing address" in another. What counts is the old provider's record: the page says "exactly as in the old provider's record" |
+| Only some of the account's numbers | when the main billing number moves, one that stays must become the new one: asked for, and refused when it is one of the moving ones |
+| Change the day | at least 72 hours before |
+| Cancel | not in the last 48 hours: then only by phone with Telnyx. The page says so and refuses |
+| Not answered | a refusal nobody corrects within 14 days ends the transfer; a draft is deleted after 30 days. The page shows both days |
+| 911 with the move | the order can carry an emergency address, but Telnyx doesn't say that this registers 911. **Never relied on**: registered as any other number once it is here |
+
+## States
+| PhotonVox (`port_request.state`) | Telnyx (`status.value` of its orders) |
+|---|---|
+| `draft` | `draft` |
+| `waiting` | `in-process`, `submitted` |
+| `attention` | `exception` in any order |
+| `confirmed` | `foc-date-confirmed` in all that are still open |
+| `moving` | `activation-in-progress` in any |
+| `done` | `ported` in all that were not canceled |
+| `canceling` | `cancel-pending` |
+| `canceled` | `cancelled` in all |
+
+A request can become **several orders** at Telnyx (`POST /porting_orders` answers a list: by old provider and area). The request's state is the worst of theirs, in this order: attention, moving, canceling, waiting, confirmed, draft, done, canceled.
+A status or an exception code nobody knows is shown as it came, as `attention`, never dropped.
+
+## Data (migration 0035, expand only)
+- `held_number.state` also allows `porting`. The version before knows only `active` as usable, so after a way back these numbers stay unusable for 911 and caller ID, and the document that names them stays valid.
+- `port_request`: id, tenant_id, state, the holder's details (**account number and PIN sealed**, never returned: the page gets "ends in 1234" and "set"), full or partial, the wished day, the letter's date, who and when, `checked_at`, `error`.
+- `port_order`: Telnyx's order id, request, status, details (codes, their sentence, the fields to correct), the wished and the confirmed time, support key.
+- `port_number`: number (unique among open requests), request, order, state.
+- `port_document`: request, kind (`letter`, `bill`), Telnyx's document id, sha256, size, name, when, who. **The signed letter is kept, sealed** (two years at least: 47 CFR 64.1120(a)(1)(ii)); the bill isn't kept here, only Telnyx gets it.
+- No privilege for the API's role on any of them: every route opens a system session. The customer's route returns numbers, state and day, nothing else.
+- The PIN is deleted when the request is done or canceled; the account number then too.
+
+## Rules (critical modules, 100% branch coverage)
+1. **Never twice.** The request is committed before Telnyx is asked, `customer_reference` is `photonvox:<request id>`. A POST whose answer was lost is looked up by that reference (`GET /porting_orders`, `filter[customer_reference]`), never sent again.
+2. A document must be linked to its order within 30 minutes or Telnyx deletes it, so uploading and linking are one request of ours. PDF, JPEG or PNG by their first bytes, 5 MB at most.
+3. Sending needs the platform administrator, `confirm=<number of numbers>`, a complete checklist of papers and details, and a validated customer (never a demo organization, never a simulated engine).
+4. The checklist's phone system lines don't stop the sending (the day is weeks off) but they are an alert to staff from three days before the day until they are right.
+5. When Telnyx says `ported`, the number is read on the account (`find_number`), put on our connection if it isn't, and only then the row becomes `active` with its id. Audited `number.ported_in`. A number of the order that isn't on the account keeps `porting`, and staff are told.
+6. Canceled: a number that no phone system names loses its row; one that is named becomes `failed` with "The transfer was canceled. Take the number out of the phone system, then remove it here."
+7. No name, address, account number, PIN or file in a log line or an audit row. Telnyx's sentences go through `quotable`.
+8. The worker reads open orders every 15 minutes, and every 2 minutes from an hour before the confirmed time until the numbers are here. Same time limits, pauses and key probe as the number sweep, which goes first.
+
+## Alerts (Photon's own staff address, as the other carrier alerts)
+- `port_attention`: Telnyx or the old provider refused something. Customer, numbers' count, the reason. Closes when it is corrected.
+- `port_not_ready`: three days or less before the day, a number isn't in the published phone system. "Calls to it would reach nobody."
+- `port_late`: two hours after the confirmed time the numbers aren't here.
+The day's confirmation and the end are on the page; mails to customers are not part of this (new mails to customers need Connor's yes).
+
+## API
+Staff (`platform_admin`; `submit` and `cancel`: `administrator`), 404 while the switch is off:
+```
+GET    /platform/transfers                        the list, open ones first
+POST   /platform/transfers/check                  {numbers}  ->  [{number, portable, reason}]
+POST   /platform/transfers                        {tenant_id, numbers, note}  ->  201 the transfer
+GET    /platform/transfers/{id}                   the transfer, its orders, checklist and comments
+PATCH  /platform/transfers/{id}                   {holder?, scope?, day?, note?}; to Telnyx in the same request
+POST   /platform/transfers/{id}/record            {customer_agreed: true}  ->  202; the answer is in the transfer
+GET    /platform/transfers/{id}/letter            the letter to sign (PDF from Telnyx)
+PUT    /platform/transfers/{id}/papers/{kind}     the file as the body; ?name=&signed_on=
+GET    /platform/transfers/{id}/papers/letter     the signed letter back (audited)
+GET    /platform/transfers/{id}/days              the days Telnyx offers
+POST   /platform/transfers/{id}/submit            ?confirm=<how many numbers>
+POST   /platform/transfers/{id}/cancel            ?confirm=<how many numbers>
+POST   /platform/transfers/{id}/comments          {text}: to Telnyx's porting team
+POST   /platform/transfers/{id}/refresh
+GET    /tenants/{tenant_id}/transfers             customers: [{numbers, state, day}]
+```
+
+### The transfer, as staff's page gets it
+```json
+{
+  "id": "uuid", "tenant_id": "uuid", "organization": "Example Bakery", "state": "attention", "note": "",
+  "created_at": "iso", "created_by": "Pat Example", "submitted_at": "iso or null", "checked_at": "iso or null", "error": "",
+  "numbers": [{"number": "+17245550142", "state": "attention", "order_id": "uuid"}],
+  "holder": {"name": "Example Bakery LLC", "signer": "Pat Example", "billing_number": "+17245550142", "account_number": {"set": true, "ends_in": "1234"}, "pin": {"set": false},
+             "address": {"street": "1 Example St", "unit": "", "city": "Washington", "state": "PA", "zip": "15301"}},
+  "scope": {"type": "partial", "rest": "keep", "new_billing_number": "+17245550150"},
+  "record": {"state": "none | asked | got | failed", "asked_at": null, "detail": "", "holder": null},
+  "papers": {"letter": {"name": "letter.pdf", "size": 48211, "signed_on": "2026-12-20", "uploaded_at": "iso", "too_old_on": "2027-02-18"}, "bill": null},
+  "day": {"wished": "iso or null", "confirmed": "iso or null", "change_until": "iso or null", "cancel_until": "iso or null"},
+  "orders": [{"id": "uuid", "state": "attention", "telnyx_status": "exception", "support_key": "sr_1", "count": 1,
+              "problems": [{"code": "ENTITY_NAME_MISMATCH", "text": "Telnyx's sentence", "fix": "holder.name", "paper": null, "ends_on": "2027-01-10"}]}],
+  "missing": [{"what": "papers.bill", "text": "Upload the latest bill from the old provider."}],
+  "checklist": [{"key": "rings", "ok": false, "text": "(724) 555-0142 isn't in the published phone system: calls to it would reach nobody.", "link": "numbers"}],
+  "comments": [{"at": "iso", "from": "photon | telnyx", "text": "..."}],
+  "can": {"edit": true, "submit": false, "cancel": true, "why_not_submit": "Upload the latest bill first."}
+}
+```
+The list has `id, tenant_id, organization, state, count, first_number, day, created_at, checked_at`, and for one that needs attention its first problem's `text`.
+`fix` is one of our own field names (`holder.name`, `holder.signer`, `holder.billing_number`, `holder.account_number`, `holder.pin`, `holder.address`, `scope`, `day`), from Telnyx's `remediation.fields`; `paper` is `letter` or `bill`; both null: the text alone.
+Refusals are `{"code", "detail"}` as everywhere; `detail` is the sentence the page shows.
+
+## Trying it
+1. Everything against the fake (`tests/fake_telnyx.py` grows the calls above, with lost answers, splits, each kind of exception, a late number); then the same client once against Telnyx's sandbox, by hand.
+2. **One real number, with Connor's yes for it:** a number of Photon's own at another provider (voip.ms), from the check to the move. A draft costs nothing and can be deleted; sending is the real thing.
+3. Only then a customer.
+
+## For Connor
+- **To ask Telnyx (porting@telnyx.com), before the first real one:** do the fees for canceled, changed and refused orders apply to moving numbers in; what does asking for a customer's record cost, and what consent does it need; does the order's
+  emergency address register 911 by itself.
+- The letter is Telnyx's own form. An attorney should read it once: which company it names, and whether Photon must be on it (docs/MOVE-OVER.md, part 8).
