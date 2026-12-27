@@ -37,6 +37,8 @@ POLLS, POLL_WAIT_S = 4, 2.0                     # an order is looked at this man
 client_factory: Callable[[str], TelnyxClient] = TelnyxClient
 
 
+# Telnyx's words for a number that it lists while another provider has it: on its way here, a move here that failed, or gone to somebody else (docs/PORTING.md).
+ELSEWHERE = frozenset({"port-pending", "port-failed", "ported-out"})
 ON_ITS_WAY = "This number is on its way here from another provider. It changes only through its transfer (Platform, Transfers)."
 
 
@@ -174,7 +176,7 @@ def resolve_order(s: Session, client: TelnyxClient, conn: CarrierConnection, row
         if order.status != "success":
             return "ordering"
     account = client.find_number(row.number)
-    if account is None:
+    if account is None or account.status in ELSEWHERE:
         return "ordering"
     if account.connection_id != conn.connection_id:
         client.set_connection(account.id, conn.connection_id)
@@ -193,6 +195,8 @@ def adopt(s: Session, who: Actor, conn: CarrierConnection, client: TelnyxClient,
     another connection is a live number somebody else uses and is refused (409 on_other_connection): it is never moved from here."""
     if account.connection_id not in ("", conn.connection_id):
         raise CarrierError(409, "on_other_connection", "That number is in use on another Telnyx connection. Move it in Telnyx first if it should be used here.")
+    if account.status in ELSEWHERE:
+        raise CarrierError(409, "not_in_service", "Telnyx lists that number, but another provider has it, so it can't be used here. Move it in with a transfer (Platform, Transfers).")
     if account.connection_id != conn.connection_id:
         client.set_connection(account.id, conn.connection_id)
     row = HeldNumber(number=account.number, tenant_id=tenant_id, carrier=PROVIDER, note=note, state="active", provider_ref=account.id,

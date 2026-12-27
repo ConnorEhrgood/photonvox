@@ -103,7 +103,10 @@ def adopt_number(s: Session, number: str, client_for: Callable[[str], TelnyxClie
         raise SystemExit("that number is not on Photon's Telnyx account (an order is placed in Platform, Number stock)")
     if account.connection_id != conn.connection_id:
         raise SystemExit("it is on another Telnyx connection; move it in Telnyx first")
-    row = service.adopt(s, WHO, conn, client, account, None, "")
+    try:
+        row = service.adopt(s, WHO, conn, client, account, None, "")
+    except service.CarrierError as e:
+        raise SystemExit(e.body["detail"]) from None
     return {"number": number, "state": row.state, "provider_ref_set": bool(row.provider_ref), "adopted": True}
 
 
