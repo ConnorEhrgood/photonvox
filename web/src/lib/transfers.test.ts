@@ -4,7 +4,7 @@ import type { TransferState } from '../api/transfers'
 import { order, SAMPLES, transfer } from '../test/transfers'
 import {
   customerWords, dateWords, dayAndZone, dayText, dayWords, differences, fieldsOf, fileProblem, hasWords, headline, isGone, numbersOf, numbersWords, placeOf, readNumbers, shortName, sizeWords, STATE, stateOf,
-  storedWords, unsure, withoutSecrets, words, zoneWords,
+  storedWords, unsure, withoutSecrets, words, zoneWords, plainly,
 } from './transfers'
 
 const NY = 'America/New_York'
@@ -108,6 +108,16 @@ describe('where things are corrected', () => {
     expect(placeOf(null, 'bill')).toEqual({ id: 'pv-tr-papers-bill', words: 'the bill' })
     expect(placeOf('orders')).toBeNull()
     expect(placeOf(null)).toBeNull()
+  })
+  it('the common refusals in plain words: short, and without the trade’s', () => {
+    for (const code of ['ENTITY_NAME_MISMATCH', 'LOCATION_MISMATCH', 'ACCOUNT_NUMBER_MISMATCH', 'PASSCODE_PIN_INVALID', 'AUTH_PERSON_MISMATCH', 'INVALID_OR_MISSING_INVOICE', 'INVALID_OR_MISSING_LOA', 'BTN_ATN_MISMATCH', 'PHONE_NUMBER_MISMATCH',
+      'ALL_DATA_MISMATCH', 'POSTAL_CODE_MISMATCH', 'UNAUTHORIZED_PERSON_SIGNATURE', 'INVALID_SIGNATURE_ON_THE_LOA', 'INCORRECT_LOA_TEMPLATE', 'DOCUMENT_BLOCKED', 'MAIN_BTN_PORTING', 'STRANDED_SERVICES_NEED_NEW_BTN',
+      'NUMBER_HAS_ASSOCIATED_SERVICES', 'TNS_ON_MULTIPLE_ACCOUNTS', 'TN_DISCONNECTED', 'TN_BUILD_CONFLICT', 'PHONE_NUMBER_NOT_PORTABLE', 'RATE_CENTER_NOT_PORTABLE', 'FOC_REJECTED', 'FOC_EXPIRED', 'LSR_PENDING', 'OSP_IRRESPONSIVE']) {
+      expect(plainly(code), code).toMatch(/^[A-Z].{20,130}\.$/)
+      expect(plainly(code), code).not.toMatch(TRADE)
+      expect(plainly(code), code).not.toMatch(/carrier|invoice|entity|mismatch/i)
+    }
+    expect(plainly('SOMETHING_NEW')).toBeNull()
   })
   it('compares with the old provider’s record: capitals are no difference, a street is', () => {
     const t = SAMPLES.attention

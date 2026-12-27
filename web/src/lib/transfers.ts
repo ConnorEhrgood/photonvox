@@ -1,5 +1,5 @@
 import { ApiError } from '../api/client'
-import type { HolderAddress, PaperKind, RecordHolder, Stored, Transfer, TransferState } from '../api/transfers'
+import type { HolderAddress, PaperKind, RecordHolder, Stored, Transfer, TransferOrder, TransferState } from '../api/transfers'
 import { phone, plural } from './format'
 
 // Moving numbers in from another provider (docs/PORTING.md): the words, the numbers somebody pastes, the days, and where on the page each thing is corrected.
@@ -22,6 +22,20 @@ export const STATE: Record<TransferState, { tone: Tone; label: string }> = {
 /** A state this page doesn't know (a newer API's) is shown as it came. */
 export const stateOf = (s: TransferState): { tone: Tone; label: string } => STATE[s] ?? { tone: 'warning', label: String(s) }
 export const isOver = (s: TransferState): boolean => s === 'done' || s === 'canceled'
+/** Whether a part is ours to correct and to send: a draft, or one that was refused (Telnyx's words; the API sends no other). */
+export const waitsForUs = (o: TransferOrder): boolean => o.telnyx_status === 'draft' || o.telnyx_status === 'exception'
+
+/** The numbers that stand elsewhere than the transfer as a whole, which is only as far as the worst of its parts: some may move on a confirmed day while another was refused. */
+export function apart(t: Pick<Transfer, 'state' | 'numbers' | 'orders'>): { state: TransferState; day: string | null; numbers: string[] }[] {
+  const groups = new Map<string, { state: TransferState; day: string | null; numbers: string[] }>()
+  for (const n of t.numbers) {
+    if (n.state === t.state) continue
+    const day = n.state === 'confirmed' ? t.orders.find((o) => o.id === n.order_id)?.confirmed ?? null : null
+    const key = `${n.state} ${day}`
+    groups.set(key, { state: n.state, day, numbers: [...(groups.get(key)?.numbers ?? []), n.number] })
+  }
+  return [...groups.values()]
+}
 
 // ---- days ----
 
@@ -66,7 +80,11 @@ export function headline(t: Pick<Transfer, 'state' | 'day' | 'orders' | 'numbers
       if (new Date(at) < now) return `The ${several ? 'first ' : ''}${many('number was', 'numbers were')} due to move on ${dayAndZone(at, tz, now)}. Telnyx doesn’t say yet that ${many('it', 'they')} moved.`
       return several ? `The first numbers move on ${dayAndZone(at, tz, now)}. The others follow, each on its own day.` : `The ${many('number moves', 'numbers move')} on ${dayAndZone(at, tz, now)}.`
     case 'moving': return `The ${many('number is', 'numbers are')} moving now.`
-    case 'done': return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The number${one ? '' : 's'} moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : `The ${many('number has', 'numbers have')} moved.`
+    case 'done': {
+      const stayed = t.numbers.filter((n) => n.state === 'canceled').length
+      if (stayed) return `${plural(t.numbers.length - stayed, 'number')} moved. ${stayed === 1 ? 'One was canceled and stays' : `${stayed} were canceled and stay`} with the old provider.`
+      return at && new Set(t.orders.map((o) => o.confirmed).filter(Boolean)).size < 2 ? `The number${one ? '' : 's'} moved on ${dayWords(at, tz, now).split(', at ')[0]}.` : `The ${many('number has', 'numbers have')} moved.`
+    }
     case 'canceling': return 'Being canceled. It counts once the old provider has agreed.'
     case 'canceled': return `Canceled. The ${many('number stays', 'numbers stay')} with the old provider.`
     default: return `Telnyx’s word for where it stands: “${String(t.state)}”.`
@@ -133,6 +151,38 @@ export function placeOf(what: string | null | undefined, paper?: PaperKind | nul
   const hit = PLACES[paper ? `papers.${paper}` : what ?? ''] ?? (what?.startsWith('holder.address') ? PLACES['holder.address'] : undefined)
   return hit ? { id: hit[0], words: hit[1] } : null
 }
+
+// Why an order was refused, by Telnyx's code for it (`GET /porting_orders/exception_types` explains them). Its own sentences are the trade's ("does not match that on the CSR"):
+// they are shown behind ours, and alone for a code that isn't here.
+const BECAUSE: [string, string][] = [
+  ['ENTITY_NAME_MISMATCH', 'The old provider has another name for this account. Write it exactly as on their bill.'],
+  ['AUTH_PERSON_MISMATCH', 'The old provider doesn’t know this person as somebody who may sign. Ask the customer who may.'],
+  ['UNAUTHORIZED_PERSON_SIGNATURE', 'The person who signed the letter may not sign for this account. Somebody the old provider knows has to sign it.'],
+  ['LOCATION_MISMATCH', 'The old provider has another address for this account. It can differ from the one on the bill: the customer can ask them.'],
+  ['POSTAL_CODE_MISMATCH', 'The old provider has another ZIP code for this account. Compare it with their bill.'],
+  ['ACCOUNT_NUMBER_MISMATCH ACCOUNT_NUMBER_MISMATCH_OR_MISSING ACCOUNT_NUMBER_REQUIRED', 'The account number is wrong or missing. Copy it from the latest bill.'],
+  ['PASSCODE_PIN_INVALID J2_PASSCODE_PIN_INVALID', 'The PIN is wrong or missing. The customer gets it from the old provider.'],
+  ['BTN_ATN_MISMATCH', 'The main billing number or the account number isn’t the one the old provider has. Both are often at the top of the bill.'],
+  ['ALL_DATA_MISMATCH', 'More than one detail differs from the old provider’s record. Compare every field with the latest bill.'],
+  ['INVALID_OR_MISSING_INVOICE', 'The bill wasn’t accepted. Upload the latest one, not older than 30 days, with the numbers on it.'],
+  ['INVALID_OR_MISSING_LOA DOCUMENT_BLOCKED LOA_ILLEGIBLE', 'The letter wasn’t accepted. Download it here again, have it signed, and upload every page, clearly scanned.'],
+  ['INCORRECT_LOA_TEMPLATE', 'The old provider wants this letter on a form of its own. The customer gets it from them. Upload that one, signed.'],
+  ['INVALID_SIGNATURE_ON_THE_LOA', 'The signature on the letter wasn’t accepted. Have the letter signed and dated again, then upload it.'],
+  ['PHONE_NUMBER_MISMATCH', 'A number isn’t on this account at the old provider. Compare the numbers with the bill.'],
+  ['TNS_ON_MULTIPLE_ACCOUNTS', 'The numbers are on more than one account at the old provider. Each account needs a transfer of its own.'],
+  ['TN_DISCONNECTED', 'A number isn’t in service at the old provider any more. The customer has to have it turned on again first.'],
+  ['MAIN_BTN_PORTING', 'The main billing number moves too. If others stay, say which one takes its place. If none does, ask Telnyx’s team below.'],
+  ['STRANDED_SERVICES_NEED_NEW_BTN', 'Other services stay on the account and need a new main billing number. Say which number that is.'],
+  ['NUMBER_HAS_ASSOCIATED_SERVICES PHONE_NUMBER_HAS_SPECIAL_FEATURE', 'The old provider has another service on one of these numbers, often the internet. The customer has to have it taken off first.'],
+  ['FOC_REJECTED', 'The old provider turned this day down. Choose another one, or ask Telnyx’s team below.'],
+  ['FOC_EXPIRED', 'The day has passed. Choose another one.'],
+  ['PHONE_NUMBER_NOT_PORTABLE RATE_CENTER_NOT_PORTABLE', 'Telnyx can’t take over one or more of these numbers. Ask Telnyx’s team below which ones.'],
+  ['TN_BUILD_CONFLICT', 'Another account at Telnyx already has one of these numbers. Ask Telnyx’s team below.'],
+  ['LSR_PENDING OSP_IRRESPONSIVE LOSING_CARRIER_OUTAGE ORDER_REFLOW', 'The old provider hasn’t answered yet. There is nothing to correct: wait, or ask Telnyx’s team below.'],
+]
+const PLAIN = new Map(BECAUSE.flatMap(([codes, text]) => codes.split(' ').map((c): [string, string] => [c, text])))
+/** Why it was refused, in plain words; null for a code nobody wrote a sentence for. */
+export const plainly = (code: string): string | null => PLAIN.get(code) ?? null
 
 /** The transfer's values as the page's fields hold them. A stored secret is only what is known about it, never the thing itself. */
 export function fieldsOf(t: Transfer): Record<FieldKey, string> {

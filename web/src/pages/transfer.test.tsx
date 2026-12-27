@@ -35,11 +35,13 @@ describe('one transfer: where it stands', () => {
     expect(stands()).toHaveTextContent('Something was refused. Correct it below.')
     expect(top.getByText(DONT_CANCEL)).toBeInTheDocument()
     expect(top.getByText('If nothing is corrected by January 10, Telnyx ends the transfer.')).toBeInTheDocument()
-    expect(top.getByText(/^You asked for Tuesday, January 5/)).toHaveTextContent('You asked for Tuesday, January 5, at 10:00 AM (Eastern Time). That is a wish until the old provider confirms a day.')
+    expect(top.getByText('Day confirmed').closest('li')).toHaveTextContent('Day confirmed (412) 555-0143 moves on Tuesday, January 5, at 10:00 AM (Eastern Time)')
+    expect(top.getByText(/^For the rest, you asked for Tuesday, January 5/)).toHaveTextContent('That is a wish until the old provider confirms a day.')
+    expect(section('4. The day').getByText('Confirmed').closest('p')).toHaveTextContent('Confirmed Tuesday, January 5, at 10:00 AM (Eastern Time), for (412) 555-0143')
     // only the part it is about
     expect(top.getAllByText(/^For \(724\) 555-0142\.$/)).toHaveLength(2)
     const name = screen.getByLabelText('Name on the account')
-    expect(name).toHaveAccessibleDescription(/Refused\. Telnyx says: “The person or company name does not match/)
+    expect(name).toHaveAccessibleDescription(/Refused\. The old provider has another name for this account\. Write it exactly as on their bill\. Telnyx says: “The person or company name does not match/)
     expect(name).toBeInvalid()
     await userEvent.click(top.getByRole('button', { name: 'Go to the name on the account' }))
     expect(name).toHaveFocus()
@@ -61,7 +63,7 @@ describe('one transfer: where it stands', () => {
     expect(top.getByRole('heading', { name: 'Still missing' })).toBeInTheDocument()
     expect(top.getByText('A transfer that isn’t sent by January 26 is deleted.')).toBeInTheDocument()
     expect(top.getAllByRole('button').map((b) => b.textContent)).toEqual(['Go to the name on the account', 'Go to the bill', 'Ask Telnyx now'])      // nowhere to go for the third
-    expect(top.getByText('Nothing heard from Telnyx yet.')).toBeInTheDocument()
+    expect(top.getByText('Telnyx has this draft.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toHaveAccessibleDescription('Fill in the name on the old provider\'s account.')
     const check = section('Ready for the day?')
@@ -88,6 +90,15 @@ describe('one transfer: where it stands', () => {
     }
   })
 
+  it('one part moved and the other was canceled: neither the sentence nor the warning passes over the number that stays behind', async () => {
+    const parts = { orders: [order('done', { count: 1, confirmed: '2027-01-05T15:00:00+00:00' }), order('canceled', { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: 'done' as const, order_id: 'o1' }, { number: '+14125550143', state: 'canceled' as const, order_id: 'o2' }] }
+    open(transfer('done', { ...parts, day: { confirmed: '2027-01-05T15:00:00+00:00' } }))
+    await ready()
+    expect(stands()).toHaveTextContent('1 number moved. One was canceled and stays with the old provider.')
+    expect(section('Where it stands').getByText('Canceled').closest('li')).toHaveTextContent('Canceled (412) 555-0143 It is lost if the customer cancels the old service.')
+  })
+
   it('the numbers by state once they differ, folded when there are many', async () => {
     const many = Array.from({ length: 200 }, (_, i) => ({ number: `+1724555${1000 + i}`, state: (i < 3 ? 'done' : 'moving') as TransferState, order_id: 'o1' }))
     open(transfer('moving', { numbers: many }))
@@ -99,24 +110,47 @@ describe('one transfer: where it stands', () => {
     expect(s.getAllByRole('listitem').length).toBeGreaterThanOrEqual(3)
   })
 
+  it('a reason nobody wrote a plain sentence for is Telnyx’s alone', async () => {
+    open(transfer('attention', { orders: [order('attention', { problems: [{ code: 'SOMETHING_NEW', text: 'The LSR was not processed.', fix: null, paper: null }] })] }))
+    await ready()
+    expect(section('Where it stands').getByRole('heading', { name: 'To correct' }).nextSibling).toHaveTextContent(/^Telnyx says: “The LSR was not processed\.”$/)
+  })
+
   it('a status nobody knows is shown as Telnyx’s word, and an error of theirs in its sentence', async () => {
-    open(transfer('attention', { orders: [order('attention', { telnyx_status: 'on-hold' })], error: 'The day wasn’t taken.', can: { submit: false } }))
+    open(transfer('attention', { orders: [order('attention', { telnyx_status: 'on-hold' })], error: 'Telnyx may not have canceled all of it: look again in a few minutes.', can: { submit: false } }))
     await ready()
     expect(screen.getByText(/Telnyx says: “on-hold”/)).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Telnyx didn’t take the last change: The day wasn’t taken.')
+    expect(screen.getByRole('alert').textContent).toBe('Telnyx may not have canceled all of it: look again in a few minutes.')                // the API's sentence alone: it isn't always about a change
     expect(screen.getByRole('button', { name: 'Send it again' })).toHaveAccessibleDescription('It can’t be sent now.')
   })
 
   it('once moved it says what is left to do by hand; the deleted account number and PIN aren’t called “not set”', async () => {
-    open(transfer('done', { holder: { ...SAMPLES.attention.holder, account_number: { set: false }, pin: { set: false } }, papers: { letter: SAMPLES.attention.papers.letter, bill: null } }))
+    open(transfer('done', { holder: { ...SAMPLES.attention.holder, account_number: { set: false }, pin: { set: false } }, papers: { letter: SAMPLES.attention.papers.letter, bill: null }, checklist: SAMPLES.attention.checklist.map((c) => ({ ...c, ok: true })) }))
     await ready()
-    expect(screen.getByText(/Now register each number for 911/)).toHaveTextContent('publish. Nothing does that by itself.')
+    expect(screen.getByText(/A number that has moved can be shown on calls now/)).toHaveTextContent('For 911, first register the number under Number stock, then choose it as the site’s 911 number. Then publish. Nothing does that by itself.')
     expect(section(RECORD).queryByText('PIN')).toBeNull()
     expect(section(RECORD).getByText('Example Bakery LLC')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Cancel|Save|Upload|Ask Telnyx|Send/ })).toBeNull()
     expect(section('Note').getByText('Moves with the new phones')).toBeInTheDocument()
-    for (const name of ['4. The day', '5. Sent', 'Ready for the day?']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
+    for (const name of ['4. The day', '5. Sent', 'Ready for the day?', 'Calls don’t ring yet']) expect(screen.queryByRole('region', { name })).toBeNull()                 // that is all behind them
     expect(within(screen.getByRole('group', { name: 'Latest bill' })).getByText('None.')).toBeInTheDocument()
+  })
+
+  it('moved, and nobody put them into the phone system: that is said first, with the way there', async () => {
+    open(transfer('done', { checklist: SAMPLES.attention.checklist.map((c) => ({ ...c, ok: c.key !== 'rings' && c.key !== 'letter' })) }), {}, THEIR_STAFF)
+    await ready()
+    const calls = section('Calls don’t ring yet')
+    expect(calls.getAllByRole('listitem')).toHaveLength(1)                                           // the letter is behind them
+    expect(calls.getByRole('listitem')).toHaveTextContent('calls to it would reach nobody.')
+    expect(calls.getByRole('link', { name: 'Go to their numbers' })).toHaveAttribute('href', '/org/example-bakery/numbers')
+  })
+
+  it('a draft Telnyx never confirmed: nothing is said of a day it can’t have yet', async () => {
+    open(transfer('draft', { orders: [], checked_at: null, day: { wished: null }, can: { edit_day: false } }))
+    await ready()
+    expect(screen.getByText('Nothing heard from Telnyx yet.')).toBeInTheDocument()
+    expect(section('4. The day').getByText('Telnyx offers its days once it has this transfer.')).toBeInTheDocument()
+    expect(section('4. The day').queryByText(/No day was asked for|can’t be changed/)).toBeNull()
   })
 
   it('switched off: no such page; a wrong address says so; a failure can be tried again', async () => {
@@ -167,6 +201,9 @@ describe('one transfer: the record', () => {
     expect(saveIn(RECORD)).toBeDisabled()
     expect(billing).toHaveValue('(724) 555-0143')
     expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeEnabled()
+    await userEvent.type(street, ' 2')
+    expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
+    expect(section(RECORD).queryByText('Saved.')).toBeNull()                                               // that was about what was there before
   })
 
   it('a failed save loses nothing, and a reading in between fills in only the fields nobody touched', async () => {
@@ -192,6 +229,26 @@ describe('one transfer: the record', () => {
     await user.click(saveIn(RECORD))
     expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
     expect(server.t.holder.signer).toBe('Somebody Else')
+  })
+
+  it('what was typed is still there after a look at another page, and is never stored', async () => {
+    open(transfer('draft'), { 'GET /platform/transfers': [{ ...SAMPLES.list[0], id: ID, organization: 'Example Bakery' }] })
+    await ready()
+    await userEvent.type(screen.getByLabelText('PIN'), '86421')
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(screen.getByRole('link', { name: 'All transfers' }))
+    const back = await screen.findByRole('link', { name: 'Example Bakery' })
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toMatch(/86421|Pat Example/)
+    await userEvent.click(back)
+    await ready()
+    expect(screen.getByLabelText('Who may sign')).toHaveValue('Pat Example Jr')
+    expect(screen.getByLabelText('PIN')).toHaveValue('86421')
+    expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
+    await userEvent.click(section(RECORD).getByRole('button', { name: 'Undo' }))
+    await userEvent.click(screen.getByRole('link', { name: 'All transfers' }))
+    await userEvent.click(await screen.findByRole('link', { name: 'Example Bakery' }))
+    await ready()
+    expect(screen.getByLabelText('Who may sign')).toHaveValue('Pat Example')
   })
 
   it('two people at the same field: the later save stops, shows the other’s words, and asks which to keep', async () => {
@@ -360,12 +417,24 @@ describe('one transfer: the record', () => {
 
   it('saved here and not taken by Telnyx is said as both', async () => {
     const t = transfer('draft')
-    open(t, { [`PATCH ${PATH}`]: { ...t, holder: { ...t.holder, signer: 'Pat Example Jr' }, error: 'Telnyx is not answering right now.' } })
+    open(t, { [`PATCH ${PATH}`]: { ...t, holder: { ...t.holder, signer: 'Pat Example Jr' }, error: 'Saved here, but not at Telnyx yet: Telnyx is not answering right now.' } })
     await ready()
     await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
     await userEvent.click(saveIn(RECORD))
-    expect(await section(RECORD).findByRole('alert')).toHaveTextContent('Saved here, but Telnyx didn’t take it: Telnyx is not answering right now.')
+    expect((await section(RECORD).findByRole('alert')).textContent).toBe('Saved here, but not at Telnyx yet: Telnyx is not answering right now.')
     expect(saveIn(RECORD)).toBeDisabled()
+  })
+
+  it('an error that stands isn’t blamed on what was just saved, uploaded or noted', async () => {
+    const t = transfer('draft', { error: 'Telnyx didn’t take 1 of 2 orders.' })
+    open(t, { [`PATCH ${PATH}`]: (sent: { note?: string }) => ({ ...t, ...(sent.note ? { note: sent.note } : { holder: { ...t.holder, signer: 'Pat Example Jr' } }) }) })
+    await ready()
+    await userEvent.type(screen.getByLabelText('For Photon’s staff only'), '!')
+    await userEvent.click(saveIn('Note'))
+    expect(await section('Note').findByText('Saved.')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(saveIn(RECORD))
+    expect((await section(RECORD).findByRole('alert')).textContent).toBe('Saved here. Telnyx didn’t take 1 of 2 orders.')
   })
 
   it('closing the tab asks first while something isn’t saved, and a file dropped beside its place opens nothing', async () => {
@@ -422,7 +491,7 @@ describe('one transfer: the old provider’s own record', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Use theirs: Street' }))
     expect(screen.getByLabelText('Street')).toHaveValue('1 EXAMPLE STREET')
     expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
-    expect(screen.getByText(/agrees with the old provider’s record/)).toBeInTheDocument()
+    expect(screen.getByText(/agrees with the old provider’s record/)).toHaveTextContent('Of the account number only the end is known here: compare the rest with the bill.')
     await userEvent.click(section(RECORD).getByRole('button', { name: 'Undo' }))
     await userEvent.click(screen.getByRole('button', { name: 'Use the whole record' }))
     expect(await screen.findByText('Saved, as the old provider has it.')).toBeInTheDocument()
@@ -503,7 +572,7 @@ describe('one transfer: papers', () => {
     fireEvent.drop(zone, { dataTransfer: { files: [] } })
     expect(box('Latest bill').getByText('bill.pdf')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Upload: Latest bill' }))                    // its date isn't needed
-    expect(await box('Latest bill').findByRole('alert')).toHaveTextContent('Uploaded here, but Telnyx didn’t take it: One part has no bill yet.')
+    expect(await box('Latest bill').findByText('Uploaded.')).toBeInTheDocument()
     expect(writes().map((w) => w[1])).toEqual(['/papers/bill?name=bill.pdf'])
   })
 
@@ -537,7 +606,8 @@ describe('one transfer: papers', () => {
     const names: string[] = []
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
     let refuse = false
-    const { calls } = open(SAMPLES.attention, {
+    const both = { ...SAMPLES.attention, orders: SAMPLES.attention.orders.map((o) => ({ ...o, telnyx_status: 'exception' })) }
+    const { calls } = open(both, {
       [`GET ${PATH}/letter?order=${SAMPLES.attention.orders[1].id}`]: () => (refuse ? refusal(409, 'incomplete', 'Save who may sign first.') : new Response('%PDF-')), [`GET ${PATH}/papers/letter`]: new Response('%PDF-'),
     })
     await ready()
@@ -551,6 +621,17 @@ describe('one transfer: papers', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Letter 2 (1 number)' })).toBeEnabled())
     await userEvent.click(screen.getByRole('button', { name: 'Letter 2 (1 number)' }))
     expect(await box(LETTER).findByRole('alert')).toHaveTextContent('Save who may sign first.')
+  })
+
+  it('only a part that still has to be sent has a letter to sign', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }))
+    const mine = `${PATH}/letter?order=${SAMPLES.attention.orders[0].id}`
+    const { calls } = open(SAMPLES.attention, { [`GET ${mine}`]: new Response('%PDF-') })
+    await ready()
+    expect(box(LETTER).queryByText(/The customer signs all of them/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Download the letter to sign' }))
+    await waitFor(() => expect(calls.some((c) => c.path === mine)).toBe(true))
   })
 
   it('the file button opens the browser’s own dialog, and the same file can be chosen again', async () => {
@@ -587,6 +668,19 @@ describe('one transfer: the day', () => {
     open(transfer('draft', { day: { wished: '2027-01-04T15:00:00+00:00' } }))
     await ready()
     expect(await screen.findByRole('option', { name: 'Not offered any more: Monday, January 4, at 10:00 AM' })).toBeInTheDocument()
+  })
+
+  it('a day Telnyx took back since the page was opened: the list is read again, so that it isn’t offered once more', async () => {
+    let days = SAMPLES.days
+    open(transfer('draft'), { [`GET ${PATH}/days`]: () => days, [`PATCH ${PATH}`]: refusal(409, 'day_not_offered', 'Telnyx doesn’t offer that day. Choose one of the days it offers.') })
+    await ready()
+    const choice = await screen.findByLabelText(/^Day to ask for/)
+    const gone = SAMPLES.days[SAMPLES.days.length - 1]
+    await userEvent.selectOptions(choice, gone.from)
+    days = SAMPLES.days.slice(0, -1)
+    await userEvent.click(saveIn('4. The day'))
+    expect(await section('4. The day').findByRole('alert')).toHaveTextContent('Telnyx doesn’t offer that day.')
+    expect(await screen.findByRole('option', { name: /^Not offered any more/ })).toHaveProperty('selected', true)
   })
 
   it('no days, and days that can’t be read, each with a way on', async () => {
@@ -681,6 +775,7 @@ describe('one transfer: sending and canceling', () => {
     page.server.t = { ...t }
     await userEvent.click(section('Where it stands').getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send to the old provider' })).toBeEnabled())
+    expect(screen.queryByText(/isn’t clear/)).toBeNull()                                                // it is clear now
     const again = await press('Send to the old provider')
     await userEvent.click(again.getByRole('button', { name: 'Send 2 numbers' }))
     expect(await again.findByRole('alert')).toHaveTextContent('As far as PhotonVox knows, the transfer isn’t sent. Try again in a minute.')
@@ -708,6 +803,38 @@ describe('one transfer: sending and canceling', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Send 2 numbers' }))
     expect(await dialog.findByRole('alert')).toHaveTextContent('Upload the signed letter.')
     expect(screen.queryByText(/^Sent\. The old provider/)).toBeNull()
+  })
+
+  it('one of two parts is under way and the other is refused again: that isn’t called sent, and only the one is said to be sent', async () => {
+    const parts = { orders: [order('waiting', { count: 1 }), order('draft', { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: 'waiting' as const, order_id: 'o1' }, { number: '+14125550143', state: 'draft' as const, order_id: 'o2' }] }
+    const { writes } = open(transfer('waiting', { ...parts, can: { edit: true, submit: true } }), { [`POST ${PATH}/submit`]: refusal(409, 'not_sent', 'Nothing was sent. Telnyx refused it.') })
+    await ready()
+    expect(section('Where it stands').getByText('Not sent yet').closest('li')).toHaveTextContent('Not sent yet (412) 555-0143')
+    const dialog = await press('Send it again')
+    expect(dialog.getByText('Telnyx asks the old provider to hand over 1 number of Example Bakery.')).toBeInTheDocument()
+    expect(dialog.getByText(/^The other numbers go on as they are/)).toBeInTheDocument()
+    await userEvent.click(dialog.getByRole('button', { name: 'Send 1 number' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Nothing was sent. Telnyx refused it.')
+    expect(writes()).toEqual([['POST', '/submit?confirm=2', undefined]])                           // the API counts them all
+  })
+
+  it('an answer that was lost when only one of two parts went out says that', async () => {
+    const two = (a: TransferState, b: TransferState) => ({ orders: [order(a, { count: 1 }), order(b, { id: 'o2', count: 1 })],
+      numbers: [{ number: '+17245550142', state: a, order_id: 'o1' }, { number: '+14125550143', state: b, order_id: 'o2' }] })
+    const page = open(transfer('draft', two('draft', 'draft')), { [`POST ${PATH}/submit`]: () => { page.server.t = transfer('waiting', { ...two('waiting', 'draft'), can: { edit: true, submit: true } }); return lostAnswer() } })
+    await ready()
+    await userEvent.click((await press('Send to the old provider')).getByRole('button', { name: 'Send 2 numbers' }))
+    expect(await section('5. Send it again').findByRole('alert')).toHaveTextContent('Only a part of it was sent.')
+  })
+
+  it('canceling the rest of a transfer whose first part has moved: it is over, and the lost answer isn’t called a failure', async () => {
+    const two = (b: TransferState) => ({ orders: [order('done', { count: 1 }), order(b, { id: 'o2', count: 1 })], numbers: [{ number: '+17245550142', state: 'done' as const, order_id: 'o1' }, { number: '+14125550143', state: b, order_id: 'o2' }] })
+    const page = open(transfer('waiting', two('waiting')), { [`POST ${PATH}/cancel`]: () => { page.server.t = transfer('done', two('canceled')); return lostAnswer() } })
+    await ready()
+    await userEvent.click((await press('Cancel the transfer')).getByRole('button', { name: 'Yes, cancel it' }))
+    await waitFor(() => expect(stands()).toHaveTextContent('1 number moved. One was canceled and stays with the old provider.'))
+    expect(screen.queryByText(/isn’t canceled/)).toBeNull()
   })
 
   it('the API’s own sentence about a silent Telnyx isn’t talked over', async () => {
@@ -756,7 +883,7 @@ describe('one transfer: sending and canceling', () => {
     draft.unmount()
     open(transfer('waiting', { numbers: [{ number: '+17245550142', state: 'done', order_id: 'o1' }, { number: '+17245550143', state: 'waiting', order_id: 'o1' }] }))
     await ready()
-    expect((await press('Cancel the transfer')).getByText('1 number moved already and stays here. The others stay with the old provider and go on working there.')).toBeInTheDocument()
+    expect((await press('Cancel the transfer')).getByText('1 number moved already and stays here. The other one stays with the old provider and goes on working there.')).toBeInTheDocument()
   })
 
   it('a person who isn’t a platform administrator sees why both are off', async () => {

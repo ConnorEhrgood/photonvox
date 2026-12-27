@@ -9,6 +9,7 @@ import { meWith, OWNER, renderApp } from '../test/helpers'
 import { refusal, SAMPLES, STAFF } from '../test/transfers'
 import { NumbersPage } from './Numbers'
 import { NumberStockPage } from './NumberStock'
+import { OverviewPage } from './Overview'
 import { SitesPage } from './Sites'
 import { UsersPage } from './Users'
 
@@ -33,12 +34,12 @@ afterEach(() => { vi.restoreAllMocks() })
 describe('a customer’s Numbers page: what is on its way', () => {
   it('shows each group with its state and, once confirmed, its day; and nothing else', async () => {
     const done: OnTheWay = { numbers: ['+17245550160'], state: 'done', day: '2026-12-15T15:00:00+00:00' }
-    renderApp(<NumbersPage />, { me: MINE, routes: routes({ 'GET /tenants/t1/transfers': [done, ...SAMPLES.customer, { numbers: ['+17245550161'], state: 'canceled', day: null }] }) })
+    renderApp(<NumbersPage />, { me: MINE, routes: routes({ 'GET /tenants/t1/transfers': [done, ...SAMPLES.customer, { numbers: ['+17245550161'], state: 'canceled', day: null }] }) })          // (a canceled one says where the number is: the old service may still not end)
     const card = await screen.findByRole('region', { name: 'Numbers from your old provider' })
     await within(card).findAllByText(/Central Time/)
     const groups = within(card).getAllByRole('listitem').filter((li) => li.classList.contains('pv-way-group')).map((li) => li.textContent)
     expect(groups).toEqual(['Photon is working on it (724) 555-0142', 'Day confirmed Tuesday, January 5, at 9:00 AM (Central Time)(412) 555-0143',
-      'Moved on Tuesday, December 15, at 9:00 AM (Central Time)(724) 555-0160', 'Canceled (724) 555-0161'])
+      'Moved on Tuesday, December 15, at 9:00 AM (Central Time)(724) 555-0160', 'Canceled (724) 555-0161It stays with your old provider.'])
     expect(within(card).getByText('Don’t cancel your old service before the numbers have moved, or you could lose them.')).toBeInTheDocument()
     expect(screen.getAllByText('Still with the old provider. It rings here from the day it moves.')).toHaveLength(1)
   })
@@ -104,6 +105,28 @@ describe('where a number is shown on calls out or for 911', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Set up Main office for phones' }))
     expect(await screen.findByText(/^All of the numbers are still with the old provider\./)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('a new phone system while every number is still away: the wizard says what it needs', async () => {
+    const none = (away: string[]) => routes({ 'GET /tenants/t1/phone-system': system({ version: 1 }), 'GET /tenants/t1/phone-system/versions': [], 'GET /tenants/t1/phone-system/templates': [{ key: 'ring-everyone', name: 'Small office', description: 'x' }],
+      'GET /tenants/t1/transfers': [{ numbers: away, state: 'draft', day: null }], 'GET /tenants/t1/numbers': [AWAY, NEW].map((number) => ({ number, carrier: 'telnyx', carrier_label: 'Telnyx', e911: null })) })
+    const main = async () => {
+      await userEvent.click(await screen.findByRole('button', { name: /Set up|template/ }))
+      const d = within(await screen.findByRole('dialog'))
+      for (const [label, value] of [['Street', '1 Test St'], ['City', 'Erie'], ['State', 'PA'], ['ZIP code', '16501']]) await userEvent.type(d.getByLabelText(label), value)
+      await userEvent.click(d.getByRole('button', { name: 'Next' }))
+      await d.findByRole('option', { name: /4125550143/ })
+      return d
+    }
+    const all = renderApp(<OverviewPage />, { me: MINE, routes: none([AWAY, NEW]) })
+    const d = await main()
+    expect(await d.findByText('The phone system needs a number that is here already to start with: ask Photon for one.')).toBeInTheDocument()
+    expect(d.getByRole('button', { name: 'Next' })).toBeDisabled()
+    all.unmount(); sessionStorage.clear()
+    renderApp(<OverviewPage />, { me: MINE, routes: none([AWAY]) })
+    const one = await main()
+    expect(await one.findByText(REASON)).toBeInTheDocument()
+    expect(one.queryByText(/ask Photon for one\./)).toBeNull()
   })
 
   it('a person’s direct number: off with the reason; one an import gave them stays as it is, unshown, when something else is saved', async () => {

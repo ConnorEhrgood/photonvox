@@ -32,6 +32,7 @@ function Card({ way }: { way: Way }) {
           <li key={x.numbers.join()} className="pv-way-group">
             <p><StatusBadge tone={x.state === 'attention' ? 'info' : stateOf(x.state).tone}>{customerWords(x.state)}</StatusBadge> {x.day && x.state !== 'canceled' && (isOver(x.state) ? `on ${dayAndZone(x.day, tz)}` : dayAndZone(x.day, tz))}</p>
             <NumberList numbers={x.numbers} />
+            {x.state === 'canceled' && <p className="ph-hint">{x.numbers.length === 1 ? 'It stays' : 'They stay'} with your old provider.</p>}
           </li>
         ))}
       </ul>

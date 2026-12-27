@@ -1,7 +1,7 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
 import type { Paper, PaperKind } from '../api/transfers'
 import { plural } from '../lib/format'
-import { dateWords, fileProblem, idOf, PAPER_RULE, PAPER_TYPES, shortName, sizeWords, today, unsure } from '../lib/transfers'
+import { dateWords, fileProblem, idOf, PAPER_RULE, PAPER_TYPES, shortName, sizeWords, today, unsure, waitsForUs } from '../lib/transfers'
 import { type Desk, Outcome, problemsAt, Refusals } from './TransferBits'
 
 /** Saves a file the API gives out under a name of its own. */
@@ -18,7 +18,8 @@ export function TransferPapers({ desk }: { desk: Desk }) {
   const { t, one, edits } = desk
   const base = `/platform/transfers/${t.id}`
   const unsaved = edits.changed.some((k) => k !== 'day' && k !== 'note')
-  const parts = t.orders.length > 1 ? t.orders : []
+  const waiting = t.orders.filter(waitsForUs)                    // one that is under way takes no paper any more
+  const parts = waiting.length > 1 ? waiting : []
   const letter = (order?: string, n = 0) => one.run('download', async () => { await download(desk, `${base}/letter${order ? `?order=${order}` : ''}`, `letter-to-sign${n ? `-${n}` : ''}.pdf`); return null })
   const { letter: signed, bill } = t.papers
   const open = t.can.edit
@@ -33,11 +34,11 @@ export function TransferPapers({ desk }: { desk: Desk }) {
           more={signed && <button type="button" className="ph-btn ph-btn-secondary ph-btn-sm" disabled={one.busy !== null}
             onClick={() => void one.run('letter', async () => { await download(desk, `${base}/papers/letter`, signed.name); return null })}>Download the signed letter</button>}>
           <p>With this letter the customer allows the move. It is filled in already, from the record above. The person who may sign signs and dates it.</p>
-          {parts.length > 0 && <p className="ph-hint">Telnyx made {plural(parts.length, 'part')} of this transfer, each with a letter of its own. The customer signs all of them. Upload them as one file.</p>}
+          {parts.length > 0 && <p className="ph-hint">{parts.length < t.orders.length ? `${parts.length} parts of this transfer still have to be sent` : `Telnyx made ${parts.length} parts of this transfer`}, each with a letter of its own. The customer signs all of them. Upload them as one file.</p>}
           <div className="ph-actions">
             {(parts.length ? parts : [null]).map((o, i) => (
               <button key={o?.id ?? ''} type="button" className="ph-btn ph-btn-secondary" disabled={unsaved || one.busy !== null} aria-describedby={unsaved ? 'pv-tr-letter-why' : undefined}
-                onClick={() => void letter(o?.id, o ? i + 1 : 0)}>{one.busy === 'download' ? 'Getting it…' : o ? `Letter ${i + 1} (${plural(o.count, 'number')})` : 'Download the letter to sign'}</button>
+                onClick={() => void letter(o?.id ?? (t.orders.length > 1 ? waiting[0]?.id : undefined), o ? i + 1 : 0)}>{one.busy === 'download' ? 'Getting it…' : o ? `Letter ${i + 1} (${plural(o.count, 'number')})` : 'Download the letter to sign'}</button>
             ))}
             {unsaved && <span className="ph-hint" id="pv-tr-letter-why">Save the record first, so that it is in the letter.</span>}
           </div>
@@ -84,16 +85,14 @@ function PaperBox({ desk, kind, title, date, needsDate = false, about, more, chi
   const upload = () => one.run(kind, async () => {
     setWrong(null)
     const before = has?.uploaded_at
-    let after
     try {
-      after = await desk.change((p) => desk.api.upload(`${p}/papers/${kind}?name=${encodeURIComponent(shortName(file!.name))}${day ? `&signed_on=${day}` : ''}`, file!))
+      await desk.change((p) => desk.api.upload(`${p}/papers/${kind}?name=${encodeURIComponent(shortName(file!.name))}${day ? `&signed_on=${day}` : ''}`, file!))
     } catch (e) {
       const now = unsure(e) ? await desk.look() : null          // the answer was lost, not the file
       if (!now?.papers[kind] || now.papers[kind].uploaded_at === before) throw e
-      after = now
     }
     setFile(null); setDay('')
-    return after?.error ? { bad: true, text: `Uploaded here, but Telnyx didn’t take it: ${after.error}` } : 'Uploaded.'
+    return 'Uploaded.'          // Telnyx has it then: an error the transfer still has is about something else, and the top of the page says it
   })
   const late = needsDate && !!day && day > today()
   const ready = !!file && (!needsDate || !!day) && !late

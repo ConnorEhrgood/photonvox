@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Api } from '../api/client'
 import type { PaperKind, Transfer, TransferProblem } from '../api/transfers'
-import { idOf, type FieldKey } from '../lib/transfers'
+import { idOf, plainly, type FieldKey } from '../lib/transfers'
 import type { Edits } from '../lib/useEdits'
 import type { OneAtATime, useTransfer } from '../lib/useTransfer'
 import { ErrorText } from './ui'
@@ -38,19 +38,28 @@ export const once = (list: TransferProblem[]): TransferProblem[] => list.filter(
 /** Telnyx's own sentence, marked as such: its words are the trade's, not ours. */
 export const Quoted = ({ text }: { text: string }) => <>Telnyx says: “{text}”</>
 
+/** Why something was refused: in plain words where we have them, and always what Telnyx says. */
+export function Reason({ problem: { code, text } }: { problem: TransferProblem }) {
+  const plain = plainly(code)
+  return plain ? <>{plain} <span className="ph-hint"><Quoted text={text} /></span></> : <Quoted text={text} />
+}
+
 /** What was refused, beside what has to be corrected. */
 export function Refusals({ id, list }: { id: string; list: TransferProblem[] }) {
   if (!list.length) return null
-  return <div id={id}>{list.map((p) => <p key={p.code + p.text} className="ph-error pv-tr-refused"><strong>Refused.</strong> <Quoted text={p.text} /></p>)}</div>
+  return <div id={id}>{list.map((p) => <p key={p.code + p.text} className="ph-error pv-tr-refused"><strong>Refused.</strong> <Reason problem={p} /></p>)}</div>
 }
 
-/** What came of the button that was pressed here. */
-export function Outcome({ one, place }: { one: OneAtATime; place: string }) {
+/** After a save that Telnyx didn't get: the API's own sentence, which mostly says already that it is saved here. */
+export const savedOnlyHere = (error: string): { bad: true; text: string } => ({ bad: true, text: error.startsWith('Saved here') ? error : `Saved here. ${error}` })
+
+/** What came of the button that was pressed here. `stale`: something was typed since, so "Saved." isn't true of it any more. */
+export function Outcome({ one, place, stale = false }: { one: OneAtATime; place: string; stale?: boolean }) {
   const mine = one.said?.place === place ? one.said : null
   return (
     <>
       <ErrorText>{mine?.bad && mine.text}</ErrorText>
-      <p role="status" className="ph-hint pv-tr-news">{mine && !mine.bad ? mine.text : ''}</p>
+      <p role="status" className="ph-hint pv-tr-news">{mine && !mine.bad && !stale ? mine.text : ''}</p>
     </>
   )
 }
@@ -102,7 +111,7 @@ export function SaveBar({ desk, place, keys, submit = false }: { desk: Desk; pla
         {mine.length > 0 && one.busy !== place && <button type="button" className="ph-btn ph-btn-ghost" onClick={() => { edits.drop(keys); one.hush() }}>Undo</button>}
         {mine.length > 0 && one.busy !== place && <span className="ph-hint">Not saved yet.</span>}
       </div>
-      <Outcome one={one} place={place} />
+      <Outcome one={one} place={place} stale={mine.length > 0} />
     </>
   )
 }
