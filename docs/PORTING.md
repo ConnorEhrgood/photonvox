@@ -170,7 +170,7 @@ POST   /platform/transfers/{id}/refresh
 GET    /tenants/{tenant_id}/transfers             customers: [{numbers, state, day}]
 ```
 Every change answers with the transfer as it is afterward. `numbers` may be typed as people write them; at most 50 in one transfer (Telnyx names only the first 50 of an order).
-- **PATCH:** what is left out stays, also a part of the address; any save, also an empty one, tells Telnyx again what it didn't take; in `holder`, `account_number: ""` and `pin: ""` take them out; `scope` is sent whole; `day` is the `from` of one of the offered days, or null. `from_record: true` takes name, signer, billing number, account number and
+- **PATCH:** what is left out stays, also a part of the address; while something waits for us, any save, also an empty one, tells Telnyx again what it didn't take (the day of one under way is only asked for when it is chosen); in `holder`, `account_number: ""` and `pin: ""` take them out; `scope` is sent whole; `day` is the `from` of one of the offered days, or null. `from_record: true` takes name, signer, billing number, account number and
   address from the old provider's record (the page can't copy the account number: it never gets it). Saved here even when Telnyx doesn't take it: then the answer is 200 and `error` says so.
   `based_on` is the `version` of the transfer as the page read it: when somebody saved something since, nothing is saved (409 `changed_meanwhile`). Left out, the last one to save wins, field by field.
 - **papers:** `kind` is `letter` or `bill`. `signed_on` is the date on the paper: a must for the letter, for the bill the date of the bill, if known.

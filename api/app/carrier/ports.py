@@ -50,6 +50,7 @@ UNSURE_SENT = "Telnyx didn't answer when this was sent, and doesn't show it as s
 UNSURE_CANCELED = "Telnyx may not have canceled all of it: look again in a few minutes. "
 UNSAVED = "Saved here, but not at Telnyx yet: "
 TOLD_LATER = "Telnyx is not answering right now. It is told with the next save, and before the letter is made or anything is sent."
+DAY_AGAIN = "Telnyx is not answering right now. Choose the day again to ask for it."          # (one under way: an old wish is never sent along with something else)
 SENT_ALREADY = "This transfer has been sent. Its papers can be changed only when Telnyx asks for it."
 CANCELED_NAMED = "The transfer was canceled. Take the number out of the phone system, then remove it here."
 TOO_LATE = "The numbers move in less than 48 hours. Now only Telnyx can stop it, by phone."
@@ -450,7 +451,7 @@ def _tell(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortRequ
             x = telnyx_ports.change(client, o.ref, body)
         except TelnyxError as e:
             said = _refused(s, conn, e).body["detail"]
-            first = first or (TOLD_LATER if e.transient or e.out_of_time else said)
+            first = first or (said if not e.transient and not e.out_of_time else TOLD_LATER if o.status in rules.SEND else DAY_AGAIN)
         else:
             if x is not None:
                 _note(o, x, utcnow())
@@ -518,7 +519,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
     with working(s, rid) as r:
         now, changed = utcnow(), []
         details = holder is not None or scope is not None or from_record
-        retry = r.untold                         # Telnyx didn't take something: any save tells it again, though nothing may be new here
+        retry = r.untold and waits_for_us(r, orders_of(s, r))        # Telnyx didn't take something of one that is ours to send: any save tells it again, though nothing may be new
         conn = service.connection(s)
         client = _client(conn, r)
         if r.closed_at is not None or (details and not waits_for_us(r, orders_of(s, r))):
@@ -563,7 +564,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
                 r.details_at = now
         s.commit()
         if changed or retry:
-            _tell(s, conn, client, r, new_day=retry or "day" in changed)
+            _tell(s, conn, client, r, new_day="day" in changed)
     return request(s, rid)
 
 

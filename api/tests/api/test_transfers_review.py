@@ -229,7 +229,11 @@ def test_a_day_that_did_not_reach_telnyx_can_be_saved_again(client, world, on):
     t = sent(client, world, A)
     day = api(client, "get", f"/{t['id']}/days").json()[3]["from"]
     on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=503)
-    assert api(client, "patch", f"/{t['id']}", json={"day": day}).json()["error"].startswith(ports.UNSAVED)
+    assert api(client, "patch", f"/{t['id']}", json={"day": day}).json()["error"] == ports.UNSAVED + ports.DAY_AGAIN
+    on.port_becomes(A, "foc-date-confirmed", day=next_weekday(12))                                    # and an old wish never goes along with something else: this one has its day
+    again(client, t)
+    n = len(on.calls)
+    assert api(client, "patch", f"/{t['id']}", json={"note": "Call on Monday"}).status_code == 200 and len(on.calls) == n
     r = api(client, "patch", f"/{t['id']}", json={"day": day}).json()
     assert r["error"] == "" and ports.telnyx_ports.moment(on.port(A)["activation_settings"]["foc_datetime_requested"]) == ports.telnyx_ports.moment(day)
 
@@ -262,6 +266,11 @@ def test_a_transfer_is_on_record_as_sent_before_telnyx_is_asked(client, world, o
     other = ready(client, world, B)                                                                  # and one that Telnyx refused was never sent
     on.fail_next(f"POST /porting_orders/{orders(other)[0].ref}/actions/confirm", status=422, detail="no")
     assert submit(client, other).status_code == 409 and row(other).submitted_at is None and row(other).submitted_by_label == ""
+    assert submit(client, other).status_code == 200                                                    # one that was sent and refused stays sent, whatever becomes of the next try
+    first = row(other).submitted_at
+    on.port_becomes(B, "exception", [on.detail("OTHER")])
+    on.fail_next(f"POST /porting_orders/{orders(other)[0].ref}/actions/confirm", status=422, detail="no")
+    assert submit(client, other).status_code == 409 and row(other).submitted_at == first
 
 
 # ---- what staff are told ----
