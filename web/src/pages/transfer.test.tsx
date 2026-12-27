@@ -41,7 +41,7 @@ describe('one transfer: where it stands', () => {
     // only the part it is about
     expect(top.getAllByText(/^For \(724\) 555-0142\.$/)).toHaveLength(2)
     const name = screen.getByLabelText('Name on the account')
-    expect(name).toHaveAccessibleDescription(/Refused\. Telnyx says: “The person or company name does not match/)
+    expect(name).toHaveAccessibleDescription(/Refused\. The old provider has another name for this account\. Write it exactly as on their bill\. Telnyx says: “The person or company name does not match/)
     expect(name).toBeInvalid()
     await userEvent.click(top.getByRole('button', { name: 'Go to the name on the account' }))
     expect(name).toHaveFocus()
@@ -108,6 +108,12 @@ describe('one transfer: where it stands', () => {
     expect(s.getByText('197 numbers: (724) 555-1003 and 196 more')).toBeInTheDocument()
     expect(s.getByText('Moved')).toBeInTheDocument()
     expect(s.getAllByRole('listitem').length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('a reason nobody wrote a plain sentence for is Telnyx’s alone', async () => {
+    open(transfer('attention', { orders: [order('attention', { problems: [{ code: 'SOMETHING_NEW', text: 'The LSR was not processed.', fix: null, paper: null }] })] }))
+    await ready()
+    expect(section('Where it stands').getByRole('heading', { name: 'To correct' }).nextSibling).toHaveTextContent(/^Telnyx says: “The LSR was not processed\.”$/)
   })
 
   it('a status nobody knows is shown as Telnyx’s word, and an error of theirs in its sentence', async () => {
@@ -220,6 +226,26 @@ describe('one transfer: the record', () => {
     await user.click(saveIn(RECORD))
     expect(await section(RECORD).findByText('Saved.')).toBeInTheDocument()
     expect(server.t.holder.signer).toBe('Somebody Else')
+  })
+
+  it('what was typed is still there after a look at another page, and is never stored', async () => {
+    open(transfer('draft'), { 'GET /platform/transfers': [{ ...SAMPLES.list[0], id: ID, organization: 'Example Bakery' }] })
+    await ready()
+    await userEvent.type(screen.getByLabelText('PIN'), '86421')
+    await userEvent.type(screen.getByLabelText('Who may sign'), ' Jr')
+    await userEvent.click(screen.getByRole('link', { name: 'All transfers' }))
+    const back = await screen.findByRole('link', { name: 'Example Bakery' })
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toMatch(/86421|Pat Example/)
+    await userEvent.click(back)
+    await ready()
+    expect(screen.getByLabelText('Who may sign')).toHaveValue('Pat Example Jr')
+    expect(screen.getByLabelText('PIN')).toHaveValue('86421')
+    expect(section(RECORD).getByText('Not saved yet.')).toBeInTheDocument()
+    await userEvent.click(section(RECORD).getByRole('button', { name: 'Undo' }))
+    await userEvent.click(screen.getByRole('link', { name: 'All transfers' }))
+    await userEvent.click(await screen.findByRole('link', { name: 'Example Bakery' }))
+    await ready()
+    expect(screen.getByLabelText('Who may sign')).toHaveValue('Pat Example')
   })
 
   it('two people at the same field: the later save stops, shows the other’s words, and asks which to keep', async () => {
@@ -639,6 +665,19 @@ describe('one transfer: the day', () => {
     open(transfer('draft', { day: { wished: '2027-01-04T15:00:00+00:00' } }))
     await ready()
     expect(await screen.findByRole('option', { name: 'Not offered any more: Monday, January 4, at 10:00 AM' })).toBeInTheDocument()
+  })
+
+  it('a day Telnyx took back since the page was opened: the list is read again, so that it isn’t offered once more', async () => {
+    let days = SAMPLES.days
+    open(transfer('draft'), { [`GET ${PATH}/days`]: () => days, [`PATCH ${PATH}`]: refusal(409, 'day_not_offered', 'Telnyx doesn’t offer that day. Choose one of the days it offers.') })
+    await ready()
+    const choice = await screen.findByLabelText(/^Day to ask for/)
+    const gone = SAMPLES.days[SAMPLES.days.length - 1]
+    await userEvent.selectOptions(choice, gone.from)
+    days = SAMPLES.days.slice(0, -1)
+    await userEvent.click(saveIn('4. The day'))
+    expect(await section('4. The day').findByRole('alert')).toHaveTextContent('Telnyx doesn’t offer that day.')
+    expect(await screen.findByRole('option', { name: /^Not offered any more/ })).toHaveProperty('selected', true)
   })
 
   it('no days, and days that can’t be read, each with a way on', async () => {

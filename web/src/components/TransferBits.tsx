@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { Api } from '../api/client'
 import type { PaperKind, Transfer, TransferProblem } from '../api/transfers'
-import { idOf, type FieldKey } from '../lib/transfers'
+import { idOf, plainly, type FieldKey } from '../lib/transfers'
 import type { Edits } from '../lib/useEdits'
 import type { OneAtATime, useTransfer } from '../lib/useTransfer'
 import { ErrorText } from './ui'
@@ -38,10 +38,16 @@ export const once = (list: TransferProblem[]): TransferProblem[] => list.filter(
 /** Telnyx's own sentence, marked as such: its words are the trade's, not ours. */
 export const Quoted = ({ text }: { text: string }) => <>Telnyx says: “{text}”</>
 
+/** Why something was refused: in plain words where we have them, and always what Telnyx says. */
+export function Reason({ problem: { code, text } }: { problem: TransferProblem }) {
+  const plain = plainly(code)
+  return plain ? <>{plain} <span className="ph-hint"><Quoted text={text} /></span></> : <Quoted text={text} />
+}
+
 /** What was refused, beside what has to be corrected. */
 export function Refusals({ id, list }: { id: string; list: TransferProblem[] }) {
   if (!list.length) return null
-  return <div id={id}>{list.map((p) => <p key={p.code + p.text} className="ph-error pv-tr-refused"><strong>Refused.</strong> <Quoted text={p.text} /></p>)}</div>
+  return <div id={id}>{list.map((p) => <p key={p.code + p.text} className="ph-error pv-tr-refused"><strong>Refused.</strong> <Reason problem={p} /></p>)}</div>
 }
 
 /** After a save that Telnyx didn't get: the API's own sentence, which mostly says already that it is saved here. */

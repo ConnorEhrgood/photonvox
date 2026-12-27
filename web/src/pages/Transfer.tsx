@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { NUMBER_TRANSFERS, type OfferedDay, type Transfer, type TransferState } from '../api/transfers'
 import { useAuth } from '../auth/AuthContext'
 import { orgPath } from '../auth/TenantContext'
-import { type Desk, goTo, once, Outcome, problemsAt, Quoted, Refusals, SaveBar, savedOnlyHere, Theirs } from '../components/TransferBits'
+import { type Desk, goTo, once, Outcome, problemsAt, Reason, Refusals, SaveBar, savedOnlyHere, Theirs } from '../components/TransferBits'
 import { NumberList } from '../components/NumberList'
 import { TransferPapers } from '../components/TransferPapers'
 import { TransferRecord } from '../components/TransferRecord'
@@ -36,10 +36,10 @@ const norm = (k: FieldKey, v: string): string => (k === 'holder.billing_number' 
 
 function One({ id }: { id: string }) {
   const { api } = useAuth()
-  const { t, error, read, look, change } = useTransfer(api, id)
+  const { t, error, path, read, look, change } = useTransfer(api, id)
   const tz = useZone(t?.tenant_id)
   const stored = useMemo(() => (t ? fieldsOf(t) : NOTHING), [t])
-  const edits = useEdits<FieldKey>(stored, norm)
+  const edits = useEdits<FieldKey>(stored, norm, { session: api, page: path })
   const one = useOneAtATime((text) => withoutSecrets(text, SECRETS.map(edits.typed)))
 
   // Closing the tab asks first while something typed isn't saved.
@@ -138,7 +138,7 @@ function Standing({ desk, failed }: { desk: Desk; failed: unknown }) {
         <Todo title="To correct" list={problems.map((p) => {
           const parts = t.orders.length > 1 ? t.orders.filter((o) => o.problems.some((q) => q.code === p.code && q.text === p.text)) : []
           const place = placeOf(p.fix, p.paper)
-          return { text: <>{place && <strong>{place.words.replace(/^./, (c) => c.toUpperCase())}. </strong>}<Quoted text={p.text} />{parts.length > 0 && <span className="ph-hint"> For {numbersWords(t.numbers.filter((n) => parts.some((o) => o.id === n.order_id)).map((n) => n.number))}.</span>}</>, place, key: `${p.code} ${p.text} ${p.fix} ${p.paper}` }
+          return { text: <>{place && <strong>{place.words.replace(/^./, (c) => c.toUpperCase())}. </strong>}<Reason problem={p} />{parts.length > 0 && <span className="ph-hint"> For {numbersWords(t.numbers.filter((n) => parts.some((o) => o.id === n.order_id)).map((n) => n.number))}.</span>}</>, place, key: `${p.code} ${p.text} ${p.fix} ${p.paper}` }
         })} />
       )}
       {strange && <p>Telnyx says: “{t.orders.map((o) => o.telnyx_status).filter(Boolean).join('”, “') || 'nothing more'}”. Ask them in a message below.</p>}
@@ -247,6 +247,10 @@ function DayChoice({ desk, refused }: { desk: Desk; refused: boolean }) {
   const id = idOf('day')
   // Asked for again once the numbers are parted differently: each old provider has days of its own.
   const days = useLoad(() => api.get<OfferedDay[]>(`${LIST}/${t.id}/days`), [api, t.id, t.orders.length])
+  // "Telnyx doesn't offer that day": then the list here is an old one.
+  const { said } = desk.one
+  const { reload } = days
+  useEffect(() => { if (said?.bad && (said.place === 'day' || said.place === 'send')) void reload() }, [said, reload])
   const value = edits.value('day')
   const offered = days.data ?? []
   const same = offered.find((d) => new Date(d.from).getTime() === new Date(value).getTime())

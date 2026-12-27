@@ -24,10 +24,16 @@ export interface Edits<K extends string> {
   saved: (sent: Partial<Record<K, string>>) => void
 }
 
+/** What was typed and not saved on pages somebody left, by the sign-in (its `Api`) and the page's address. In this window's memory only and never stored: an account number may be in it. */
+const LEFT = new WeakMap<object, Map<string, unknown>>()
+const leftBy = (session: object) => LEFT.get(session) ?? LEFT.set(session, new Map()).get(session)!
+
 /** The fields of a form over values that are read again and again: a reading fills in the fields nobody touched and leaves the others alone.
- *  `norm`: a value as it is stored ("724 555 0100" is what is there already). */
-export function useEdits<K extends string>(stored: Table<K>, norm: (k: K, v: string) => string): Edits<K> {
-  const [edits, setEdits] = useState<Partial<Record<K, Edit>>>({})
+ *  `norm`: a value as it is stored ("724 555 0100" is what is there already). `at`: whose page it is, so that what was typed is still there after "Back" or a look at another page. */
+export function useEdits<K extends string>(stored: Table<K>, norm: (k: K, v: string) => string, at: { session: object; page: string }): Edits<K> {
+  const { session, page } = at
+  const [edits, setEdits] = useState<Partial<Record<K, Edit>>>(() => (leftBy(session).get(page) as Partial<Record<K, Edit>> | undefined) ?? {})
+  useEffect(() => { leftBy(session).set(page, edits) }, [session, page, edits])
   const now = useRef({ edits, stored })
   now.current = { edits, stored }
   // The stored value has become what was typed (this page's own save, or the same correction made by somebody else): nothing is left to save.

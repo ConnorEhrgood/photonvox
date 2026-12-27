@@ -109,6 +109,7 @@ describe('Move numbers in', () => {
     expect(s.getByText('(800) 555-0143').closest('li')).toHaveTextContent('Toll-free numbers can\'t be moved in here yet')
     expect(start()).toHaveAccessibleDescription('Leave out the numbers that can’t be moved.')
     await userEvent.click(s.getByRole('button', { name: 'Leave these 2 out' }))
+    expect(screen.getByLabelText('Numbers')).toHaveFocus()                                       // the button that was pressed is gone
     expect(screen.getByLabelText('Numbers')).toHaveValue('(724) 555-0142\n555-0100')           // what wasn't read isn't thrown away with them
     expect(start()).toHaveAccessibleDescription('Correct what couldn’t be read, or take it out.')
     await paste('(724) 555-0142')

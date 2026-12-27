@@ -111,6 +111,7 @@ export function SetupWizard({ ps, read, onClose, onDone }: { ps: PhoneSystemSumm
               {(assigned.data ?? []).map((n) => <option key={n.number} value={n.number} disabled={away.has(n.number)}>{n.number}{away.has(n.number) ? ' (still with the old provider)' : ''}</option>)}
             </select>
             <StillThere numbers={(assigned.data ?? []).map((n) => n.number)} away={away} />
+            {!!assigned.data?.length && assigned.data.every((n) => away.has(n.number)) && <small className="ph-error">The phone system needs a number that is here already to start with: ask Photon for one.</small>}
           </div>
           {!away.has(number) && assigned.data?.find((n) => n.number === number)?.e911 && <p className="ph-hint">{assigned.data.find((n) => n.number === number)!.e911!.text}</p>}
           {assigned.data?.length === 0 && <p className="ph-error">Photon has not assigned this customer any numbers yet: ask Photon for one (from stock or ported).</p>}

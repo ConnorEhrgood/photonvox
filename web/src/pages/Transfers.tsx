@@ -5,7 +5,7 @@ import type { PlatformOrganization } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import { Find, FIND_FROM, matches } from '../components/Find'
 import { NumberList } from '../components/NumberList'
-import { Quoted } from '../components/TransferBits'
+import { goTo, Quoted } from '../components/TransferBits'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { phone, plural } from '../lib/format'
 import { dateWords, dayText, isOver, MOST_NUMBERS, NOTE_MOST, numbersOf, readNumbers, stateOf, unsure, words } from '../lib/transfers'
@@ -153,7 +153,7 @@ function NewTransfer() {
           {bad.length > 0 && (
             <>
               <ul className="pv-plain pv-tr-bad">{bad.map((b) => <li key={b.number}><strong>{phone(b.number)}</strong> <StatusBadge tone="error">Can’t be moved</StatusBadge> <span>{b.reason || 'Telnyx gives no reason.'}</span></li>)}</ul>
-              <button type="button" className="ph-btn ph-btn-secondary" disabled={busy !== ''} onClick={() => setText([...numbers.filter((n) => known.get(n)?.portable !== false).map(phone), ...unread].join('\n'))}>{bad.length === 1 ? 'Leave it out' : `Leave these ${bad.length} out`}</button>
+              <button type="button" className="ph-btn ph-btn-secondary" disabled={busy !== ''} onClick={() => { setText([...numbers.filter((n) => known.get(n)?.portable !== false).map(phone), ...unread].join('\n')); goTo('pv-new-numbers') }}>{bad.length === 1 ? 'Leave it out' : `Leave these ${bad.length} out`}</button>
             </>
           )}
           {good.length > 0 && <><p><StatusBadge tone="ok">Can be moved</StatusBadge></p><NumberList numbers={good} /></>}
