@@ -7,7 +7,7 @@ off.
                       for 911, and none held through Telnyx on other routes, so it leaves these alone and the documents that name them stay valid
   problem.kind        also allows port_attention, port_not_ready and port_late. Code before 0035 doesn't know them: their rows go before going back to it
                       (docs/DEPLOY.md, the way back)
-  port_request        one transfer: whose, the details of the account at the old provider (the account number and the PIN sealed), the day, the old provider's record
+  port_request        one transfer: whose, the details of the account at the old provider (the account number and the PIN sealed, also those that were corrected since), the day, the old provider's record
   port_order          its orders at Telnyx: one transfer can be several
   port_number         its numbers; a number is in one open transfer at most
   port_document       its papers; the signed letter itself is kept, sealed (47 CFR 64.1120(a)(1)(ii): two years at least)
@@ -69,6 +69,7 @@ def upgrade() -> None:
         sa.Column("holder", pg.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")),
         sa.Column("account_number_sealed", sa.Text, nullable=False, server_default=""),
         sa.Column("pin_sealed", sa.Text, nullable=False, server_default=""),
+        sa.Column("replaced_sealed", pg.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
         sa.Column("scope", pg.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")),
         ts("details_at"),
         ts("day_wished"),

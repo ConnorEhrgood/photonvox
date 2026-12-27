@@ -1094,6 +1094,7 @@ class PortRequest(Base):
     holder: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)               # {name, signer, billing_number, address: {street, unit, city, state, zip}}
     account_number_sealed: Mapped[str] = mapped_column(Text, default="")
     pin_sealed: Mapped[str] = mapped_column(Text, default="")
+    replaced_sealed: Mapped[List[str]] = mapped_column(JSONB, default=list)            # account numbers and PINs that were corrected here: kept so that Telnyx's words about them stay hidden
     scope: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)                # {type: full | partial, rest: keep | disconnect, new_billing_number}
     details_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when what the letter is printed with last changed
     day_wished: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

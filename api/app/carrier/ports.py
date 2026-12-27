@@ -69,8 +69,15 @@ def opened(sealed: str) -> str:
 
 
 def _hide(client: TelnyxClient, r: PortRequest) -> None:
-    """Whatever Telnyx says from here on comes without this transfer's account number and PIN, should it repeat them."""
-    client.hidden = (opened(r.account_number_sealed), opened(r.record_account_sealed), opened(r.pin_sealed))
+    """Whatever Telnyx says from here on comes without this transfer's account number and PIN, should it repeat them: also not those that were corrected here since ("the PIN 4711 is wrong")."""
+    client.hidden = tuple(map(opened, (r.account_number_sealed, r.record_account_sealed, r.pin_sealed, *r.replaced_sealed)))
+
+
+def _replace(r: PortRequest, field: str, sealed: str) -> None:
+    """Another account number or PIN, or none. The one before is kept sealed until the end, so that Telnyx's words about it stay hidden (`_hide`)."""
+    if getattr(r, field) not in ("", sealed):
+        r.replaced_sealed = [*r.replaced_sealed, getattr(r, field)]
+    setattr(r, field, sealed)
 
 
 def _refused(s: Session, conn: CarrierConnection, e: TelnyxError, lead: str = "") -> CarrierError:
@@ -136,12 +143,13 @@ def _client(conn: CarrierConnection, r: Optional[PortRequest] = None) -> TelnyxC
     return c
 
 
-def _claimed(s: Session, rid: uuid.UUID) -> bool:
+def _claimed(s: Session, rid: uuid.UUID) -> Optional[datetime]:
+    """Until when it is held now, or None: somebody else has it."""
     now = utcnow()
     got = s.execute(update(PortRequest).where(PortRequest.id == rid, or_(PortRequest.busy_until.is_(None), PortRequest.busy_until < now))
-                    .values(busy_until=now + CLAIM).returning(PortRequest.id)).scalar()
+                    .values(busy_until=now + CLAIM).returning(PortRequest.busy_until)).scalar()
     s.commit()
-    return got is not None
+    return got
 
 
 @contextmanager
@@ -149,7 +157,7 @@ def working(s: Session, rid: uuid.UUID, wait_s: Optional[float] = None) -> Itera
     """The transfer, held by this request or pass alone while it talks to Telnyx about it. Somebody who finds it held waits a moment (`wait_s`, or WAIT_S), then is told so."""
     request(s, rid)
     until = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
-    while not _claimed(s, rid):
+    while (mine := _claimed(s, rid)) is None:
         if time.monotonic() >= until:
             raise CarrierError(409, "busy", "Somebody, or PhotonVox itself, is working on this transfer right now. Try again in a minute.")
         time.sleep(0.25)
@@ -158,7 +166,7 @@ def working(s: Session, rid: uuid.UUID, wait_s: Optional[float] = None) -> Itera
         yield request(s, rid)
     finally:
         s.rollback()                             # what the work didn't commit isn't kept
-        s.execute(update(PortRequest).where(PortRequest.id == rid).values(busy_until=None))
+        s.execute(update(PortRequest).where(PortRequest.id == rid, PortRequest.busy_until == mine).values(busy_until=None))       # (after five minutes it may be somebody else's by now)
         s.commit()
 
 
@@ -275,12 +283,13 @@ def _note(o: PortOrder, x: telnyx_ports.Seen, now: datetime) -> None:
 
 
 def _take(s: Session, r: PortRequest, seen: Sequence[telnyx_ports.Seen], now: datetime) -> None:
-    """The orders as Telnyx shows them, and which number is in which. One it split off is a new row; one it no longer shows is dealt with in `_gone`."""
+    """The orders as Telnyx shows them, and which number is in which. One it split off is a new row; one it no longer shows is dealt with in `_gone`. When a canceled order and
+    another both name a number (its porting team ended one and made a new one), it is in the other, in whatever order the list has them: a number on its way is never let go."""
     rows, numbers = {o.ref: o for o in orders_of(s, r)}, {n.number: n for n in numbers_of(s, r)}
-    for x in seen:
+    for x in sorted(seen, key=lambda x: telnyx_ports.STATUSES.get(x.status) != "canceled"):
         o = rows.get(x.ref)
         if o is None:
-            o = PortOrder(id=uuid.uuid4(), request_id=r.id, ref=x.ref, created_at=now)
+            o = rows[x.ref] = PortOrder(id=uuid.uuid4(), request_id=r.id, ref=x.ref, created_at=now)
             s.add(o)
         _note(o, x, now)
         for n in x.numbers:
@@ -290,11 +299,11 @@ def _take(s: Session, r: PortRequest, seen: Sequence[telnyx_ports.Seen], now: da
 
 
 def _gone(orders: Iterable[PortOrder], seen: Sequence[telnyx_ports.Seen], now: datetime) -> None:
-    """Orders that Telnyx shows no more. A draft: it deletes one after 30 days. Any other: nobody knows, and somebody must ask."""
+    """Orders that Telnyx shows no more. A draft: it deletes one after 30 days. Any other, and a draft that was sent without an answer: nobody knows, and somebody must ask."""
     there = {x.ref for x in seen}
     for o in orders:
         if o.ref not in there:
-            draft = o.status == "draft"
+            draft = o.status == "draft" and o.sent_at is None
             o.status, o.day_confirmed = rules.DELETED if draft else rules.MISSING, None
             o.problems = [] if draft else [{"code": "MISSING", "text": "Telnyx doesn't show this order any more. Ask its porting team.", "fixes": [], "paper": None}]
             o.problem_since = None if draft else o.problem_since or now
@@ -323,7 +332,10 @@ def read(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortReque
         _read_record(s, client, r, now)
     for o in going(orders_of(s, r)):
         if o.status != rules.MISSING and (o.status != "draft" or r.comments):
-            _keep_comments(r, telnyx_ports.comments(client, o.ref))
+            try:
+                _keep_comments(r, client, telnyx_ports.comments(client, o.ref))
+            except TelnyxError:                  # the transfer itself was read: a conversation that can't be holds up no sending, no canceling and no other transfer
+                break
             s.commit()
 
 
@@ -391,6 +403,7 @@ def _settle(s: Session, r: PortRequest, now: datetime) -> None:
 def _close(s: Session, who: Actor, r: PortRequest, now: datetime) -> None:
     r.closed_at, r.error, r.untold = now, "", False
     r.account_number_sealed = r.pin_sealed = r.record_account_sealed = ""
+    r.replaced_sealed = []
     if r.record_state == "asked":
         r.record_state, r.record = "none", None
     _audit(s, who, f"transfer.{r.state}", r)
@@ -496,6 +509,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
     with working(s, rid) as r:
         now, changed = utcnow(), []
         details = holder is not None or scope is not None or from_record
+        retry = r.untold and (details or set_day)            # the same once more, after Telnyx didn't take it: told again though nothing is new here
         conn = service.connection(s)
         client = _client(conn, r)
         if r.closed_at is not None or (details and not waits_for_us(r, orders_of(s, r))):
@@ -504,7 +518,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
             raise CarrierError(409, "no_record", "The old provider's record isn't here.")
         if scope is not None and scope.get("new_billing_number") in {n.number for n in numbers_of(s, r)}:
             raise CarrierError(422, "bad_billing_number", f"{shown(scope['new_billing_number'])} moves too. The account's main number must then be one that stays.")
-        if set_day and day != r.day_wished:
+        if set_day and (day != r.day_wished or r.untold):
             if day is None and r.state != "draft":
                 raise CarrierError(422, "no_day", "Choose another day.")
             if day is not None:
@@ -518,9 +532,9 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
             changed.append("day")
         if from_record:
             got = r.record["holder"]
-            holder = {**{k: v for k, v in got.items() if v}, **(holder or {})}
+            holder = {**{k: v for k, v in got.items() if (any(v.values()) if isinstance(v, dict) else v)}, **(holder or {})}          # what the record doesn't have (its whole address, too) stays as typed
             if r.record_account_sealed and "account_number" not in holder:
-                r.account_number_sealed = r.record_account_sealed
+                _replace(r, "account_number_sealed", r.record_account_sealed)
                 changed.append("account_number")
         if holder is not None:
             changed += _save_holder(r, holder)
@@ -536,7 +550,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
             if PRINTED & set(changed):
                 r.details_at = now
         s.commit()
-        if changed:
+        if changed or retry:
             _tell(s, conn, client, r, new_day="day" in changed)
     return request(s, rid)
 
@@ -550,9 +564,9 @@ def _save_holder(r: PortRequest, new: Mapping[str, Any]) -> List[str]:
         if key in ("account_number", "pin"):
             sealed = "account_number_sealed" if key == "account_number" else "pin_sealed"
             if opened(getattr(r, sealed)) != value:
-                setattr(r, sealed, crypto.seal(value) if value else "")
+                _replace(r, sealed, crypto.seal(value) if value else "")
                 changed.append(key)
-        elif kept.get(key) != value:
+        elif kept.get(key) != (value := {**(kept.get(key) or {}), **value} if key == "address" else value):
             kept[key] = value
             changed.append(key)
     r.holder = kept
@@ -752,6 +766,8 @@ def send(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> Port
     """Send it: the old provider is asked to let the numbers go. Every order that waits for us, once: a draft, or one that was refused and corrected. One that is under way is
     never sent again, and an answer that was lost is read back."""
     with working(s, rid) as r:
+        if r.closed_at is not None:              # a page that was open since before: its details are deleted here, and its numbers aren't on their way
+            raise _not_now(r)
         count = _confirmed(s, r, confirm)
         customer(s, r.tenant_id)
         conn = service.connection(s)
@@ -777,9 +793,11 @@ def send(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> Port
             raise _refused(s, conn, e, "Nothing was sent. ")
         if not fine:
             raise CarrierError(409, "day_not_offered", "Nothing was sent: Telnyx doesn't offer the chosen day any more. Choose another one.")
-        before = {o.id: o.sent_at for o in todo}
+        before, first = {o.id: o.sent_at for o in todo}, r.submitted_at is None
         for o in todo:
             o.sent_at = now
+        if first:
+            r.submitted_at, r.submitted_by_label = now, who.label[:320]
         _audit(s, who, "transfer.sent", r, orders=len(todo), numbers=count)
         s.commit()                               # before Telnyx is asked
         refused, unsure = [], False
@@ -794,9 +812,9 @@ def send(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> Port
                     refused.append(_why(s, conn, client, r, o, e))
                     o.sent_at = before[o.id]
             s.commit()
-        if len(refused) < len(todo):
-            r.submitted_at, r.submitted_by_label = r.submitted_at or now, r.submitted_by_label or who.label[:320]
-        else:
+        if len(refused) == len(todo):
+            if first:
+                r.submitted_at, r.submitted_by_label = None, ""
             _audit(s, who, "transfer.not_sent", r, orders=len(todo))
         s.commit()
         try:
@@ -863,10 +881,12 @@ def call_off(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> 
                 else:
                     failed = failed or _refused(s, conn, e).body["detail"]
             s.commit()
-        if not orders:                           # never made at Telnyx, which has just said so
-            for n in numbers_of(s, r):
-                _let_go(s, r, n)
-            r.state = "canceled"
+        if not orders:                           # never made at Telnyx, which has just said so, or its orders are over and some number was in none
+            numbers = numbers_of(s, r)
+            for n in numbers:
+                if n.open:
+                    _let_go(s, r, n)
+            r.state = rules.overall(n.state for n in numbers)
             _close(s, who, r, now)
         else:
             _settle(s, r, now)
@@ -893,10 +913,11 @@ def why_no_cancel(r: PortRequest, orders: Sequence[PortOrder], now: datetime) ->
 
 # ---- comments, and looking again ----
 
-def _keep_comments(r: PortRequest, found: Sequence[Mapping[str, str]]) -> None:
-    there = {(c["at"], c["from"], c["text"]) for c in r.comments}
+def _keep_comments(r: PortRequest, client: TelnyxClient, found: Sequence[Mapping[str, str]]) -> None:
+    kept = [{**c, "text": client.without(c["text"])} for c in r.comments]           # (one from before the account number or the PIN was typed here may name it)
+    there = {(c["at"], c["from"], c["text"]) for c in kept}
     new = [{"at": c["at"], "from": c["from"], "text": re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", c["text"])[:2000]} for c in found]
-    all_ = [*r.comments, *(c for c in new if (c["at"], c["from"], c["text"]) not in there)]
+    all_ = [*kept, *(c for c in new if (c["at"], c["from"], c["text"]) not in there)]
     r.comments = sorted(all_, key=lambda c: c["at"])[-COMMENTS_KEPT:]
 
 
@@ -915,7 +936,7 @@ def say(s: Session, who: Actor, rid: uuid.UUID, text: str) -> PortRequest:
         except TelnyxError as e:
             raise _refused(s, conn, e, "Look whether the comment is there before you send it again. " if _unsure(e) else "")
         try:
-            _keep_comments(r, telnyx_ports.comments(client, ref))
+            _keep_comments(r, client, telnyx_ports.comments(client, ref))
         except TelnyxError as e:
             service.failure(s, conn, e)          # it is there; the next look shows it
         s.commit()
@@ -941,6 +962,8 @@ def look(s: Session, conn: CarrierConnection, client: TelnyxClient, rid: uuid.UU
     kept for staff to read, and it waits its turn before it is asked about again."""
     with working(s, rid, 0) as r:                # (the worker waits for nobody: at its next pass)
         was, code = r.state, ""
+        if r.closed_at is not None:              # somebody just canceled it: over is over, whatever Telnyx says of it now
+            return False, code
         try:
             read(s, conn, client, r, now)
         except TelnyxError as e:

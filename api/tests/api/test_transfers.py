@@ -725,7 +725,7 @@ def test_a_draft_is_deleted_and_its_numbers_leave_the_stock(client, world, on):
     refused(api(client, "get", f"/{t['id']}/letter"), 409, "not_now")
     refused(api(client, "get", f"/{t['id']}/days"), 409, "not_now")
     refused(api(client, "post", f"/{t['id']}/comments", json={"text": "x"}), 409, "not_now")
-    refused(submit(client, t), 409, "nothing_to_send")
+    refused(submit(client, t), 409, "not_now")
     n = len(on.calls)
     assert again(client, t)["state"] == "canceled" and len(on.calls) == n                                          # over: Telnyx is asked nothing more
     assert begin(client, world)["state"] == "draft"                                                                # and it can be started again

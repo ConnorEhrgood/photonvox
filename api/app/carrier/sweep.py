@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Optional, Tuple
 
 from sqlalchemy import or_, select
@@ -39,12 +40,19 @@ PROBE_EVERY = timedelta(minutes=5)                       # while the key is refu
 STOP_ON = ("carrier_unreachable", "carrier_refused")     # an answer that says every row after it would fail the same way
 
 # What the worker's one process remembers between passes (nothing is lost by a restart: the first pass simply asks again).
-_state: Dict[str, Optional[datetime]] = {"paused_until": None, "probed_at": None, "balance_at": None}
+_state: Dict[str, Optional[datetime]] = {"paused_until": None, "probed_at": None, "balance_at": None, "transfers_paused_until": None}
+_unanswered: Dict[uuid.UUID, datetime] = {}              # transfers Telnyx didn't answer about, and when: they are asked about last
 
 
 def reset() -> None:
     """Forget the pause, the last probe and the last look at the balance (tests; a restart does the same)."""
-    _state.update(paused_until=None, probed_at=None, balance_at=None)
+    _state.update(paused_until=None, probed_at=None, balance_at=None, transfers_paused_until=None)
+    _unanswered.clear()
+
+
+def _paused(which: str, now: datetime) -> bool:
+    until = _state[which]
+    return until is not None and now < until
 
 
 def _due(db: Session, now: datetime) -> list:
@@ -110,15 +118,16 @@ def run(db: Session, factory: Optional[Callable[[str], TelnyxClient]] = None, no
     moved, go_on = _numbers(db, conn, factory, now, clock)
     if go_on:
         _read_balance(db, conn, factory, now)
-        if conn.last_error != REFUSED_KEY and (_state["paused_until"] is None or now >= _state["paused_until"]):
+        if conn.last_error != REFUSED_KEY and not _paused("paused_until", now) and not _paused("transfers_paused_until", now):
             moved += _transfers(db, conn, factory, now, clock)
     return moved
 
 
 def _transfers(db: Session, conn: CarrierConnection, factory: Optional[Callable[[str], TelnyxClient]], now: datetime, clock: Callable[[], float]) -> int:
     """The transfers whose turn it is, read at Telnyx (app/carrier/ports.py `read`): how many moved on. After everything else, so nothing about 911 waits for one; under the
-    same limits, and it stops at the same answers."""
-    ids = ports.due(db, now)
+    same limits, and it stops at the same answers. The five minutes after Telnyx didn't answer are the transfers' own: the numbers, and their 911, are read all the same. One that
+    Telnyx doesn't answer about has its next turn after all the others, so it never keeps them from being read."""
+    ids = sorted(ports.due(db, now), key=lambda i: _unanswered.get(i, datetime.min.replace(tzinfo=timezone.utc)))
     if not ids:
         return 0
     client = service.make_client(conn, factory)
@@ -136,8 +145,9 @@ def _transfers(db: Session, conn: CarrierConnection, factory: Optional[Callable[
         moved += on
         if code:
             log.warning("carrier sweep: transfer %s: %s", rid, code)
+        _unanswered.pop(rid, None)
         if code == "carrier_unreachable":
-            _state["paused_until"] = now + DOWN_PAUSE
+            _state["transfers_paused_until"], _unanswered[rid] = now + DOWN_PAUSE, now
         elif code == "carrier_refused":
             _state["probed_at"] = now
         if code in STOP_ON or code == "out_of_time":

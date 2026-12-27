@@ -63,3 +63,201 @@ def test_a_number_another_provider_has_is_not_taken_from_the_account_into_the_st
     with pytest.raises(SystemExit, match="another provider has it"):
         manage.main(["carrier-number-adopt", "telnyx", A], out=io.StringIO(), telnyx_client=on.factory())
     assert held(A) is None
+
+
+# ---- Telnyx's list ----
+
+@pytest.mark.parametrize("canceled_last", [True, False])
+def test_a_number_in_a_canceled_order_and_in_a_live_one_is_on_its_way(client, world, on, canceled_last):
+    """Telnyx's porting team ends an order and makes another for the same number: the list names the number twice, in no order that anybody promised."""
+    t = sent(client, world, A)
+    ended = {**json.loads(json.dumps(on.port(A))), "id": on._uuid(), "status": {"value": "cancelled", "details": []}}
+    on.port_orders = {**on.port_orders, ended["id"]: ended} if canceled_last else {ended["id"]: ended, **on.port_orders}
+    r = again(client, t)
+    assert (r["state"], [n["state"] for n in r["numbers"]], len(r["orders"])) == ("waiting", ["waiting"], 2) and held(A).state == "porting" and row(t).pin_sealed
+    ported(on, A)
+    on.port_orders[ended["id"]]["status"]["value"] = "cancelled"
+    on.port_orders[orders(t)[0].ref if orders(t)[0].ref != ended["id"] else orders(t)[1].ref]["status"]["value"] = "ported"
+    on.put_number(A)
+    assert again(client, t)["state"] == "done" and held(A).state == "active"
+
+
+def test_an_order_that_a_list_names_twice_is_one(client, world, on):
+    t = sent(client, world)
+    on.split(B)
+    answers(on, lambda method, path, q, status, answer: (status, {**answer, "data": answer["data"] * 2}) if (method, path) == ("GET", "/porting_orders") else None)
+    assert len(again(client, t)["orders"]) == 2
+
+
+def test_a_draft_that_was_sent_without_an_answer_and_is_gone_is_not_called_canceled(client, world, on):
+    """The sending may have worked: the numbers stay on their way, the details stay, and somebody asks Telnyx."""
+    t = ready(client, world, A)
+    ref = orders(t)[0].ref
+    on.fail_next(f"POST /porting_orders/{ref}/actions/confirm", status=500)
+    assert submit(client, t).json()["error"] == ports.UNSURE_SENT
+    on.port_orders.pop(ref)
+    r = again(client, t)
+    assert r["state"] == "attention" and held(A).state == "porting" and row(t).pin_sealed
+    assert cancel(client, t).json()["state"] == "canceled" and held(A) is None                             # and when Telnyx says that it has none, it can be given up
+
+
+# ---- a conversation that can't be read ----
+
+def without_comments(on):
+    answers(on, lambda method, path, *_a: (503, {}) if method == "GET" and path.endswith("/comments") else None)
+
+
+def test_comments_that_can_not_be_read_hold_up_neither_sending_nor_canceling(client, world, on):
+    """Canceling is possible until 48 hours before the move: it can't wait for a conversation."""
+    without_comments(on)
+    t = sent(client, world, A)
+    assert again(client, t)["error"] == "" and cancel(client, t).json()["state"] == "canceling"
+
+
+# ---- the worker ----
+
+def test_a_telnyx_that_does_not_answer_about_transfers_never_keeps_the_numbers_from_being_read(client, world, built, on):
+    """911 registrations are read by the same sweep: only the transfers wait their five minutes."""
+    go_telnyx(world, on)
+    t = sent(client, world, A)
+    register(client, MAIN)
+    answers(on, lambda method, path, *_a: (503, {}) if (method, path) == ("GET", "/porting_orders") else None)
+    t0 = utcnow() + timedelta(minutes=16)
+    asked = lambda: len([c for c in on.calls if c["path"] == "/porting_orders"])       # noqa: E731
+    work(t0)
+    n = asked()
+    with SystemSession() as s:
+        s.execute(update(HeldNumber).where(HeldNumber.number == MAIN).values(e911_status="provisioning"))
+        s.commit()
+    work(t0 + timedelta(minutes=1))
+    assert held(MAIN).e911_status == "registered" and asked() == n and row(t).state == "waiting"
+    work(t0 + timedelta(minutes=5))
+    assert asked() == n + 1
+
+
+def test_one_transfer_that_telnyx_never_answers_about_does_not_keep_the_others_from_being_read(client, world, on):
+    broken, other = sent(client, world, A), sent(client, world, B)
+    answers(on, lambda method, path, q, *_a: (500, {}) if (method, path) == ("GET", "/porting_orders") and q["filter[customer_reference]"] == f"photonvox:{broken['id']}" else None)
+    ported(on, B)
+    on.put_number(B)
+    t0 = utcnow() + timedelta(minutes=16)
+    work(t0)
+    assert held(B).state == "porting"                                                                 # the broken one was first, and the pass stopped there
+    work(t0 + timedelta(minutes=5))
+    assert held(B).state == "active" and row(other).state == "done" and row(broken).state == "waiting"
+
+
+def test_whoever_took_too_long_never_frees_what_somebody_else_holds_by_now(client, world, on):
+    t = sent(client, world, A)
+    rid = uuid.UUID(t["id"])
+    with SystemSession() as slow, SystemSession() as next_:
+        first = ports.working(slow, rid)
+        first.__enter__()
+        slow.execute(update(PortRequest).where(PortRequest.id == rid).values(busy_until=utcnow() - timedelta(seconds=1)))         # five minutes later
+        slow.commit()
+        second = ports.working(next_, rid)
+        second.__enter__()
+        first.__exit__(None, None, None)
+        assert row(t).busy_until is not None
+        second.__exit__(None, None, None)
+    assert row(t).busy_until is None
+
+
+# ---- canceling ----
+
+def test_canceling_what_is_left_never_calls_a_number_canceled_that_has_arrived(client, world, on):
+    on.left_out = {B}
+    t = begin(client, world)
+    ported(on, A)                                                                                    # sent in Telnyx's portal
+    on.put_number(A)
+    assert {n["number"]: n["state"] for n in again(client, t)["numbers"]} == {A: "done", B: "draft"}
+    r = cancel(client, t).json()
+    assert (r["state"], {n["number"]: n["state"] for n in r["numbers"]}) == ("done", {A: "done", B: "canceled"}) and held(A).state == "active" and held(B) is None
+
+
+def test_a_transfer_that_is_over_is_never_sent_or_read_again(client, world, on):
+    """From a page that was open since before, or by the worker in the same minute. Its account number is deleted here: sent again, Telnyx would have been told that there is none."""
+    t = sent(client, world, A)
+    on.port_becomes(A, "cancelled")
+    assert again(client, t)["state"] == "canceled"
+    on.port_becomes(A, "exception", [on.detail("OTHER")])                                             # its porting team opened it again
+    n = len(on.calls)
+    r = submit(client, t)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "not_now") and len(on.calls) == n and on.port(A)["end_user"]["admin"]["account_number"] == ACCOUNT
+    with SystemSession() as s:
+        assert ports.look(s, ports.service.connection(s), on.client(), uuid.UUID(t["id"]), utcnow()) == (False, "")
+    assert len(on.calls) == n and row(t).state == "canceled"
+
+
+# ---- what is saved ----
+
+def test_an_account_number_or_a_pin_that_was_corrected_stays_hidden_in_telnyxs_words(client, world, on):
+    t = sent(client, world, A)
+    o = on.port_becomes(A, "exception", [on.detail("PASSCODE_PIN_INVALID", f"The PIN {PIN} is wrong.", ("end_user.admin.pin_passcode",))])
+    on.telnyx_says(o, f"They say that PIN {PIN} is wrong for {ACCOUNT}. Is it 5822?")
+    again(client, t)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"pin": "5822", "account_number": "ACCT-55551234"}}).json()
+    for r in (r, again(client, t)):
+        assert r["orders"][0]["problems"][0]["text"] == "The PIN … is wrong."
+    assert [c["text"] for c in r["comments"]] == ["They say that PIN … is wrong for …. Is it …?"]
+    kept = row(t)
+    assert len(kept.replaced_sealed) == 2 and PIN not in str((kept.replaced_sealed, kept.comments)) and ACCOUNT not in str((kept.replaced_sealed, kept.comments))
+    assert cancel(client, t).status_code == 200
+    on.port_becomes(A, "cancelled")
+    assert again(client, t)["state"] == "canceled" and row(t).replaced_sealed == []
+
+
+def test_a_record_without_an_address_leaves_the_typed_one(client, world, on):
+    t = ready(client, world, A)
+    api(client, "post", f"/{t['id']}/record", json={"customer_agreed": True})
+    on.record_done(next(iter(on.records)), result={"carrier_name": "Old Co", "admin": {"name": "EXAMPLE BAKERY", "account_number": ACCOUNT}, "address": None, "associated_phone_numbers": None})
+    assert again(client, t)["record"]["state"] == "got"
+    r = api(client, "patch", f"/{t['id']}", json={"from_record": True}).json()
+    assert (r["holder"]["name"], r["holder"]["address"]["street"], r["missing"]) == ("EXAMPLE BAKERY", "1 Example St", []) and on.port(A)["end_user"]["location"]["locality"] == "Washington"
+
+
+def test_a_part_of_the_address_leaves_its_other_parts(client, world, on):
+    t = ready(client, world, A)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"address": {"street": "2 New St"}}}).json()
+    assert r["holder"]["address"] == {"street": "2 New St", "unit": "", "city": "Washington", "state": "PA", "zip": "15301"}
+    assert on.port(A)["end_user"]["location"]["street_address"] == "2 New St" and on.port(A)["end_user"]["location"]["postal_code"] == "15301"
+
+
+def test_a_day_that_did_not_reach_telnyx_can_be_saved_again(client, world, on):
+    """The same day once more was "nothing new", so the page said "not at Telnyx yet" for good."""
+    t = sent(client, world, A)
+    day = api(client, "get", f"/{t['id']}/days").json()[3]["from"]
+    on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=503)
+    assert api(client, "patch", f"/{t['id']}", json={"day": day}).json()["error"].startswith(ports.UNSAVED)
+    r = api(client, "patch", f"/{t['id']}", json={"day": day}).json()
+    assert r["error"] == "" and ports.telnyx_ports.moment(on.port(A)["activation_settings"]["foc_datetime_requested"]) == ports.telnyx_ports.moment(day)
+
+
+def test_a_detail_that_did_not_reach_telnyx_can_be_saved_again(client, world, on):
+    t = ready(client, world, A)
+    on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=503)
+    assert api(client, "patch", f"/{t['id']}", json={"holder": {"name": "New Name"}}).json()["error"].startswith(ports.UNSAVED)
+    assert api(client, "patch", f"/{t['id']}", json={"holder": {"name": "New Name"}}).json()["error"] == "" and on.port(A)["end_user"]["admin"]["entity_name"] == "New Name"
+
+
+def test_a_transfer_is_on_record_as_sent_before_telnyx_is_asked(client, world, on, staffs_problems):
+    """Should the API die while Telnyx answers: it is known who sent it and when, and that Telnyx ends it later is told."""
+    t = ready(client, world, A)
+    ref = orders(t)[0].ref
+
+    class Killed(BaseException):
+        pass
+
+    def die():
+        on._route("POST", f"/porting_orders/{ref}/actions/confirm", {}, None)
+        raise Killed
+    on.hooks[f"POST /porting_orders/{ref}/actions/confirm"] = die
+    with pytest.raises(Killed), SystemSession() as s:
+        ports.send(s, ports.Actor(None, "Staff"), uuid.UUID(t["id"]), 1)
+    assert again(client, t)["state"] == "waiting" and row(t).submitted_at is not None and row(t).submitted_by_label == "Staff"
+    on.port_becomes(A, "cancelled")
+    again(client, t)
+    assert "nobody here canceled it" in staffs_problems(utcnow())["port_attention"].words
+    other = ready(client, world, B)                                                                  # and one that Telnyx refused was never sent
+    on.fail_next(f"POST /porting_orders/{orders(other)[0].ref}/actions/confirm", status=422, detail="no")
+    assert submit(client, other).status_code == 409 and row(other).submitted_at is None and row(other).submitted_by_label == ""
