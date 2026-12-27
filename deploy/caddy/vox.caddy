@@ -20,6 +20,8 @@ api.vox.photonind.com {
 	# transfer of numbers (docs/PORTING.md), scans of up to 5 MB; the API itself refuses more.
 	@papers path /platform/transfers/*/papers/*
 	@rest not path /platform/transfers/*/papers/*
+	# A paper's address names its file, and with it often the customer: these requests stay out of the proxy's access log (`secure`). The API's audit log has who added or read one.
+	log_skip @papers
 	request_body @papers {
 		max_size 6MB
 	}
