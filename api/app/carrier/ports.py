@@ -325,6 +325,9 @@ def read(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortReque
     _gone(before, seen, now)
     if r.error in (LOST, NONE_THERE, UNSURE_SENT) or r.error.startswith((UNREAD, UNSURE_CANCELED)):
         r.error = "" if seen or before else NONE_THERE
+    left = going(orders_of(s, r))
+    if r.untold and r.error.startswith(UNSAVED) and r.day_wished is not None and left and all(o.status not in rules.SEND and o.day_wished == r.day_wished for o in left):
+        r.untold, r.error = False, ""            # under way only a new day can be untold, and Telnyx shows it: just the answer was lost
     r.checked_at = now
     _settle(s, r, now)
     s.commit()

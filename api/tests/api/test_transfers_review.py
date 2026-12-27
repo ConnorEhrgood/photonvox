@@ -367,6 +367,18 @@ def test_the_list_says_the_day_of_the_part_that_has_one_how_many_stay_and_the_pr
     assert (line()["state"], line()["code"], line()["text"], line()["count"], line()["canceled"], line()["day"][:10]) == ("done", None, None, 2, 1, day.isoformat()[:10])
 
 
+@pytest.mark.parametrize("applied", [True, False])
+def test_a_new_day_whose_answer_was_lost_is_told_once_telnyx_shows_it(client, world, on, applied):
+    """Under way, a new day that Telnyx took without answering: "Saved here, but not at Telnyx yet" stayed for good, and choosing the day again asked nothing."""
+    t = sent(client, world, A)
+    day = next(d["from"] for d in api(client, "get", f"/{t['id']}/days").json() if d["from"] != t["day"]["wished"])
+    on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=503, applied=applied)
+    assert api(client, "patch", f"/{t['id']}", json={"day": day}).json()["error"] == ports.UNSAVED + ports.DAY_AGAIN
+    again(client, t)
+    r = look(client, t)
+    assert (r["error"] == "", row(t).untold) == (applied, not applied) and r["day"]["wished"] == day
+
+
 def test_the_first_day_can_be_asked_for_again_when_the_old_provider_confirmed_another(client, world, on):
     t = sent(client, world, A)
     first = look(client, t)["day"]["wished"]
