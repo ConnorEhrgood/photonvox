@@ -221,7 +221,7 @@ def upload(c: TelnyxClient, content: bytes, filename: str, reference: str) -> st
 def comments(c: TelnyxClient, ref: str) -> List[Dict[str, str]]:
     """The conversation with Telnyx's porting team on an order: {at, from: photon | telnyx, text}."""
     _status, answer = c.request("GET", f"/porting_orders/{ref}/comments", {"page[size]": str(PAGE)})
-    return [{"at": _text(d.get("created_at")), "from": "photon" if d.get("user_type") == "user" else "telnyx", "text": c.without(_text(d.get("body")))}
+    return [{"at": at.isoformat() if (at := moment(d.get("created_at"))) is not None else "", "from": "photon" if d.get("user_type") == "user" else "telnyx", "text": c.without(_text(d.get("body")))}
             for d in _items(_dict(answer).get("data"))]
 
 

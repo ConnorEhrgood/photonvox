@@ -219,6 +219,11 @@ def test_what_is_hidden_is_taken_out_before_anything_else_is_done_with_a_sentenc
     assert "ACCT" not in json.dumps(ports.problem(c, FakeTelnyx.detail("OTHER", "No ACCT-99881234 here.")))
 
 
+def test_a_comment_without_a_time_is_kept(telnyx):
+    c = answering(telnyx, {"data": [{"body": "hello", "user_type": "system"}, {"body": "x", "user_type": "user", "created_at": "2026-12-29T17:25:53.607Z"}]})
+    assert ports.comments(c, "x") == [{"at": "", "from": "telnyx", "text": "hello"}, {"at": "2026-12-29T17:25:53.607000+00:00", "from": "photon", "text": "x"}]
+
+
 def test_the_client_asks_for_a_pdf_and_gives_a_large_file_its_time():
     seen = []
 

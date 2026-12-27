@@ -48,6 +48,8 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
     itself it has no hold or ceiling. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until Telnyx says
     `active`. The email shows the full number (staff only; a customer's alert shows the last four digits).
 
+- **Moving numbers in from another provider** has a document of its own (docs/PORTING.md): such a number is in the number stock as `porting` until it is on this account, and the sweep reads the open transfers last, after the numbers and the balance.
+
 ## Rules
 - **Ordering a number, giving one back to Telnyx, and removing a 911 registration are only for the directory's platform administrators** (December audit
   VOX-A-12): the other members of partner Photon get 403 `platform_administrators_only`, and the page's buttons are off with the reason. They may still search,

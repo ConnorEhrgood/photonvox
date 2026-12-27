@@ -16,8 +16,14 @@ vox.photonind.com {
 api.vox.photonind.com {
 	import secure
 	encode zstd gzip
-	# Everything the API takes is JSON: a phone system's draft is the largest (the document's own limits keep it well under this).
-	request_body {
+	# What the API takes is JSON: a phone system's draft is the largest (the document's own limits keep it well under this). But for the papers of a
+	# transfer of numbers (docs/PORTING.md), scans of up to 5 MB; the API itself refuses more.
+	@papers path /platform/transfers/*/papers/*
+	@rest not path /platform/transfers/*/papers/*
+	request_body @papers {
+		max_size 6MB
+	}
+	request_body @rest {
 		max_size 2MB
 	}
 	# Liveness, not readiness: a database blip must not make the proxy stop sending people to the API.

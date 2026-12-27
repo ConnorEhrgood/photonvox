@@ -70,6 +70,7 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
   `RETENTION_DELETE` and the `RETENTION_…` periods (§12: nothing is deleted by default), `LIVE_911_CHECK` (§13: `report` by default),
   `EMERGENCY_BACKUP_AFTER_S` (§14: how long the first carrier may say nothing to a 911 call that has a second way out, 6 seconds) and
   `CARRIER_LOW_BALANCE` (dollars at Telnyx under which staff are told, default 15; TELNYX.md, "The balance").
+  `NUMBER_TRANSFERS` (§15: false by default).
   `MAIL_SINK=file:<folder>` (every email to files) is for development; production refuses it. An instance's monitoring settings are in the
   database: `manage set-monitor <instance> [pinging=…] [trunk=<profile>:<key>,…] [app=…] [required=…] [live-every=…]` and
   `manage set-monitor-db <instance>` (the monitor's own read-only login, `photonvox_ro`, from standard input; `off` goes back).
@@ -352,3 +353,20 @@ it either. The problem puts itself away after an hour. What to do:
 
 How long the first carrier may say nothing (6 to 7 seconds in practice, `EMERGENCY_BACKUP_AFTER_S`, 3 to 20) takes effect for a phone system at its next publish;
 until then its drift check lists the route as `waiting`. Before changing it, measure how long the first carrier takes to say anything on ordinary calls.
+
+## 15. When numbers move in from another provider
+
+Platform, Transfers (docs/PORTING.md; only while `NUMBER_TRANSFERS` is on). The numbers move by themselves at the confirmed time; nobody has to press anything. Three emails can come to Photon's own address, each once, and one "back to normal" when it is put right:
+
+| Email | What to do |
+|---|---|
+| **"a transfer of numbers needs attention"** (`port_attention`) | Open it. The page says what the old provider refused and leads to the field or the paper. Correct it, then a platform administrator sends it again. Telnyx ends it 14 days after the refusal. "Ended at Telnyx, and nobody here canceled it": the numbers stay with the old provider; ask Telnyx's porting team why, then start again |
+| **"numbers that move soon would ring nobody"** (`port_not_ready`) | From three days before. Put the numbers into the phone system and **publish**; a draft rings nobody. Or: the engine has no Telnyx gateway (TELNYX.md, "Going live", step 3) |
+| **"numbers that should have moved aren't here"** (`port_late`) | Two hours after the time. Call the number from a cell phone: where does it ring? Still at the old provider: write to Telnyx's porting team on the page, or call, with the order's support key. Rings here, but the page says "moving": Telnyx's account doesn't show it in service on our connection; the worker looks every two minutes, "Look again" at once |
+
+- **911 on that day:** nothing changes by itself. The sites go on showing the number they had. When the moved number is to be a site's 911 number: register it (Platform, Number stock), wait for Registered, change it in the phone system, publish.
+- **To stop one:** Cancel, until 48 hours before. After that only Telnyx can, by phone. The customer must not cancel the old service before the numbers are here.
+- **A number stays "with the old provider" though it rings here:** the worker didn't read it (the log: `carrier sweep: transfer <id>: …`), or its `state` on the account isn't `active`. `carrier-show` says whether the key is refused.
+- **"Somebody, or PhotonVox itself, is working on this transfer right now":** one at a time. It is free again after five minutes at the latest.
+- **What is kept:** the signed letters, sealed with `SECRETS_KEY` (two years at least: the rule about moving numbers; nothing deletes them yet, and §12's clean-up doesn't know them). The account number and the PIN are gone when a transfer is over.
+  A transfer is in the nightly dump like everything else; without `SECRETS_KEY` its letters can't be opened.

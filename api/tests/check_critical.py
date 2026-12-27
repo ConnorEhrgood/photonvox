@@ -69,6 +69,10 @@ CRITICAL = [
     "app/carrier/telnyx.py",    # Telnyx's client: what is retried (never a POST), the sentence each failure becomes, the key in no message, "registered" (docs/TELNYX.md)
     "app/carrier/e911.py",      # the same 911 address however typed, a registered number's address changed ("stale"), what staff and customers are told
     "app/carrier/gate.py",      # the proofs a Telnyx phone system's publish needs, read fresh from the database at each compile
+    "app/carrier/telnyx_ports.py",  # Telnyx's calls for moving numbers in: only our own orders, whole groups, a confirmed day only while the status says so (docs/PORTING.md)
+    "app/carrier/port_rules.py",    # moving numbers in: which may be asked for, where a transfer stands, what stops it from being sent, the days and deadlines
+    "app/carrier/ports.py",     # moving numbers in: never sent twice, a number ours only once it was found here, the account number and the PIN
+    "app/carrier/port_views.py",    # what staff and customers read of a transfer: never a secret, and to a customer only its own numbers
     "app/carrier/service.py",   # ordering (money: once, at the price quoted), registering 911, releasing; every refusal in plain words
 ]
 

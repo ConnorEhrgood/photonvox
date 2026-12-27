@@ -394,6 +394,30 @@ update phone_system_version set document = document
 delete from problem where kind = 'emergency_second_way';
 ```
 
+## Moving numbers in from another provider (written 2026-12-27, branch `feature/porting`; NOTHING in it has been run)
+
+What it is: docs/PORTING.md. Off by default, and nothing writes a transfer while it is off, so the deploy changes no phone system and sends Telnyx nothing.
+
+**With it:** API, worker, monitor and web app together; **migration 0035** (four new tables; `held_number.state` and `problem.kind` each allow more words; nothing for the API's role). It only adds: the version before runs beside it and
+after it. One setting: `NUMBER_TRANSFERS=false` (the default). It follows 0034.
+
+**The proxy, before it is switched on:** a signed letter can be 5 MB, and PhotonVox's Caddy file lets 2 MB through. `deploy/caddy/vox.caddy` now allows 6 MB on `/platform/transfers/*/papers/*` alone. It is copied into place by hand, as at
+the first deploy (step 5 there: `scp`, `caddy validate`, `caddy reload`; never recreate the proxy; Connor's go). Without it, larger scans fail in the browser with no sentence of ours.
+
+**After the deploy, still off:** `readyz` says schema 0035. `manage drift` for every phone system shows what it showed before. Platform has no Transfers.
+
+**Switching it on** (Connor's go): what to ask Telnyx first is at the end of PORTING.md. `carrier-show` must show the connection, and `OPS_ALERT_EMAIL` be set: its three alerts go there. `NUMBER_TRANSFERS=true` in the host's `.env`, then
+recreate `api`, `worker` and `monitor` (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps api worker monitor`). Then the one real number of PORTING.md, "Trying it", with Connor's yes for it: a draft costs nothing;
+sending it asks the old provider for the number.
+
+**Switching it off again** (`NUMBER_TRANSFERS=false`, the same three recreated) takes the pages away and starts nothing new. **What is under way goes on**: the worker reads it, the numbers arrive, staff are told. To stop one, cancel it on the page first.
+
+**The way back:** the images before, without `migrate`, as always; the three kinds of problem go first, since the monitor before has no words for them: `ssh prod "$VOX stop monitor worker"`, then `delete from problem where kind in ('port_attention',
+'port_not_ready', 'port_late')`. Tried with 059aff2 on schema 0035, with numbers in `porting` and open transfers (2026-12-27): it publishes them as incoming numbers, refuses them as a caller ID, a direct number that is shown, a site's 911
+number and 911's second way out, and its worker, monitor and pages leave them as they are. **But it doesn't know of transfers:** nobody reads them, a number that moves meanwhile rings and stays `porting`, no alert says that one is late, and
+Number stock would let staff give one to another organization. So go forward again before the day of a transfer that is under way; what moved is then taken over by the next pass.
+**Never `alembic downgrade`:** it drops the signed letters, which must be kept for two years (it refuses while a number is on its way).
+
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
 
 For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and

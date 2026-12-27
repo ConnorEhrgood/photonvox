@@ -1606,3 +1606,17 @@ second way out are off until somebody switches them on.
 - **Hickory's shape,** built by the version that wrote its engine: this version writes nothing while it is held, the same 15 rows wait as with 8fa15f3, and 8fa15f3 and the images kept as `before-911` both work on the new schema.
 - **The sentences about 911** are the ones Connor approved on 2026-12-26 (branch `fix/911-wording`): no promise that a call goes through, and nothing said about what the operator sees.
 - **Not in it:** what belongs to the engine evening (feature/engine-follow-me, whose scripts are live since 2026-12-24, and the gateway and database commits of fix/attack).
+
+## 2026-12-27 - Moving numbers in from another provider, the server side (branch feature/porting, off, not deployed)
+
+Connor asked for it on that day. Photon staff move a customer's numbers from the old provider to Photon's Telnyx account, and the customer sees how it stands. docs/PORTING.md has all of it; here is why it is as it is.
+
+- **The number is in the stock before it is ours,** as `porting`. Calls come from the first minute after the move, so it must be in the published phone system days before; and nothing may show it until then, above all no 911 call: the dispatcher would see the
+  old provider's address. That a number may ring and not be shown was true of the compiler's rules already. New are its own sentence, and that the people table, the spreadsheet and Number stock know it too.
+- **"Ported" isn't taken for "here".** Telnyx lists a number on its way as `port-pending` on the account; found is not enough. It is ours when it reads `active` and is on our connection, after we put it there and read it back.
+- **What Telnyx's sandbox taught that its description says otherwise:** changing one field of a group empties the others (a new name would have lost the account number, a new letter the bill); the same order asked for twice is two orders; and a deleted order, asked
+  for by its id, is answered with somebody's made-up one. So whole groups only, a lost answer is looked up by our reference, and nothing is read by id alone.
+- **Sending is still only from the description.** The sandbox refuses every order there and doesn't say what it misses. What can't be known before a first real refusal: whether a correction alone is enough. The page has "send it again", and it sends nothing that Telnyx
+  shows as under way.
+- **One transfer can be several orders,** each with a letter of its own. While one is refused and another has its day, a new day goes to the refused one alone.
+- **Found on the way:** the proxy stops a request at 2 MB, and a scanned letter is larger; the web server's log would have named the customer's file.

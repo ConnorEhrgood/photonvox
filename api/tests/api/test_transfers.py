@@ -634,6 +634,22 @@ def test_an_order_that_telnyx_splits_later_is_followed(client, world, on):
     assert {m["what"] for m in again(client, t)["missing"]} == {"papers.letter", "papers.bill"}                 # the new one has no papers
 
 
+def test_an_answer_to_a_change_that_is_about_something_else_is_not_believed(client, world, on):
+    t = begin(client, world)
+    first = on._port
+    on._port = lambda method, what, o, body: (200, {"data": {"id": "another", "status": {"value": "ported"}}}) if first(method, what, o, body) and method == "PATCH" else first(method, what, o, body)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": HOLDER}).json()
+    assert r["state"] == "draft" and r["error"] == "" and on.port(A)["end_user"]["admin"]["entity_name"] == NAME
+    assert put_paper(client, t, "bill").json()["state"] == "draft" and orders(t)[0].bill_ref in on.documents
+
+
+def test_a_number_somebody_added_at_telnyx_is_not_ours_to_say_anything_about(client, world, on):
+    t = begin(client, world, A)
+    on.port(A)["phone_numbers"].append({"phone_number": "17245550177"})
+    r = again(client, t)
+    assert [n["number"] for n in r["numbers"]] == [A] and r["orders"][0]["count"] == 1 and held("+17245550177") is None
+
+
 def test_somebody_elses_orders_are_never_taken_for_ours(client, world, on):
     t = begin(client, world)
     on._new_port(["+17245550177"], "photonvox:somebody-else")
