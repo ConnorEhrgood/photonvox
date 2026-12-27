@@ -1613,7 +1613,7 @@ Connor asked for it on that day. Photon staff move a customer's numbers from the
 
 - **The number is in the stock before it is ours,** as `porting`. Calls come from the first minute after the move, so it must be in the published phone system days before; and nothing may show it until then, above all no 911 call: the dispatcher would see the
   old provider's address. That a number may ring and not be shown was true of the compiler's rules already. New are its own sentence, and that the people table, the spreadsheet and Number stock know it too.
-- **"Ported" isn't taken for "here".** Telnyx lists a number on its way as `port-pending` on the account; found is not enough. It is ours when it reads `active` and is on our connection, after we put it there and read it back.
+- **"Ported" isn't taken for "here".** By its description Telnyx can list a number that is still on its way (`port-pending`) on the account, so found is not enough. It is ours when it reads `active` and is on our connection, after we put it there and read it back.
 - **What Telnyx's sandbox taught that its description says otherwise:** changing one field of a group empties the others (a new name would have lost the account number, a new letter the bill); the same order asked for twice is two orders; and a deleted order, asked
   for by its id, is answered with somebody's made-up one. So whole groups only, a lost answer is looked up by our reference, and what is read by its id counts only with that reference on it.
 - **Sending is still only from the description.** The sandbox refuses every order there and doesn't say what it misses. What can't be known before a first real refusal: whether a correction alone is enough. The page has "send it again", and it sends nothing that Telnyx

@@ -123,7 +123,7 @@ reference and becomes one more order of the transfer.
 3. Sending needs the platform administrator, `confirm=<number of numbers>`, a complete checklist of papers and details, a day that Telnyx still offers, everything saved here also at Telnyx, and an active customer (never a demo organization, never
    a simulated engine).
 4. The checklist's phone system lines don't stop the sending (the day is weeks off) but they are an alert to staff from three days before the day until they are right.
-5. When Telnyx says `ported`, the number is read on the account (`find_number`): it must be **in service** there (`status` is `active`: a number on its way can be listed as `port-pending`), and is put on our connection if it isn't. Only when it is
+5. When Telnyx says `ported`, the number is read on the account (`find_number`): it must be **in service** there (`status` is `active`: by the description a number still on its way can be listed as `port-pending`), and is put on our connection if it isn't. Only when it is
    read back like that the row becomes `active` with its id. Audited `number.ported_in`. A number of the order that isn't on the account keeps `porting`, and staff are told.
 6. Canceled: a number that no phone system names loses its row; one that is named becomes `failed` with "The transfer was canceled. Take the number out of the phone system, then remove it here." A new transfer for the same organization may take that
    row over: the number needn't leave the phone system for it.
