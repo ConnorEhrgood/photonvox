@@ -401,8 +401,9 @@ What it is: docs/PORTING.md. Off by default, and nothing writes a transfer while
 **With it:** API, worker, monitor and web app together; **migration 0035** (four new tables; `held_number.state` and `problem.kind` each allow more words; nothing for the API's role). It only adds: the version before runs beside it and
 after it. One setting: `NUMBER_TRANSFERS=false` (the default). It follows 0034.
 
-**The proxy, before it is switched on:** a signed letter can be 5 MB, and PhotonVox's Caddy file lets 2 MB through. `deploy/caddy/vox.caddy` now allows 6 MB on `/platform/transfers/*/papers/*` alone. It is copied into place by hand, as at
-the first deploy (step 5 there: `scp`, `caddy validate`, `caddy reload`; never recreate the proxy; Connor's go). Without it, larger scans fail in the browser with no sentence of ours.
+**The proxy, before it is switched on:** a signed letter can be 5 MB, and PhotonVox's Caddy file lets 2 MB through. `deploy/caddy/vox.caddy` now allows 6 MB on `/platform/transfers/*/papers/*` alone, and keeps these requests out of the
+proxy's access log: a paper's address has its file's name in it, often with the customer's. (Both tried with Caddy 2.11.7, the version on the host, and its log settings.) It is copied into place by hand, as at
+the first deploy (step 5 there: `scp`, `caddy validate`, `caddy reload`; never recreate the proxy; Connor's go). Without it, larger scans fail in the browser with no sentence of ours, and the names of letters and bills are in the proxy's log.
 
 **After the deploy, still off:** `readyz` says schema 0035. `manage drift` for every phone system shows what it showed before. Platform has no Transfers.
 

@@ -109,7 +109,8 @@ def test_the_list_the_check_the_days_the_customers_view_and_me(client, world, on
     begin(client, world, B)
     listed = api(client, "get").json()
     same_shape(listed, SAMPLES["list"])
-    assert keys(listed) == keys(SAMPLES["list"]) and [x["text"] for x in listed] == [None, "The name does not match."] and [x["day"] for x in listed] == [None, None]
+    assert keys(listed) == keys(SAMPLES["list"]) and [(x["code"], x["text"]) for x in listed] == [(None, None), ("ENTITY_NAME_MISMATCH", "The name does not match.")]
+    assert [x["day"] for x in listed] == [None, next(o["confirmed"] for o in t["orders"] if o["confirmed"])]          # (of the part that has one)
     checked = api(client, "post", "/check", json={"numbers": ["+17245550145", "+18005550143"]}).json()
     same_shape(checked, SAMPLES["check"])
     assert keys(checked) == keys(SAMPLES["check"]) and checked[1] == SAMPLES["check"][2]

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.carrier import PROVIDER_CARRIERS, carrier, port_rules as rules, shown
 from app.carrier.e911 import address_hash
-from app.carrier.ports import day_takers, first_day, going, missing, numbers_of, opened, orders_of, paper_of, state_of, waits_for_us, why_no_cancel
+from app.carrier.ports import day_takers, first_day, going, missing, numbers_of, opened, orders_of, paper_of, state_of, version, waits_for_us, why_no_cancel
 from app.carrier.service import PROVIDER
 from app.emergency import published
 from app.models import (EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, PhoneSystem, PortNumber, PortOrder, PortRequest, Site, Tenant, utcnow)
@@ -43,7 +43,7 @@ def has_gateway(s: Session, tenant_id: uuid.UUID) -> Optional[bool]:
     return key in (i.own_gateways or {}) or any(u.get("key") == key for u in i.upstreams or [])
 
 
-def _checklist(s: Session, r: PortRequest, numbers: Sequence[PortNumber], now: datetime) -> List[Dict[str, Any]]:
+def _checklist(s: Session, r: PortRequest, orders: Sequence[PortOrder], numbers: Sequence[PortNumber], now: datetime) -> List[Dict[str, Any]]:
     """What must be right on the day, looked at each time. None of it stops the sending."""
     def line(key: str, ok: bool, text: str, link: Optional[str]) -> Dict[str, Any]:
         return {"key": key, "ok": ok, "text": text, "link": None if ok else link}
@@ -59,13 +59,15 @@ def _checklist(s: Session, r: PortRequest, numbers: Sequence[PortNumber], now: d
     if d is None:
         out.append(line("letter", False, "The signed letter isn't here yet.", "papers"))
     else:
-        age = (rules.today(r.submitted_at or now) - d.signed_on).days
-        if r.details_at is not None and r.details_at > d.uploaded_at:
+        # Looked at while something still waits for us: once it is sent, the letter that went with it is the one that counts, and no other can be uploaded.
+        sent = None if waits_for_us(r, orders) else max((o.sent_at for o in orders if o.sent_at is not None), default=r.submitted_at)
+        age = (rules.today(sent or now) - d.signed_on).days
+        if sent is None and r.details_at is not None and r.details_at > d.uploaded_at:
             out.append(line("letter", False, "The name, the signer, the billing number or the address was changed after the letter was uploaded. If the letter says something else, it must "
                             "be signed again.", "papers"))
             return out
-        out.append(line("letter", age < rules.LETTER_DAYS, f"The letter {'was' if r.submitted_at else 'is'} {age} day{'' if age == 1 else 's'} old"
-                        + (" when the transfer was sent." if r.submitted_at else f". It must be sent before it is {rules.LETTER_DAYS} days old."), "papers"))
+        out.append(line("letter", age < rules.LETTER_DAYS, f"The letter {'was' if sent else 'is'} {age} day{'' if age == 1 else 's'} old"
+                        + (" when the transfer was sent." if sent else f". It must be sent before it is {rules.LETTER_DAYS} days old."), "papers"))
     return out
 
 
@@ -129,7 +131,7 @@ def view(s: Session, r: PortRequest, administrator: bool, now: Optional[datetime
                 for p in o.problems for fix in (p["fixes"] or [None])]
     end = rules.ends_on(r.state, r.created_at, [o.problem_since for o in orders if o.status == "exception"]) if r.closed_at is None else None
     return {
-        "id": str(r.id), "tenant_id": str(r.tenant_id), "organization": tenant.name if tenant else "", "state": r.state, "note": r.note, "created_at": _iso(r.created_at),
+        "id": str(r.id), "version": version(r), "tenant_id": str(r.tenant_id), "organization": tenant.name if tenant else "", "state": r.state, "note": r.note, "created_at": _iso(r.created_at),
         "created_by": r.created_by_label, "submitted_at": _iso(r.submitted_at), "checked_at": _iso(r.checked_at), "error": r.error, "ends_on": end.isoformat() if end else None,
         "numbers": [{"number": n.number, "state": n.state, "order_id": str(n.order_id) if n.order_id else None} for n in numbers],
         "holder": {**_shape(r.holder or {}, opened(r.account_number_sealed)), "pin": {"set": bool(r.pin_sealed)}},
@@ -141,7 +143,7 @@ def view(s: Session, r: PortRequest, administrator: bool, now: Optional[datetime
                 "cancel_until": _iso(first - rules.CANCEL_BEFORE) if first else None},
         "orders": [{"id": str(o.id), "state": state_of(o), "telnyx_status": o.status, "support_key": o.support_key, "count": sum(n.order_id == o.id for n in numbers),
                     "confirmed": _iso(o.day_confirmed), "problems": problems(o)} for o in orders],
-        "missing": lacking, "checklist": _checklist(s, r, numbers, now), "comments": list(r.comments),
+        "missing": lacking, "checklist": _checklist(s, r, orders, numbers, now), "comments": list(r.comments),
         "can": {"edit": waits_for_us(r, orders), "edit_day": bool(day_takers(orders, now)), "submit": todo and not why_not,
                 "cancel": not no_cancel, "why_not_submit": why_not, "why_not_cancel": no_cancel},
     }
@@ -153,14 +155,21 @@ def rows(s: Session) -> List[Dict[str, Any]]:
     for r, name in s.execute(select(PortRequest, Tenant.name).outerjoin(Tenant, Tenant.id == PortRequest.tenant_id)
                              .order_by(PortRequest.closed_at.is_not(None), PortRequest.created_at.desc())).all():
         orders, numbers = orders_of(s, r), numbers_of(s, r)
+        first = _problem(r, orders)
         out.append({"id": str(r.id), "tenant_id": str(r.tenant_id), "organization": name or "", "state": r.state, "count": len(numbers), "first_number": numbers[0].number,
-                    "day": _iso(_all_confirmed(orders)), "wished": _iso(r.day_wished), "created_at": _iso(r.created_at), "checked_at": _iso(r.checked_at), "text": reason(r, orders)})
+                    "canceled": sum(n.state == "canceled" for n in numbers), "day": _iso(first_day(orders) or _all_confirmed(orders)), "wished": _iso(r.day_wished),
+                    "created_at": _iso(r.created_at), "checked_at": _iso(r.checked_at), "code": first["code"] if first else None, "text": reason(r, orders)})
     return out
+
+
+def _problem(r: PortRequest, orders: Sequence[PortOrder]) -> Optional[Mapping[str, Any]]:
+    return next((p for o in orders if state_of(o) == "attention" for p in o.problems), None) if r.state == "attention" else None
 
 
 def reason(r: PortRequest, orders: Sequence[PortOrder]) -> Optional[str]:
     """Why it needs attention: the first problem's sentence. None while it doesn't."""
-    return next((p["text"] for o in orders if state_of(o) == "attention" for p in o.problems), "Telnyx shows a state PhotonVox doesn't know.") if r.state == "attention" else None
+    first = _problem(r, orders)
+    return first["text"] if first else "Telnyx shows a state PhotonVox doesn't know." if r.state == "attention" else None
 
 
 def for_customer(s: Session, tenant_id: uuid.UUID) -> List[Dict[str, Any]]:

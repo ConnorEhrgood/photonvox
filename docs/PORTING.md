@@ -55,6 +55,8 @@ the same question (a restore, `manage publish`, the worker). A running version t
 **Every other place that reads the number stock:** the people table and the spreadsheet give such a number to somebody as a direct number that is *not* shown, and say so; the spreadsheet refuses it as a site's 911 number; Number stock doesn't
 move it to another organization, give it back, order it or register it for 911 (`number_porting`); `manage confirm-911`, `carrier-number-adopt` and the takeover refuse it as any number held through Telnyx or held already; the staff's
 daily summary and the customer's 911 page leave it out of the unconfirmed 911 numbers.
+**Being on the account's list is not being here,** there neither: Telnyx's description has the states `port-pending`, `port-failed` and `ported-out` for numbers that another provider has. "Check again" on a number that a canceled transfer left behind,
+"Use it without paying" and `manage carrier-number-adopt` don't take such a number.
 
 Until then the customer's sites call out, and call 911, with a number bought from Telnyx, registered at the site's address (docs/TELNYX.md). **Nothing switches a site's 911 number by itself after the move**: staff register the moved number, then
 change it in the phone system and publish.
@@ -102,12 +104,13 @@ and, always shown: "The customer must not cancel the old service before the numb
 | `canceled` | `cancelled` in all, or a draft that Telnyx no longer has |
 
 A request can become **several orders** at Telnyx (`POST /porting_orders` answers a list: by old provider and area). The request's state is the worst of theirs, in this order: attention, moving, canceling, waiting, confirmed, draft, done, canceled.
-A status nobody knows, a code nobody knows on an order that is under way, and an order that Telnyx no longer shows (neither in the list nor by its id) are shown as they came, as `attention`, never dropped. An order that Telnyx splits later is found by the same
+When a canceled order and a live one both name a number (Telnyx's porting team ended one and made another), it is in the live one.
+A status nobody knows, a code nobody knows on an order that is under way, and an order that Telnyx no longer shows (neither in the list nor by its id; also a draft that was sent without an answer) are shown as they came, as `attention`, never dropped. An order that Telnyx splits later is found by the same
 reference and becomes one more order of the transfer.
 
 ## Data (migration 0035, expand only)
 - `held_number.state` also allows `porting`. The version before knows only `active` as usable, so after a way back these numbers stay unusable for 911 and caller ID, and the document that names them stays valid (tried: DEPLOY.md).
-- `port_request`: id, tenant_id, state, the holder's details (**account number and PIN sealed**, never returned: the page gets "ends in 1234", only of a number of eight characters or more, and "set"), full or partial, the wished day, the old
+- `port_request`: id, tenant_id, state, the holder's details (**account number and PIN sealed**, also those that were corrected here, so that Telnyx's words about them stay hidden; never returned: the page gets "ends in 1234", only of a number of eight characters or more, and "set"), full or partial, the wished day, the old
   provider's record (its account number sealed too), the comments, who and when, `checked_at`, `error`, `untold` (something saved here isn't at Telnyx), `busy_until`.
 - `port_order`: Telnyx's order id, request, status, details (codes, their sentence, the fields to correct), the wished and the confirmed time, support key, Telnyx's ids of its papers.
 - `port_number`: number (unique among those whose transfer is open), request, order, state.
@@ -119,6 +122,7 @@ reference and becomes one more order of the transfer.
 ## Rules (critical modules, 100% branch coverage)
 1. **Never twice.** The request is committed before Telnyx is asked, `customer_reference` is `photonvox:<request id>`. A POST whose answer was lost is looked up by that reference (`GET /porting_orders`, `filter[customer_reference]`), never sent
    again. Before anything is sent or canceled the orders are read; only one that Telnyx itself shows as `draft` or `exception` is sent. One person at a time (`busy_until`, five minutes at most): the second waits a few seconds, then is told so, and the worker comes back later.
+   One that is over is never read or sent again, whatever Telnyx says of its orders later.
 2. A document must be linked to its order within 30 minutes or Telnyx deletes it, so uploading and linking are one request of ours. PDF, JPEG or PNG by their first bytes, 5 MB at most (the proxy lets 6 MB through on this path alone).
 3. Sending needs the platform administrator, `confirm=<number of numbers>`, a complete checklist of papers and details, a day that Telnyx still offers, everything saved here also at Telnyx, and an active customer (never a demo organization, never
    a simulated engine).
@@ -128,16 +132,19 @@ reference and becomes one more order of the transfer.
 6. Canceled: a number that no phone system names loses its row; one that is named becomes `failed` with "The transfer was canceled. Take the number out of the phone system, then remove it here." A new transfer for the same organization may take that
    row over: the number needn't leave the phone system for it.
 7. No name, address, account number, PIN or file in a log line or an audit row. Telnyx's sentences go through `quotable`, and the account number and the PIN are taken out of whatever Telnyx says, before that. A paper's file name is cut out of the
-   web server's log, and a refused request isn't said back (`app/main.py`).
+   web server's log, the proxy doesn't log a paper's request at all (`log_skip` in `deploy/caddy/vox.caddy`: its log has whole addresses), a refused request isn't said back (`app/main.py`), and a database error's text has no values (`app/db.py`).
 8. The worker reads open orders every 15 minutes, and every 2 minutes from an hour before the confirmed time until the numbers are here (a day at most), and while a record or a lost answer is awaited. After the number sweep and the balance, under the
-   same time limits, pauses and key probe. **It goes on when `NUMBER_TRANSFERS` is switched off:** what is under way moves either way.
+   same time limits and key probe. When Telnyx doesn't answer about a transfer, the transfers wait five minutes; the numbers and their 911 are read all the same, and that one has its next turn after the others. Comments that can't be read hold up
+   nothing: not the worker, not a sending, not a canceling. **It goes on when `NUMBER_TRANSFERS` is switched off:** what is under way moves either way.
 9. A transfer that Telnyx never answered about can be canceled here once Telnyx says that it has none. Should the lost draft appear there later, it is nobody's: it costs nothing, moves nothing, and Telnyx deletes it after 30 days.
 
 ## Alerts (Photon's own staff address, as the other carrier alerts)
-- `port_attention`: Telnyx or the old provider refused something. Customer, numbers' count, the reason. Closes when it is corrected. Also, for three days, when a transfer ended at Telnyx and nobody here canceled it.
+- `port_attention`: Telnyx or the old provider refused something. Customer, numbers' count, the reason. Closes when it is corrected. Also when Telnyx ended a transfer, or a part of it, and nobody here canceled it: until three days after the
+  transfer is over.
 - `port_not_ready`: three days or less before the confirmed day, a number isn't in the published phone system, or the engine has no Telnyx gateway. "Calls to it would reach nobody." Also when a number moved and still rings nobody (three days).
 - `port_late`: two hours after the confirmed time the numbers aren't here.
 Should Telnyx say that a day is confirmed and not name it, the alerts reckon with the one that was asked for; nobody is shown it as confirmed. A fault in this never keeps back the alerts about 911.
+"Back to normal" is said only when something was put right: not when the day is gone because somebody refused the move, and not when the transfer was canceled.
 The day's confirmation and the end are on the page; mails to customers are not part of this (new mails to customers need Connor's yes).
 
 ## API
@@ -150,7 +157,7 @@ GET    /platform/transfers                        the list, open ones first
 POST   /platform/transfers/check                  {numbers}  ->  [{number, portable, reason}]
 POST   /platform/transfers                        {tenant_id, numbers, note}  ->  201 the transfer
 GET    /platform/transfers/{id}                   the transfer, its orders, checklist and comments. Asks Telnyx nothing
-PATCH  /platform/transfers/{id}                   {holder?, scope?, day?, note?, from_record?}; to Telnyx in the same request
+PATCH  /platform/transfers/{id}                   {holder?, scope?, day?, note?, from_record?, based_on?}; to Telnyx in the same request
 POST   /platform/transfers/{id}/record            {customer_agreed: true}  ->  202; the answer is in the transfer
 GET    /platform/transfers/{id}/letter            the letter to sign (PDF from Telnyx); ?order=<orders[].id> when there are several
 PUT    /platform/transfers/{id}/papers/{kind}     the file as the body; ?name=&signed_on=
@@ -163,8 +170,9 @@ POST   /platform/transfers/{id}/refresh
 GET    /tenants/{tenant_id}/transfers             customers: [{numbers, state, day}]
 ```
 Every change answers with the transfer as it is afterward. `numbers` may be typed as people write them; at most 50 in one transfer (Telnyx names only the first 50 of an order).
-- **PATCH:** what is left out stays; in `holder`, `account_number: ""` and `pin: ""` take them out; `scope` is sent whole; `day` is the `from` of one of the offered days, or null. `from_record: true` takes name, signer, billing number, account number and
+- **PATCH:** what is left out stays, also a part of the address; any save, also an empty one, tells Telnyx again what it didn't take; in `holder`, `account_number: ""` and `pin: ""` take them out; `scope` is sent whole; `day` is the `from` of one of the offered days, or null. `from_record: true` takes name, signer, billing number, account number and
   address from the old provider's record (the page can't copy the account number: it never gets it). Saved here even when Telnyx doesn't take it: then the answer is 200 and `error` says so.
+  `based_on` is the `version` of the transfer as the page read it: when somebody saved something since, nothing is saved (409 `changed_meanwhile`). Left out, the last one to save wins, field by field.
 - **papers:** `kind` is `letter` or `bill`. `signed_on` is the date on the paper: a must for the letter, for the bill the date of the bill, if known.
 - **letter with several orders:** each order has a letter of its own, with its own numbers. Without `order` the answer is 409 `several_letters`. The customer signs all of them; they are uploaded as one file.
 - **submit** also sends again after a correction: only the orders Telnyx refused, never one that is under way.
@@ -172,7 +180,7 @@ Every change answers with the transfer as it is afterward. `numbers` may be type
 ### The transfer, as staff's page gets it
 ```json
 {
-  "id": "uuid", "tenant_id": "uuid", "organization": "Example Bakery", "state": "attention", "note": "",
+  "id": "uuid", "version": "3f0c9a1be77d2458", "tenant_id": "uuid", "organization": "Example Bakery", "state": "attention", "note": "",
   "created_at": "iso", "created_by": "Pat Example", "submitted_at": "iso or null", "checked_at": "iso or null", "error": "", "ends_on": "2027-01-10 or null",
   "numbers": [{"number": "+17245550142", "state": "attention", "order_id": "uuid or null"}],
   "holder": {"name": "Example Bakery LLC", "signer": "Pat Example", "billing_number": "+17245550142", "account_number": {"set": true, "ends_in": "1234"}, "pin": {"set": false},
@@ -194,8 +202,11 @@ Every change answers with the transfer as it is afterward. `numbers` may be type
 - `record.holder` has the shape of `holder` without `pin`; `record.numbers` are the other numbers on that account, `record.provider` the old provider's name.
 - `checklist[].key` is `rings`, `gateway`, `911` or `letter`; `link` is `numbers`, `911` (the organization's pages), `upstreams` (Platform), `papers` (this page) or null. The sentence about the old service isn't in it: the page always shows it.
 - `ends_in` is empty for an account number shorter than eight characters.
+- `version` is another word after each change that staff save (details, scope, day, note), and the same after a look at Telnyx.
+- `checklist`'s letter is judged against today while something waits for us; once everything is sent, by its age on the day of the last sending.
 
-The list has `id, tenant_id, organization, state, count, first_number, day, wished, created_at, checked_at, text`: `day` is the confirmed day or null, `text` the first problem of one that needs attention, else null.
+The list has `id, tenant_id, organization, state, count, first_number, canceled, day, wished, created_at, checked_at, code, text`: `canceled` says how many of its numbers stay with the old provider (a transfer can be `done` with some of them), `day` is the first day
+that is confirmed for a part of it, or null (`day.confirmed` of the transfer itself waits for every part; so a day beside a state before `confirmed` is only a part's), `code` and `text` are the first problem of one that needs attention, else null.
 A customer gets one entry for each group of numbers that moves together, open ones and those that ended in the last 30 days; `day` only once it is confirmed.
 `fix` is one of our own field names (`holder.name`, `holder.signer`, `holder.billing_number`, `holder.account_number`, `holder.pin`, `holder.address`, `scope`, `day`), from Telnyx's `remediation.fields`; `paper` is `letter` or `bill`; both null: the text alone.
 A detail of Telnyx's that names two fields is two entries with the same text.

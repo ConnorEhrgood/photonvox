@@ -59,11 +59,16 @@ class TelnyxError(Exception):
         return self.message == OUT_OF_TIME
 
 
+def shortened(text: str, most: int) -> str:
+    """A sentence of at most this many characters: cut between two words, and with "…" where it was cut."""
+    return text if len(text) <= most else text[:most].rsplit(" ", 1)[0][:most - 1].rstrip(" ,;:") + "…"
+
+
 def quotable(detail: str) -> str:
     """Telnyx's own sentence (an error's `detail`) as it may be shown: one line, long words and long numbers taken out (a key, an id, a phone
     number), cut to DETAIL_MAX. Empty when nothing readable is left."""
     text = _DIGITS.sub(" ", _LONG_WORD.sub(" ", _CONTROL.sub(" ", detail)))
-    text = " ".join(text.split())[:DETAIL_MAX].strip()
+    text = shortened(" ".join(text.split()), DETAIL_MAX)
     return text if any(c.isalpha() for c in text) else ""
 
 

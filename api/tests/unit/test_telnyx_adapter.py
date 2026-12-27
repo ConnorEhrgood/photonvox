@@ -429,7 +429,8 @@ def test_telnyxs_own_sentence_is_used_when_it_has_one_else_the_title_else_no_rea
 
 def test_a_detail_is_cut_and_never_quotes_a_key_an_id_or_a_number():
     long = "Word " * 80
-    assert plain(422, None, "T", long) == ("Telnyx refused it: " + long.strip()[:telnyx.DETAIL_MAX].strip(), False)
+    assert plain(422, None, "T", long) == ("Telnyx refused it: " + "Word " * 39 + "Word…", False)            # between two words, and it says so
+    assert telnyx.shortened("Two words", 9) == "Two words" and telnyx.shortened("Two words", 8) == "Two…" and telnyx.shortened("x" * 30, 9) == "x" * 8 + "…"
     assert len(plain(422, None, "T", long)[0]) <= len("Telnyx refused it: ") + telnyx.DETAIL_MAX
     # long words (keys, ids, links), long numbers (a phone number) and control characters are taken out; the rest is still Telnyx's sentence
     assert plain(422, None, "T", "Key KEY0123456789ABCDEF_fake0123456789ABCDEF is bad for +1 (724) 350-4845\nnow") == ("Telnyx refused it: Key is bad for now", False)

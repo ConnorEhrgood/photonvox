@@ -21,7 +21,8 @@ from tests.api.test_phone_system import MAIN, agent, built, connect, eng, run  #
 from tests.api.test_publish_carrier import N2, go_telnyx, publish, register
 from tests.api.test_transfers_gate import draft, rings, save, shown_by
 from tests.api.test_transfers_worker import ported, published, staffs_problems  # noqa: F401 - fixtures
-from tests.api.transfers import (A, ACCOUNT, B, PIN, again, api, audits, begin, cancel, held, look, numbers, on, orders, ready, row, sent, submit, work)  # noqa: F401 - fixtures
+from tests.api.transfers import A, ACCOUNT, B, PIN, again, api, begin, cancel, held, look, on, orders, put_paper, ready, row, sent, signed, submit, work  # noqa: F401 - fixtures
+from tests.fake_telnyx import next_weekday
 
 
 def answers(on, change):
@@ -303,6 +304,91 @@ def test_a_move_that_failed_on_its_day_is_never_called_back_to_normal(alerting, 
     with SystemSession() as s:
         if state != "confirmed":
             assert {p.close_reason for p in s.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("port_late", "port_not_ready")))).scalars()} == {"transfer over"}
+
+
+# ---- what the page needs (the review of the pages, the same day) ----
+
+def letter_line(t):
+    return next(c for c in t["checklist"] if c["key"] == "letter")
+
+
+def test_the_letter_is_judged_only_while_something_waits_for_us(client, world, on):
+    """A corrected name, sent again with the same letter: "it must be signed again" stood there until the end, and no letter could be uploaded any more."""
+    t = sent(client, world, A)
+    on.port_becomes(A, "exception", [on.detail("ENTITY_NAME_MISMATCH")])
+    again(client, t)
+    assert letter_line(look(client, t))["text"].startswith("The letter is 2 days old. It must be sent before")
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"name": "New Name"}}).json()
+    assert letter_line(r)["ok"] is False and "was changed after the letter" in letter_line(r)["text"]
+    assert letter_line(submit(client, t).json()) == {"key": "letter", "ok": True, "text": "The letter was 2 days old when the transfer was sent.", "link": None}
+
+
+def test_a_letter_signed_after_the_first_sending_has_its_age_on_the_day_of_the_last(client, world, on):
+    t = sent(client, world, A)
+    with SystemSession() as s:
+        s.execute(update(PortRequest).values(submitted_at=utcnow() - timedelta(days=20)))
+        s.commit()
+    on.port_becomes(A, "exception", [on.detail("INVALID_OR_MISSING_LOA", paper="loa")])
+    again(client, t)
+    assert put_paper(client, t, "letter", signed_on=signed(1)).status_code == 200
+    assert letter_line(submit(client, t).json())["text"] == "The letter was 1 day old when the transfer was sent."
+
+
+def test_a_cancel_whose_answer_was_lost_is_not_called_unsure_once_telnyx_shows_it(client, world, on):
+    t = sent(client, world, A)
+    on.fail_next(f"POST /porting_orders/{orders(t)[0].ref}/actions/cancel", status=503, applied=True)
+    r = cancel(client, t).json()
+    assert (r["state"], r["error"]) == ("canceling", "")
+
+
+def test_the_list_says_the_day_of_the_part_that_has_one_how_many_stay_and_the_problems_code(client, world, on):
+    t = sent(client, world)
+    on.split(B)
+    day = utcnow() + timedelta(days=5)
+    on.port_becomes(A, "foc-date-confirmed", day=day)
+    on.port_becomes(B, "exception", [on.detail("ENTITY_NAME_MISMATCH", "The name does not match.")])
+    line = lambda: api(client, "get").json()[0]       # noqa: E731
+    again(client, t)
+    assert (line()["state"], line()["code"], line()["day"][:10], line()["canceled"]) == ("attention", "ENTITY_NAME_MISMATCH", day.isoformat()[:10], 0)
+    assert look(client, t)["day"]["confirmed"] is None                                                # (the transfer's own: once every part has its day)
+    on.port_becomes(B, "cancelled")
+    ported(on, A, day=day)
+    on.put_number(A)
+    again(client, t)
+    assert (line()["state"], line()["code"], line()["text"], line()["count"], line()["canceled"], line()["day"][:10]) == ("done", None, None, 2, 1, day.isoformat()[:10])
+
+
+def test_the_first_day_can_be_asked_for_again_when_the_old_provider_confirmed_another(client, world, on):
+    t = sent(client, world, A)
+    first = look(client, t)["day"]["wished"]
+    on.port_becomes(A, "foc-date-confirmed", day=next_weekday(12))
+    again(client, t)
+    n = len(on.calls)
+    r = api(client, "patch", f"/{t['id']}", json={"day": first})
+    assert r.status_code == 200 and [c["body"] for c in on.calls[n:] if c["method"] == "PATCH"] == [{"activation_settings": {"foc_datetime_requested": first}}]
+
+
+def test_what_did_not_reach_telnyx_says_when_it_is_told_and_any_save_tells_it(client, world, on):
+    t = ready(client, world, A)
+    on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=503)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"name": "New Name"}}).json()
+    assert r["error"] == ("Saved here, but not at Telnyx yet: Telnyx is not answering right now. It is told with the next save, and before the letter is made or anything is sent.")
+    assert api(client, "patch", f"/{t['id']}", json={"note": "Call on Monday"}).json()["error"] == "" and on.port(A)["end_user"]["admin"]["entity_name"] == "New Name"
+    on.fail_next(f"PATCH /porting_orders/{orders(t)[0].ref}", status=422, detail="The name is " + "very " * 60 + "long")
+    said = api(client, "patch", f"/{t['id']}", json={"holder": {"name": "Another"}}).json()["error"]
+    assert said.startswith(ports.UNSAVED + "Telnyx refused it: The name is very") and said.endswith(" very…")
+
+
+def test_a_save_over_what_somebody_else_saved_meanwhile_is_refused_when_the_page_says_what_it_saw(client, world, on):
+    t = ready(client, world, A)
+    seen = look(client, t)["version"]
+    assert again(client, t)["version"] == seen                                                        # a look at Telnyx is nobody's change
+    other = api(client, "patch", f"/{t['id']}", json={"holder": {"pin": "9876"}, "based_on": seen}).json()
+    assert other["version"] != seen and "9876" not in str(other)
+    n = len(on.calls)
+    r = api(client, "patch", f"/{t['id']}", json={"holder": {"address": {"street": "2 New St"}}, "based_on": seen})
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "changed_meanwhile") and len(on.calls) == n and look(client, t)["holder"]["address"]["street"] == "1 Example St"
+    assert api(client, "patch", f"/{t['id']}", json={"holder": {"name": "New Name"}}).status_code == 200                                    # a page that doesn't say: as before
 
 
 # ---- what an exception says ----

@@ -114,6 +114,7 @@ class ChangeIn(BaseModel):
     day: Optional[AwareDatetime] = None
     note: Optional[text(200)] = None                             # type: ignore[valid-type]
     from_record: bool = False
+    based_on: Optional[str] = Field(None, max_length=40)         # the transfer's `version` as the page read it: refused when somebody changed it since
 
 
 class RecordIn(BaseModel):
@@ -157,7 +158,7 @@ def _holder(h: HolderIn) -> Dict[str, Any]:
 def change(transfer_id: uuid.UUID, body: ChangeIn, who: Who = Depends(staff)) -> Dict[str, Any]:
     with SystemSession() as s:
         r = ports.edit(s, _actor(who), transfer_id, holder=_holder(body.holder) if body.holder is not None else None, scope=body.scope.model_dump() if body.scope is not None else None,
-                       day=body.day, set_day="day" in body.model_fields_set, note=body.note, from_record=body.from_record)
+                       day=body.day, set_day="day" in body.model_fields_set, note=body.note, from_record=body.from_record, based_on=body.based_on)
         return port_views.view(s, r, who.is_platform_admin)
 
 

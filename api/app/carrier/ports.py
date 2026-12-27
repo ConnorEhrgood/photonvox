@@ -15,6 +15,7 @@ What holds throughout:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 import uuid
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session
 from app import audit, crypto
 from app.carrier import port_rules as rules, service, shown, telnyx_ports
 from app.carrier.service import PROVIDER, SYSTEM, Actor, CarrierError
-from app.carrier.telnyx import TelnyxClient, TelnyxError
+from app.carrier.telnyx import TelnyxClient, TelnyxError, shortened
 from app.models import CarrierConnection, HeldNumber, PortDocument, PortNumber, PortOrder, PortRequest, Tenant, utcnow
 
 WORK_S = 120.0                                   # no call to Telnyx starts later than this in one request
@@ -48,6 +49,7 @@ UNREAD = "PhotonVox couldn't look at this transfer at Telnyx: "
 UNSURE_SENT = "Telnyx didn't answer when this was sent, and doesn't show it as sent. Look again in a few minutes before you send it again."
 UNSURE_CANCELED = "Telnyx may not have canceled all of it: look again in a few minutes. "
 UNSAVED = "Saved here, but not at Telnyx yet: "
+TOLD_LATER = "Telnyx is not answering right now. It is told with the next save, and before the letter is made or anything is sent."
 SENT_ALREADY = "This transfer has been sent. Its papers can be changed only when Telnyx asks for it."
 CANCELED_NAMED = "The transfer was canceled. Take the number out of the phone system, then remove it here."
 TOO_LATE = "The numbers move in less than 48 hours. Now only Telnyx can stop it, by phone."
@@ -447,11 +449,12 @@ def _tell(s: Session, conn: CarrierConnection, client: TelnyxClient, r: PortRequ
         try:
             x = telnyx_ports.change(client, o.ref, body)
         except TelnyxError as e:
-            first = first or _refused(s, conn, e).body["detail"]
+            said = _refused(s, conn, e).body["detail"]
+            first = first or (TOLD_LATER if e.transient or e.out_of_time else said)
         else:
             if x is not None:
                 _note(o, x, utcnow())
-    r.untold, r.error = bool(first) or not orders_of(s, r), (UNSAVED + first)[:400] if first else r.error if r.error in (LOST, NONE_THERE) else ""
+    r.untold, r.error = bool(first) or not orders_of(s, r), shortened(UNSAVED + first, 400) if first else r.error if r.error in (LOST, NONE_THERE) else ""
     _settle(s, r, utcnow())
     s.commit()
 
@@ -502,23 +505,32 @@ def _offered(s: Session, client: TelnyxClient, r: PortRequest, now: datetime) ->
     return rules.offered([telnyx_ports.windows(client, ref) for ref in refs])
 
 
+def version(r: PortRequest) -> str:
+    """What staff saved here, as one word that is another one after each change. (The account number and the PIN go in sealed.)"""
+    saved = [r.holder, r.account_number_sealed, r.pin_sealed, r.scope, r.day_wished.isoformat() if r.day_wished else None, r.note]
+    return hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, Any]] = None, scope: Optional[Mapping[str, Any]] = None, day: Optional[datetime] = None,
-         set_day: bool = False, note: Optional[str] = None, from_record: bool = False) -> PortRequest:
+         set_day: bool = False, note: Optional[str] = None, from_record: bool = False, based_on: Optional[str] = None) -> PortRequest:
     """Staff's changes: saved here, then told to Telnyx in the same request. `holder` has only the fields to change ("" takes one out); `scope` is whole; `set_day` says that `day` was
-    sent (None: no day)."""
+    sent (None: no day). `based_on`: the `version` of what the person was looking at; somebody else has changed it since, so nothing is saved over it."""
     with working(s, rid) as r:
         now, changed = utcnow(), []
         details = holder is not None or scope is not None or from_record
-        retry = r.untold and (details or set_day)            # the same once more, after Telnyx didn't take it: told again though nothing is new here
+        retry = r.untold                         # Telnyx didn't take something: any save tells it again, though nothing may be new here
         conn = service.connection(s)
         client = _client(conn, r)
         if r.closed_at is not None or (details and not waits_for_us(r, orders_of(s, r))):
             raise _not_now(r)
+        if based_on is not None and based_on != version(r):
+            raise CarrierError(409, "changed_meanwhile", "Nothing was saved: somebody else changed this transfer meanwhile. Look at it again, then make your change once more.")
         if from_record and r.record_state != "got":
             raise CarrierError(409, "no_record", "The old provider's record isn't here.")
         if scope is not None and scope.get("new_billing_number") in {n.number for n in numbers_of(s, r)}:
             raise CarrierError(422, "bad_billing_number", f"{shown(scope['new_billing_number'])} moves too. The account's main number must then be one that stays.")
-        if set_day and (day != r.day_wished or r.untold):
+        # Also the day that is on record here already, when an order has another: the old provider confirmed its own, or Telnyx didn't hear of this one.
+        if set_day and (day != r.day_wished or (day is not None and any((o.day_confirmed or o.day_wished) != day for o in day_takers(orders_of(s, r), now)))):
             if day is None and r.state != "draft":
                 raise CarrierError(422, "no_day", "Choose another day.")
             if day is not None:
@@ -551,7 +563,7 @@ def edit(s: Session, who: Actor, rid: uuid.UUID, holder: Optional[Mapping[str, A
                 r.details_at = now
         s.commit()
         if changed or retry:
-            _tell(s, conn, client, r, new_day="day" in changed)
+            _tell(s, conn, client, r, new_day=retry or "day" in changed)
     return request(s, rid)
 
 
@@ -826,7 +838,7 @@ def send(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> Port
         if len(refused) == len(todo):
             raise CarrierError(409, "not_sent", f"Nothing was sent. {refused[0]}")
         if refused:
-            r.error = f"Telnyx didn't take {len(refused)} of {len(todo)} orders. {refused[0]}"[:400]
+            r.error = shortened(f"Telnyx didn't take {len(refused)} of {len(todo)} orders. {refused[0]}", 400)
         elif unsure and any(o.status in rules.SEND for o in orders_of(s, r)):
             r.error = UNSURE_SENT
         s.commit()
@@ -897,8 +909,8 @@ def call_off(s: Session, who: Actor, rid: uuid.UUID, confirm: Optional[int]) -> 
             except TelnyxError as e:
                 s.rollback()
                 failed = failed or _refused(s, conn, e).body["detail"]
-        if failed and r.closed_at is None:
-            r.error = (UNSURE_CANCELED + failed)[:400]
+        if failed and any(state_of(o) != "canceling" for o in going(orders_of(s, r))):          # (only the answer was lost: what was read since says that it is being canceled)
+            r.error = shortened(UNSURE_CANCELED + failed, 400)
             s.commit()
     return request(s, rid)
 
@@ -971,7 +983,7 @@ def look(s: Session, conn: CarrierConnection, client: TelnyxClient, rid: uuid.UU
             no = _refused(s, conn, e).body
             code = no["code"]
             if code == "carrier_error":
-                r.checked_at, r.error = now, r.error or (UNREAD + no["detail"])[:400]
+                r.checked_at, r.error = now, r.error or shortened(UNREAD + no["detail"], 400)
                 s.commit()
         return r.state != was, code
 

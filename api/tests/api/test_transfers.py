@@ -593,7 +593,7 @@ def test_one_transfer_becomes_several_orders_and_one_is_refused_while_the_other_
     bad = next(o for o in r["orders"] if o["state"] == "attention")
     assert [(p["code"], p["fix"], p["paper"]) for p in bad["problems"]] == [("ENTITY_NAME_MISMATCH", "holder.name", None), ("INVALID_OR_MISSING_INVOICE", None, "bill")]
     assert r["ends_on"] == bad["problems"][0]["ends_on"] == (port_rules.today(utcnow()) + timedelta(days=14)).isoformat()
-    assert api(client, "get").json()[0]["text"] == "The name does not match." and api(client, "get").json()[0]["day"] is None
+    assert api(client, "get").json()[0]["text"] == "The name does not match." and api(client, "get").json()[0]["day"] == day.isoformat()          # (the list: the part that has one)
     # corrected, and sent again: only the one that was refused, and the other keeps its day
     before = json.dumps(on.port(A), sort_keys=True)
     r = api(client, "patch", f"/{t['id']}", json={"holder": {"name": "EXAMPLE BAKERY LLC"}, "day": api(client, "get", f"/{t['id']}/days").json()[4]["from"]})
@@ -1044,7 +1044,7 @@ def test_the_worker_reads_the_same_as_the_button_and_the_list_is_open_ones_first
     second = begin(client, world, B)
     third = begin(client, world, OTHER_AREA)
     assert [x["id"] for x in api(client, "get").json()] == [third["id"], second["id"], first["id"]]
-    assert set(api(client, "get").json()[0]) == {"id", "tenant_id", "organization", "state", "count", "first_number", "day", "wished", "created_at", "checked_at", "text"}
+    assert set(api(client, "get").json()[0]) == {"id", "tenant_id", "organization", "state", "count", "first_number", "canceled", "day", "wished", "created_at", "checked_at", "code", "text"}
 
 
 def test_the_operators_client_and_the_pages_view_never_show_the_key(on):

@@ -360,7 +360,7 @@ Platform, Transfers (docs/PORTING.md; only while `NUMBER_TRANSFERS` is on). The 
 
 | Email | What to do |
 |---|---|
-| **"a transfer of numbers needs attention"** (`port_attention`) | Open it. The page says what the old provider refused and leads to the field or the paper. Correct it, then a platform administrator sends it again. Telnyx ends it 14 days after the refusal. "Ended at Telnyx, and nobody here canceled it": the numbers stay with the old provider; ask Telnyx's porting team why, then start again |
+| **"a transfer of numbers needs attention"** (`port_attention`) | Open it. The page says what the old provider refused and leads to the field or the paper. Correct it, then a platform administrator sends it again. Telnyx ends it 14 days after the refusal. "Ended at Telnyx, and nobody here canceled it" ("1 of 2 numbers": a part of it): these numbers stay with the old provider, and **the customer must keep that service**; ask Telnyx's porting team why, then start again with them |
 | **"numbers that move soon would ring nobody"** (`port_not_ready`) | From three days before. Put the numbers into the phone system and **publish**; a draft rings nobody. Or: the engine has no Telnyx gateway (TELNYX.md, "Going live", step 3) |
 | **"numbers that should have moved aren't here"** (`port_late`) | Two hours after the time. Call the number from a cell phone: where does it ring? Still at the old provider: write to Telnyx's porting team on the page, or call, with the order's support key. Rings here, but the page says "moving": Telnyx's account doesn't show it in service on our connection; the worker looks every two minutes, "Look again" at once |
 
