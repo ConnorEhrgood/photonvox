@@ -261,3 +261,45 @@ def test_a_transfer_is_on_record_as_sent_before_telnyx_is_asked(client, world, o
     other = ready(client, world, B)                                                                  # and one that Telnyx refused was never sent
     on.fail_next(f"POST /porting_orders/{orders(other)[0].ref}/actions/confirm", status=422, detail="no")
     assert submit(client, other).status_code == 409 and row(other).submitted_at is None and row(other).submitted_by_label == ""
+
+
+# ---- what staff are told ----
+
+def test_a_part_that_telnyx_ends_is_told_while_the_rest_goes_on(client, world, on, staffs_problems):
+    """Else the transfer is "done" one day, the customer ends the old service, and the number that never moved is lost."""
+    t = sent(client, world)
+    on.split(B)
+    on.port_becomes(B, "cancelled")
+    assert again(client, t)["state"] == "waiting"
+    assert staffs_problems(utcnow())["port_attention"].words.startswith("Cedar Works: the transfer of 1 of 2 numbers was ended at Telnyx, and nobody here canceled it. The numbers stay with")
+
+
+def late(o, **order):
+    rid, oid = uuid.uuid4(), uuid.uuid4()
+    with SystemSession() as s:
+        s.add(HeldNumber(number=A, tenant_id=uuid.UUID(o.world.a), carrier="telnyx", state="porting"))
+        s.add(PortRequest(id=rid, tenant_id=uuid.UUID(o.world.a), state="moving", submitted_at=at(-90000)))
+        s.add(PortOrder(id=oid, request_id=rid, ref="r", status="activation-in-progress", day_confirmed=at(-3 * 3600)))
+        s.add(PortNumber(request_id=rid, order_id=oid, number=A, state="moving"))
+        s.commit()
+
+
+@pytest.mark.parametrize("state, status, told", [("attention", "exception", ["needs attention"]), ("canceled", "cancelled", ["needs attention"]), ("confirmed", "foc-date-confirmed", ["back to normal"])])
+def test_a_move_that_failed_on_its_day_is_never_called_back_to_normal(alerting, state, status, told):
+    """The old provider objects while the numbers move: the day is gone, and with it "it is late". That is no good news."""
+    o = alerting
+    late(o)
+    o.run(0, 60)
+    assert ["numbers that" in x[1] for x in flush(o)] == [True]
+    with SystemSession() as s:
+        s.execute(update(PortRequest).values(state=state, closed_at=at(61) if state == "canceled" else None))
+        s.execute(update(PortOrder).values(status=status, day_confirmed=at(20 * 86400) if state == "confirmed" else None))
+        if state == "canceled":
+            s.execute(update(PortNumber).values(state="canceled", open=False))
+        s.commit()
+    o.run(75, 900)
+    said = [x[1] for x in flush(o)]
+    assert len(said) == len(told) and all(w in s for w, s in zip(told, said)), said
+    with SystemSession() as s:
+        if state != "confirmed":
+            assert {p.close_reason for p in s.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("port_late", "port_not_ready")))).scalars()} == {"transfer over"}

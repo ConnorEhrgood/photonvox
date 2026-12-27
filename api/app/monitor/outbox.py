@@ -64,6 +64,7 @@ STUCK_AFTER = timedelta(hours=1)          # an enrollment not done by then is to
 GATEWAY_AFTER = timedelta(minutes=10)     # and pushes to a gateway that fail for this long
 READY_BEFORE = timedelta(days=3)          # from then on a number that would ring nobody is an alert
 LATE_AFTER = timedelta(hours=2)           # after the confirmed time
+TRANSFER_KINDS = ("port_attention", "port_not_ready", "port_late")
 ENDED_LATELY = timedelta(days=3)          # a transfer that is over is looked at this long: its numbers may still ring nobody, or Telnyx ended it
 Clock = Callable[[], datetime]
 
@@ -380,19 +381,30 @@ class Outbox:
         transfer and kind while it lasts, whether NUMBER_TRANSFERS is on or not: what is under way moves either way."""
         with self.sessions() as db:
             requests = db.execute(select(PortRequest).where(or_(PortRequest.closed_at.is_(None), PortRequest.closed_at > now - ENDED_LATELY)).order_by(PortRequest.created_at)).scalars().all()
-            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("port_attention", "port_not_ready", "port_late")),
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(TRANSFER_KINDS),
                                                                 MonitorProblem.closed_at.is_(None))).scalars().all()
             wants = [w for r in requests for w in self._transfer(db, r, now)]
             if not wants and not open_rows:
                 return
-            looked_at = {f"transfer:{r.id}" for r in requests}      # (one over for longer is closed without a word: that is no "back to normal")
-            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now, forced={r.subject: "transfer over" for r in open_rows if r.subject not in looked_at})
+            # Closed without a word, since nothing is back to normal: the problems of one that is over for longer, of one that was canceled, and of one whose day is gone (it isn't
+            # late any more because somebody refused it, not because its numbers are here).
+            silent = {f"transfer:{r.id}": self._undone(db, r) for r in requests}
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now,
+                            forced={(r.kind, r.subject): "transfer over" for r in open_rows if r.kind in silent.get(r.subject, TRANSFER_KINDS)})
             changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
             if changed:
                 db.execute(update(MonitorProblem), changed)
             if t.opened:
                 db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
             db.commit()
+
+    @staticmethod
+    def _undone(db: Session, r: PortRequest) -> Tuple[str, ...]:
+        """The kinds of problem that ended for a transfer without having been put right: all when it was canceled; what is about its day when a number has none any more."""
+        if r.state == "canceled":
+            return TRANSFER_KINDS
+        days = {o.id for o in ports.orders_of(db, r) if ports.moves_at(o) is not None}
+        return ("port_not_ready", "port_late") if any(n.open and n.order_id not in days for n in ports.numbers_of(db, r)) else ()
 
     @staticmethod
     def _transfer(db: Session, r: PortRequest, now: datetime) -> List[rules.Want]:
@@ -407,8 +419,10 @@ class Outbox:
         if r.state == "attention":
             want("port_attention", f"{org}: the transfer of {count} needs attention: {_untold(port_views.reason(r, orders) or '')}. See Platform, Transfers. If nobody corrects it "
                  "within 14 days, Telnyx ends it.", min((o.problem_since for o in orders if o.problem_since is not None), default=now))
-        elif r.state == "canceled" and r.submitted_at is not None and r.cancel_asked_at is None:
-            want("port_attention", f"{org}: the transfer of {count} was ended at Telnyx, and nobody here canceled it. The numbers stay with the old provider. See Platform, Transfers.", r.closed_at)
+        elif (ended := sum(n.state == "canceled" for n in numbers)) and r.submitted_at is not None and r.cancel_asked_at is None:
+            which = count if ended == len(numbers) else f"{ended} of {count}"                    # (one of its orders: the others go on, or have moved)
+            want("port_attention", f"{org}: the transfer of {which} was ended at Telnyx, and nobody here canceled it. The numbers stay with the old provider. See Platform, Transfers.",
+                 r.closed_at or now)
         days = {o.id: at for o in orders if (at := ports.moves_at(o)) is not None}
         ours = set(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == r.tenant_id)).scalars())      # (one given to somebody else since is theirs to use)
         near = [n for n in numbers if n.order_id in days and n.number in ours and now >= days[n.order_id] - READY_BEFORE]
