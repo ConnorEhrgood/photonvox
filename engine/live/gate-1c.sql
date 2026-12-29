@@ -1,5 +1,5 @@
 -- GATE 1c: PhotonVox's read-only role on the live engine (CT 600, FusionPBX 5.5.12, PostgreSQL 18). Run by gate-1c.sh apply, which sets :'pw'.
--- Revised 2026-11-13 for Step 7, the in-place takeover of HUEPC (decision 32; Connor approved reading the dial plans): the import must see every
+-- Revised 2026-11-13 for Step 7, the in-place takeover of HUEPC (decision 32: the dial plans are read): the import must see every
 -- non-secret column of the rows PhotonVox will manage, so that its first publish can be proven a no-op. Grants are therefore "every column of
 -- these tables except the secrets named below", generated from the catalog; gate-1c.sh verify lists what was granted.
 -- Never readable: SIP passwords, voicemail PINs, menu PINs, gateway logins, FusionPBX users' passwords, salts, API keys and TOTP secrets,

@@ -104,7 +104,7 @@ def test_an_online_phone_is_reset_then_deleted_and_its_password_stops_working(cl
     new = engine_password(eng)
     assert new != old and len(new) == 24 and new.isalnum() and new == stored_password(world)
     assert any(o == "cache" for o in agent.calls) and (gdms.now_ms - before) < 20_000                  # it took a few seconds, not the whole wait
-    # The new password is NOT put into GDMS (Connor, 2026-12-17): the user is dissociated instead, the account PhotonVox made is deleted, and nothing in GDMS holds
+    # The new password is NOT put into GDMS (2026-12-17): the user is dissociated instead, the account PhotonVox made is deleted, and nothing in GDMS holds
     # either password. In order: the reset is asked for while the device exists; the reset is followed to its end (task/list); the device is deleted; only then the account.
     assert gdms.accounts == {} and "sip/account/edit" not in ops(gdms)
     seen = ops(gdms)

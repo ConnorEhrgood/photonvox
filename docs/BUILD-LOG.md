@@ -11,7 +11,7 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
   ARCHITECTURE.md); `photonguard/docs/ARCHITECTURE.md` and `BUILD-GUIDE.md` (as the model for this plan's shape); `photonid/docs/DIRECTORY.md`
   and the directory's `app/catalogue.py` (which already lists `vox` as "coming", with the notice address `https://api.vox.photonind.com/directory/v1/notify`);
   `photonedge/docs/ARCHITECTURE.md` §1–6.
-- **The live engine was not read.** No SSH to `py`, LXC 600 or any production host, by instruction. Every fact about it here comes from the
+- **The live engine was not read.** No SSH to `py`, LXC 600 or any production host (none was allowed for this pass). Every fact about it here comes from the
   documents above (dated September and October 2026); everything else is a question in ARCHITECTURE §22.
 - Main recommendation: keep FreeSWITCH + FusionPBX as the engine and build PhotonVox as the product layer around it (ARCHITECTURE §3), with one
   adapter as the only code that knows FusionPBX, so replacing it later stays possible.
@@ -25,9 +25,9 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - Decisions and questions are waiting for Connor (top of ARCHITECTURE.md and §22). Proposed edits to the suite documents are in ARCHITECTURE §23
   and were not applied.
 
-## 2026-11-13: revision 2 (Connor's product direction)
+## 2026-11-13: revision 2 (the product direction)
 
-- Connor's direction, twice the same day: PhotonVox is a UI for integrators to deploy phone systems extremely fast, tightly integrated with
+- The product direction: PhotonVox is a UI for integrators to deploy phone systems extremely fast, tightly integrated with
   Photon's FusionPBX instance(s) and Grandstream GDMS, with one monitoring pane and barcode enrollment; routing, trunks and caller ID are
   abstracted away; Photon (through HTC and later upstreams) is the primary trunking provider and partners may bring their own trunks.
 - ARCHITECTURE.md rewritten as revision 2 and BUILD-GUIDE.md rebuilt around a first release (R1): the builder (document of outcomes, compiler,
@@ -70,11 +70,11 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - **LXC 800 left clean:** no PhotonVox containers, volumes, networks or folders; the test image was removed at the end of the session (the next
   `remote-test.sh` rebuilds it, a few minutes).
 - **Next, and what blocks it:** 0.2 (the inventory script) can be written without anyone; 0.6 (the staging instance) needs GATE 0a, and the GDMS,
-  zero-touch and barcode spikes need GATES 0c and 0d (BUILD-GUIDE §9). Everything after Step 0 waits for Connor's answers to the decisions.
+  zero-touch and barcode spikes need GATES 0c and 0d (BUILD-GUIDE §9). Everything after Step 0 waits for the decisions.
 
 ## 2026-11-13: the PhotonVox app (design; phase A)
 
-- Connor's direction: a custom, branded PhotonVox softphone app as its own phase (Teams Phone falls short for mobile-first and softphone-first
+- The direction: a custom, branded PhotonVox softphone app as its own phase (Teams Phone falls short for mobile-first and softphone-first
   clients; desk-phone customers should get a branded companion). ARCHITECTURE §18a and decisions 20–28; BUILD-GUIDE phase A (A0–A5) with gates.
 - The main choice, **WebRTC with PhotonVox's own signaling through a gateway beside FreeSWITCH, instead of a native SIP stack**: it shares one
   engine with the browser softphone, avoids PJSIP's and liblinphone's GPL-or-commercial licenses (GPL is impractical through the App Store), and
@@ -87,14 +87,14 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - Replaced: revision 1's "white-label softphone first", R2's separate browser softphone and R3's mobile softphone. Six new questions for
   Connor (§22, 13–18).
 
-## 2026-11-13: decisions answered; decision 23 revised
+## 2026-11-13: decisions 1–28 decided; decision 23 revised
 
-- Connor approved decisions 1–28 as recommended ("Everything else looks quite good"), except 23. ARCHITECTURE's decision table is now marked
+- Decisions 1–28 are decided as recommended, except 23. ARCHITECTURE's decision table is now marked
   decided; the BUILD-GUIDE no longer waits on them, only on its resource gates.
-- Decision 23 as decided: on any device with cellular service, 911 dialed in the app is always handed to the phone's own dialer (Connor prefers
-  the native handoff: the cellular network locates the handset). Devices without cellular (desktops, Wi-Fi-only tablets, phones with no
+- Decision 23 as decided: on any device with cellular service, 911 dialed in the app is always handed to the phone's own dialer (the native handoff
+  is preferred: the cellular network locates the handset). Devices without cellular (desktops, Wi-Fi-only tablets, phones with no
   service) place 911 over PhotonVox with an automatic location (site match by Wi-Fi access point, network, public IP or geofence; else OS
-  location through a 911 provider; ask only when that fails, once per place; an ECRC last). "We cannot constantly ask the user where they are."
+  location through a 911 provider; ask only when that fails, once per place; an ECRC last).
 - Designed but not verified (spike A0, real devices): iOS's confirmation for `tel:911` from an app, an iPhone's behavior in airplane mode, the
   call-time location read from the background, what the call observer reports. Android's `ACTION_DIAL` for emergency numbers is from Android's
   documentation. 911 provider candidates (Bandwidth, Intrado, RedSky, Comtech) are named for research, not checked.
@@ -107,7 +107,7 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
   design had marked "to confirm" and showed that `software::version()` moved to `core/software/` in newer releases. The FreeSWITCH output
   parsers are tested against sample output under `mawk`, which is Debian's default awk and refused one variable name gawk would accept. The SQL
   itself has not run against a real FusionPBX.
-- **The app's 911 test plan** (Connor): ARCHITECTURE §18a part 4 (six layers: the `route()` decision function at 100% branch coverage; a test
+- **The app's 911 test plan**: ARCHITECTURE §18a part 4 (six layers: the `route()` decision function at 100% branch coverage; a test
   emergency number in test builds only, proven by the caller ID that arrives and kept out of release builds by a build check; 933 per carrier;
   a real-device matrix split between a device farm and Photon's own phones; a yearly live 911 test arranged with the PSAP, with its runbook;
   production events for every emergency dial, with no location or content). BUILD-GUIDE A3, A4 and A5 and gates A4b and A5b follow.
@@ -118,21 +118,21 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 
 ## 2026-11-13: the inventory, read
 
-- Connor approved the run; the operator reviewed both scripts and ran them read-only, with no errors. Findings (counts only) in ARCHITECTURE
+- The operator reviewed both scripts and ran them read-only, with no errors. Findings (counts only) in ARCHITECTURE
   §17a and `docs/ENGINE.md`; the reports stay out of git. The most serious: **no Proxmox backup of the engine** (only an in-container backup on
   the same disk); 1 of 5 numbers drops its calls (no dial plan); 10 of 10 extensions without a call class and 6 short voicemail PINs (no
-  international calls in 90 days, so the defaults cost the customer nothing); both carrier gateways live in the test domain. The fixes are being
-  raised with Connor by the operator; none are written here.
+  international calls in 90 days, so the defaults cost the customer nothing); both carrier gateways live in the test domain. The fixes are left
+  to the operator; none are written here.
 - Small faults in my own scripts, shown by the real run and fixed: the FusionPBX version had "unknown" appended (a `grep` over two paths, one
   missing, failed under `pipefail`); the git line printed empty; two registrations' transport was not recognized (`UDP-NAT` style); the SIP
   profiles printed their call count, not their state; the provisioning settings printed hundreds of model-specific lines (now only the ones that
   matter). Added for a second run: a rough classification of what the enabled outbound routes' patterns allow (international, premium, North
   American), without printing the patterns.
-- Connor's rule for staging, written into Step 0.6, the house rules and §16: no carrier gateways, never the HTC trunk, outbound SIP blocked.
+- The rule for staging, written into Step 0.6, the house rules and §16: no carrier gateways, never the HTC trunk, outbound SIP blocked.
 
 ## 2026-11-13: Step 3's pure core, ahead of order (the document, validation, the compiler)
 
-- Built while the staging container waits for Connor's approval, because it needs no resources: `app/document/model.py` (the phone-system
+- Built while the staging container waits (GATE 0a), because it needs no resources: `app/document/model.py` (the phone-system
   document of ARCHITECTURE §8 as strict models; `contract/phone-system/schema.json` generated from it, with a small-office sample),
   `app/document/validate.py` (every problem by path: dangling references, 911 prerequisites (a validated emergency location and a held emergency
   number per site), caller ID and direct numbers only from held numbers, reserved and prefix-colliding extensions, loops of automatic forwards),
@@ -151,7 +151,7 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 
 - Run by the operator, read-only, no errors (report outside git). The customer has 2 enabled outbound routes: at least one allows international
   (011 or +), North American numbers are covered, none names 900 or 976. With no call class on any extension, **international dialing is open
-  from every extension** on the live system. Recorded in ARCHITECTURE §17a. The operator is raising the fix with Connor; nothing is written here.
+  from every extension** on the live system. Recorded in ARCHITECTURE §17a. The fix is left to the operator; nothing is written here.
 - Limit of the classification, recorded with it: it only notices patterns that name 900 or 976. A broad North American pattern would also let
   premium 900 numbers and the high-cost Caribbean area codes through, so whether those are open is unknown until someone reads the two patterns.
 
@@ -175,7 +175,7 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - Live engine, from the operator (done on production today, not by me): the number whose calls dropped was removed; the VoIP.ms gateway and its
   disabled route were removed; a nightly Proxmox backup of CT 600 now runs (02:15, local storage, keep 3). **Every production outbound route is
   North American only**: the second run's "international" was the inventory script counting the `\+1` of a North American pattern. Fixed: a
-  route counts as international only for `011` or a literal `+` not followed by `1`. Connor keeps voicemail PINs at 4 digits: §15 and the
+  route counts as international only for `011` or a literal `+` not followed by `1`. Voicemail PINs stay at 4 digits: §15 and the
   inventory's PIN check now use 4. ARCHITECTURE §17a updated; whether the North American patterns exclude 900 and the high-cost Caribbean area
   codes is still open (§22).
 
@@ -210,12 +210,12 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
   default, caller ID in `Remote-Party-ID` (HTC: which header?).
 - A FusionPBX source study (outside git, in the scratchpad) supports the findings.
 - LXC 800: no containers or logs left; the image stays (121 MB, about 30 MB unique) for the engine tests; 12.9 GB free.
-- From Connor: the live engine's new block route (premium, NXX 976, 21 high-cost Caribbean area codes) recorded in ARCHITECTURE §17a; the
+- The live engine's new block route (premium, NXX 976, 21 high-cost Caribbean area codes) recorded in ARCHITECTURE §17a; the
   **Call blocking** design added as ARCHITECTURE §15a with **proposed decision 29**, and in BUILD-GUIDE Steps 2 and 3 and the R2 table.
 
 ## 2026-11-13: Step 3, the adapter (and decision 29 decided)
 
-- Decision 29 (call blocking) marked decided by Connor, 2026-11-13.
+- Decision 29 (call blocking) decided, 2026-11-13.
 - **The compiler:** the document gains `calling.blocking` (categories let through, numbers and prefixes to block, North American numbers let
   through) and `features` (eavesdrop, intercept: off by default). Photon's default list is `app/compiler/blocking.py` (version 2026-11-13); the
   plan's second route, right after 911, is the locked block route (premium, high-cost North American codes, satellite, international not
@@ -238,9 +238,9 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - Found (SPIKES §1f): FusionPBX's database is SQL_ASCII (the adapter connects with a UTF-8 client encoding); no text-to-speech module, so menus
   stay silent until recordings (a Step 3 decision); FreeSWITCH follows the `timezone` variable for hours, as proven.
 
-## 2026-11-13: Step 3, publishing for real (check, versions, undo, hand edits, records) and Connor's answers
+## 2026-11-13: Step 3, publishing for real (check, versions, undo, hand edits, records) and decisions 30 and 31
 
-- **Decisions 30 and 31** recorded from Connor's answers: text-to-speech greetings generated at publish and stored, recorded greetings
+- **Decisions 30 and 31** recorded: text-to-speech greetings generated at publish and stored, recorded greetings
   overriding (provider comparison in ARCHITECTURE §8a: Google Chirp 3 HD recommended, Azure Neural runner-up, Telnyx if one vendor matters
   more; a listening test decides); 911 addresses held per number with carrier requests to Hickory, numbers unconfirmed until Hickory confirms
   (§11a). Postmark: already on the paid tier.
@@ -313,7 +313,7 @@ Dated notes, kept for their reasoning. They describe what was true and decided o
 - **A vox-agent bug the build test caught:** two identical requests in the same second (a publish's cache deletes and its republish's) carried
   the same signature and the second was refused as a replay, failing the publish and its restore. Signatures now carry a random nonce; replay
   protection keys on it.
-- **Decision 30 decided by Connor: Google Cloud Text-to-Speech, Chirp 3 HD.** Built: `app/speech` (a provider interface; Google over REST with
+- **Decision 30 decided: Google Cloud Text-to-Speech, Chirp 3 HD.** Built: `app/speech` (a provider interface; Google over REST with
   an API key; four voices proposed: Kore, Charon, Aoede in US English, Kore in US Spanish), audio cached by voice and text (`speech_audio`,
   the system's own), vox-agent's `sound` operation writing the file into the domain's recordings, menus naming it, the voice chosen on Call
   flows. Proven on staging with a stand-in provider (a tone): the menu played the file (69 checks). Waiting: Connor's Google Cloud project, the
@@ -334,14 +334,14 @@ A review of the document, compiler, adapter, vox-agent and the routes (an advers
   FusionPBX's voicemail email); **L7** clone does not copy mailbox emails.
 - Noted, not fixed: **L3** vox-agent's seen nonces are in memory (a replay inside the time window after a restart) and it speaks plain HTTP
   (mgmtnet carries it in production); **L5** a failed cache clear after a committed write leaves that version's rows until the next publish or
-  undo; **L8** 4-digit PINs (Connor's choice, kept); **L9** no limits yet on text-to-speech spend; the Info items (the synthetic-check
+  undo; **L8** 4-digit PINs (decided, kept); **L9** no limits yet on text-to-speech spend; the Info items (the synthetic-check
   variable's carry-through, `upgrade.php --defaults` across domains, the agent secret readable by www-data).
 - Tests: the API suite and critical modules at 100% (policy, emergency, the adapter), web 140, vox-agent 29; the staging proofs (69) and the
   build test (31) pass with the fixes.
 
 ## 2026-11-13: hosting on the shared Photon host (decision 18 replaced), the first deploy prepared (not run)
 
-- **Connor's decision:** PhotonVox's cloud runs on the Vultr host beside PhotonID, the directory, PhotonConsole and PhotonBoard, its own
+- **Decision:** PhotonVox's cloud runs on the Vultr host beside PhotonID, the directory, PhotonConsole and PhotonBoard, its own
   compose project, database and memory ceilings, behind the shared Caddy; its own VPS with paying customers or when the host gets tight.
   ARCHITECTURE decision 18 and §16, BUILD-GUIDE GATE 1a updated.
 - **Prepared:** `docker-compose.prod.yml` (no host ports, `vox-edge` with the aliases `vox-api` and `vox-web`, ceilings 704 MB in all), the
@@ -361,7 +361,7 @@ A review of the document, compiler, adapter, vox-agent and the routes (an advers
 
 ## 2026-11-13: the first production deploy (GATE 1a)
 
-- With Connor's go-ahead, as one phase: b1 put PhotonBoard's side on the host (the proxy overlay, and the deploy, restore, backup and
+- As one phase: b1 put PhotonBoard's side on the host (the proxy overlay, and the deploy, restore, backup and
   watch scripts; photonboard fea8028 and 2ee8ad3), id1 registered PhotonVox in PhotonID and connected it to the directory (its values piped
   into the host's `.env`), then PhotonVox was deployed (commit ba15639): `scripts/deploy.sh`, the proxy joined `vox-edge` with
   `docker network connect`, the site added, validated and reloaded gracefully. The proxy was not restarted and the directory answered
@@ -376,7 +376,7 @@ A review of the document, compiler, adapter, vox-agent and the routes (an advers
 
 ## 2026-11-13: sign-in on the suite's shared module (ph-auth)
 
-Connor found PhotonVox still showed its own sign-in page. It now follows the suite's sign-in contract through `@photon/ui/auth`
+PhotonVox still showed its own sign-in page. It now follows the suite's sign-in contract through `@photon/ui/auth`
 (vendored into `web/src/ph-auth` with `sync-vendored.mjs --auth`; the PhotonID directory app is the reference):
 - No sign-in page: a signed-out visitor goes straight to PhotonID with the deep link kept (path, query and hash); `pages/Login.tsx` is gone and
   `/login` is an old address for home (a development build keeps a paste-a-token page there). Silent SSO; renewal by refresh token only, no iframe.
@@ -411,14 +411,14 @@ As PhotonConsole did (photon 16a5902): the directory's person documents now carr
 **The deploy** (when approved): `scripts/deploy.sh` (migration 0006 runs in `migrate`); the worker's next pull (within its interval) is the
 full re-read. Check `/platform/directory` (cursor back up, no error) and Connor's `person` row (`is_staff`, `is_platform_admin` true, from
 the directory). Rollback: the previous commit; 0006's downgrade drops the column.
-- **Deployed 2026-11-13, about 22:36 UTC** (Connor approved, with 0006), after a backup (`backups-manual/pre-vox-staff-…/vox-db.dump`, read
+- **Deployed 2026-11-13, about 22:36 UTC** (with 0006), after a backup (`backups-manual/pre-vox-staff-…/vox-db.dump`, read
   back). id1 then switched PhotonVox on for the organization PhotonConsole uses; the next pull brought in Connor as staff and platform
   administrator (from the directory) and owner there, with one audit event and no sync error. Signed-out deep links still go straight to
   PhotonID (desktop and phone). DEPLOY.md has the details.
 
 ## 2026-11-13: the takeover of live customers, redesigned (design only)
 
-Connor: Hickory Church (the directory organization, PhotonVox switched on) is HUEPC on instance A, to be migrated "seamlessly". ARCHITECTURE §17
+Hickory Church (the directory organization, PhotonVox switched on) is HUEPC on instance A, to be migrated seamlessly. ARCHITECTURE §17
 is now the plan of record: monitored, imported and compared (row level and a call matrix, with a report of what could not be expressed),
 rehearsed on a staging copy (no gateways), **taken over in place** (rows keep their ids, so phones, passwords, voicemail, PINs and call history
 do not notice; HTC and the numbers unchanged; one behavior-identical publish with no lost calls; a week of instant "back to hand-built"), then
@@ -427,9 +427,9 @@ GATE 7a for Connor; questions 19–23 in §22. Nothing changed in production.
 
 ## 2026-11-13/14: Step 7, the in-place takeover of HUEPC (decision 32), on the live engine
 
-Connor approved it as a phase: the window runs to Saturday 2026-11-14 22:00 Eastern (Hickory Church is empty until Sunday). By then HUEPC is
+Run as one phase: the window runs to Saturday 2026-11-14 22:00 Eastern (Hickory Church is empty until Sunday). By then HUEPC is
 either managed by PhotonVox with no behavior change and test calls passing, or fully back as it was. Each production step: exact commands in
-`~/vox-takeover/stepN.sh` (outside git, mode 600, no secrets), reviewed, then "go". Never 911 or 933. Protections are not part of it.
+`~/vox-takeover/stepN.sh` (outside git, mode 600, no secrets), reviewed, then run on a go for that step. Never 911 or 933. Protections are not part of it.
 
 - **Step 0, backups (22:52–22:55 UTC):** vzdump of CT 600 to `local` in snapshot mode, 31 s, 2.50 GB, zstd-checked, **protected** from the
   nightly keep-3 pruning (`vzdump-lxc-600-2026_11_13-17_52_33.tar.zst`); `pg_dump -Fc` of `fusionpbx` inside CT 600 to
@@ -476,9 +476,9 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   check clean, apply with its 8 checks ok, the password moved to the runner (`~/.config/photonvox/live-rw.pass`) and deleted on CT 600, a
   real login from the Vultr host (reads, may update extensions, may not update domains, refused a SIP password). No vox-agent: not needed
   for a no-op publish. Undo: `gate-rw.sh undo` on CT 600. (Writing step 3, one read-only command ran on the Vultr host before its go: a
-  look for a deploy marker; it changed nothing. Said so to the operator.)
+  look for a deploy marker; it changed nothing.)
 - **Steps 4 and 5 written for review** (`~/vox-takeover/step4.sh`, `step5.sh`): 4 = the export again (the operator added an "Emergency-911"
-  route by hand, Connor's approval; the takeover leaves it as a hand-built extra) and the compare again, then the live engine registered in
+  route by hand; the takeover leaves it as a hand-built extra) and the compare again, then the live engine registered in
   PhotonVox (its own HTC gateway, no vox-agent, the write role) and HUEPC adopted through `app.manage` (reads only, proves the no-op). 5 = a
   fresh dump (also to the NAS), the domain's fingerprints, the first publish, the fingerprints compared and the drift check, the test calls
   placed by FreeSWITCH (`engine/live/test_calls.sh`: extension to extension, the menu, one carrier loop to the main number; never 911, 933 or
@@ -506,12 +506,12 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
 
 ## 2026-11-14: after the takeover
 
-- **Connor:** the GitHub repository ConnorEhrgood/photonvox exists (origin). Before the first push the history was checked: no `.env`, dump,
+- The GitHub repository ConnorEhrgood/photonvox exists (origin). Before the first push the history was checked: no `.env`, dump,
   export, inventory report or `~/vox-takeover` data was ever tracked; no private key; none of the real passwords or secrets appears in any
   commit; no HUEPC phone number. The HUEPC domain name appears only in ARCHITECTURE (a design fact since the first revision; also in
   PhotonConsole's docs). The push itself is the operator's (this session's permissions do not allow it).
-- **Connor:** HUEPC's 911 addresses for …4424 and …2300 are confirmed on file with HTC; extension 701 (the elevator) is as intended ("dials the
-  number it needs"): the importer's one "decide" item is closed. Both in §17a.
+- HUEPC's 911 addresses for …4424 and …2300 are on file with HTC; extension 701 (the elevator) is as intended (it dials the
+  number it needs): the importer's one "decide" item is closed. Both in §17a.
 - **The protections version, rehearsed on staging's copy of HUEPC (export 2) and prepared for Connor (`~/vox-takeover/protections.sh`, not
   run).** The first rehearsal failed one check (the premium route: nothing found): the hand-built `Block-premium-and-Caribbean` still ran
   ahead of PhotonVox's block, because the retire list never arrived. `scripts/remote-test.sh` wrote the staging settings unquoted and the
@@ -533,11 +533,11 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   address (Connor), D the dry run (read), E dump and fingerprints, F protect-apply and publish, G drift, fingerprints, test calls. Rollback
   written first: U0 `republish 1` (rehearsed), R1 the domain's rows from E's dump, R2 the vzdump with Connor; the agent's removal.
 
-## 2026-11-14: PhotonEntry's door stations (a1's contract, approved by the operator within Connor's plan; built, not deployed)
+## 2026-11-14: PhotonEntry's door stations (a1's contract; built, not deployed)
 
-- **Review sent to a1 first;** a1 agreed all seven points and updated photonaccess (7f9c397, 32839f9): server = the phone system's SIP domain,
-  username = the extension, station ids = door keys, the call UUID as the call's id, ended_at may lag, published doors only, 400s; and a1's
-  question led to `sip.outbound_proxy` (optional, null unless an engine's `sip_access` sets it; customer SIP domains resolve publicly through
+- **The contract was reviewed with a1 first;** photonaccess carries all seven points (7f9c397, 32839f9): server = the phone system's SIP domain,
+  username = the extension, station ids = door keys, the call UUID as the call's id, ended_at may lag, published doors only, 400s; and
+  `sip.outbound_proxy` was added (optional, null unless an engine's `sip_access` sets it; customer SIP domains resolve publicly through
   a wildcard, checked for the live engine). No "dial" field: PhotonEntry sets the call button to "0" (anything a door dials rings its flow).
 - **Built:** `doors` in the document (validation, site-scoped policy, compiler, adapter), migration 0009 (integration tokens, hashed;
   `pbx_instance.sip_access`), capability `vox.entry.manage` (admin, owner; sensitive), the two read-only endpoints, vox-agent's read-only
@@ -554,7 +554,7 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   **For the live engine, later:** its vox-agent allows status, cache/delete and check only (protections.sh); doors there need `door-calls`
   added to `VOX_AGENT_OPERATIONS`, and the read role must read `v_xml_cdr.caller_id_number` (call history columns; to verify then).
 
-## 2026-11-14: a dev PhotonVox for PhotonEntry's integration tests (Connor's go; not production)
+## 2026-11-14: a dev PhotonVox for PhotonEntry's integration tests (not production)
 
 - LXC 800, `/root/vox-dev`, compose project `photonvox-dev` (`docker-compose.dev-lxc.yml`, `scripts/dev-stack.sh up|seed|status|down`):
   database, migration and API only, containers labeled `com.photonvox.owner=photonvox-dev`, API on 10.10.0.80:8113. Dev PhotonID (the dev
@@ -567,7 +567,7 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   does not answer. Checked: door-stations and a real door call's door-calls (answered by 100, "#" pressed), both valid against PhotonEntry's
   schemas; 401 without a token.
 
-## 2026-11-14: the HUEPC protections, parts P and A (Connor approved the file; the operator's go per part)
+## 2026-11-14: the HUEPC protections, parts P and A (the operator's go per part)
 
 - **P** (about 04:35 UTC): 6ff13a7 deployed, migrations 0008 and 0009 (docs/DEPLOY.md). Decision 33 is in it (988, 711, 311 routed for
   every system; 211, 411, 511, 611, 811 not).
@@ -584,7 +584,7 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   stopped being a safe undo (republishing it, or the put-back after a failed check, would have changed 701). **B.5** (the operator's go):
   the readopted draft published as version 2, writing nothing (the domain's fingerprints identical before and after); drift 0; version 1
   superseded. The protections' undo is now "republish 2". (Staging could not show this: its adoption was made with the current importer.)
-- **C**: HUEPC's site 911 address 210 Main St, Hickory, PA 15340 (on file with HTC; Connor), validated with `set-911`; drift 0.
+- **C**: HUEPC's site 911 address 210 Main St, Hickory, PA 15340 (on file with HTC), validated with `set-911`; drift 0.
 - **D** (about 04:49 UTC): the dry run, nothing written: blocking nothing; 75 new rows, 15 changed (dial plans switched off; extensions'
   toll_allow and 911 caller ID); calls as rehearsed; table in `~/vox-takeover/data/dryrun-table.txt` for the operator before E and F.
 - **E** (about 04:54 UTC): scripts on CT 600 (checksums equal); a fresh dump `/root/photon-changes/fusionpbx-pre-protections.dump`
@@ -599,7 +599,7 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
   version 3. Never 911, 9911, 933, 988 or an N11 code. **The HUEPC protections are live.** Undo for the week: `republish 2` (U0), E's
   dump (R1), the vzdump with Connor (R2).
 
-## 2026-11-14 — photon-ui's sign-in re-vendored and deployed (643f983; id1's request)
+## 2026-11-14 — photon-ui's sign-in re-vendored and deployed (643f983; for id1)
 
 - `sync-vendored.mjs web/src --css --base --auth`: only `ph-auth/signin.ts` and its test changed (photon-ui 2bceada): a session whose
   stored scope lacks a scope the app asks for now (the directory's audience, for the switcher) is dropped once per scope. tsc clean,
@@ -618,7 +618,7 @@ either managed by PhotonVox with no behavior change and test calls passing, or f
 
 ## 2026-11-27 — The demo runs: `demo seed`, the simulator, and four things it found (not deployed)
 
-Asked to carry PhotonVox on. Everything open in production waits for Connor (below), so the next unblocked piece was the demo (DEMO.md §4):
+Everything open in production waits for Connor (below), so the next unblocked piece was the demo (DEMO.md §4):
 its phone system by command and its live simulator, against staging and the dev PhotonVox on LXC 800. Nothing in production was read or changed.
 
 - **The demo by command** (e4462d7): `manage add-instance … simulated`, `demo seed <instance>`, `demo remove`; tests in
@@ -652,9 +652,9 @@ its phone system by command and its live simulator, against staging and the dev 
   contact (Step 2).
 - **Next, without anyone:** nothing large. With the GDMS key: Step 4.
 
-## 2026-12-11 — Phase A started (Connor): the app stays its own app; the first A0 spike on staging
+## 2026-12-11 — Phase A started: the app stays its own app; the first A0 spike on staging
 
-- **Connor's decisions today:** the PhotonVox app (§18a) starts now, beside R1's open Steps 2 and 4–6 (A1 no longer waits for GATE 6), and it
+- **Decided 2026-12-11:** the PhotonVox app (§18a) starts now, beside R1's open Steps 2 and 4–6 (A1 no longer waits for GATE 6), and it
   is **its own app**, not a module of the suite's Photon app (photon-suite ARCHITECTURE §6; `~/projects/photonapp` marked superseded). The
   Photon app (`photon-app`) is Capacitor, which cannot own CallKit audio or wake for calls, so calling would not fit it anyway.
 - **Spike 2a done (SPIKES.md §2a):** staging's FreeSWITCH terminates WebRTC from a browser over WSS, both directions, Opus with DTLS-SRTP;
@@ -682,7 +682,7 @@ its phone system by command and its live simulator, against staging and the dev 
 
 ## 2026-12-11 (evening) — A1 under way; Step 5 planned
 
-Connor: "keep progress rolling while you wait for me." Everything below is on the runner, LXC 800 test projects and read-only on CT 610;
+Everything below is on the runner, LXC 800 test projects and read-only on CT 610;
 nothing in production was read or changed.
 
 - **Plans:** `docs/A1-PLAN.md` (phase A1: 14 packages P0–P13 plus the lead's L0–L3, decisions D1–D21) and `docs/STEP5-PLAN.md` (R1 Step 5 on
@@ -718,13 +718,13 @@ test per finding, and merged by the lead after the suites ran again on `main`. N
 - **Found by P9a's review:** coturn checks a peer's address but not its port, so its relay could reach any UDP port on the engine over `lo`.
   A drop line keeps relayed packets to FreeSWITCH's RTP range, and coturn will not install without it. **snmpd** on CT 610 answers community
   `public` on 0.0.0.0:161 (read on staging today: only `lo` reaches it, INPUT is DROP with no 161 rule); CT 600 likely the same; a GATE A1a item.
-- **Connor (2026-12-11 late):** FreeSWITCH restarts on CT 610 are fine for the next few days (no meaningful demos).
+- FreeSWITCH restarts on CT 610 are allowed for a few days (no meaningful demos).
 - **Running:** A1 P2→P3 (vox-api devices, pairing, registry push), P6 (gateway SIP and calls, the testbed), P10 (browser softphone).
   Step 5 WP4 waits for P2's migration 0011.
 
 ## 2026-12-12 — Adding a client's domain, made routine (branch `engine/domain-add`; not merged, nothing run on live-a)
 
-Connor asked for it the same day: onboarding is frequent and "needs to be solid and reliable". He approved the five items below, not any
+Onboarding is frequent and has to be solid and reliable. In scope: the five items below, no
 production change. Everything ran on disposable engines on LXC 800 (and reads of staging's FreeSWITCH binaries); CT 600 and CT 610's demo
 were not touched or read.
 
@@ -763,7 +763,7 @@ were not touched or read.
 
 ## 2026-12-12 — Step 4's demo slice: GDMS, barcode enrollment, adopting HUEPC's phones (branch `s4/enroll`, not merged, not deployed)
 
-Connor asked for a demo next week: on vox.photonind.com, scan a boxed GRP2602G, pick a user, Add, and the phone provisions from GDMS, registers
+The goal, a demo next week: on vox.photonind.com, scan a boxed GRP2602G, pick a user, Add, and the phone provisions from GDMS, registers
 and calls, on a real Photon organization on the live engine. Built in the worktree `photonvox-wt/s4-enroll`; nothing in production was read
 or changed (no ssh to prod, CT 600 or CT 610).
 
@@ -778,7 +778,7 @@ or changed (no ssh to prod, CT 600 or CT 610).
   recorded and retried; GDMS's refusals in a sentence (30010, 30011, 30012); removal (deletes the device in GDMS). The push receiver takes a
   notice only (a secret token in its address) and the status is read from `device/list`; "registered" is the engine's, through vox-agent's `live`.
   Operator commands: `gdms set/check/push/adopt/off`, `set-sip-access`, `unpublish` (the rollback of a first publish).
-- **Adopting HUEPC's phones** (Connor, the same day): the operator moved them by hand into "PhotonVox"; `gdms adopt` records them read only
+- **Adopting HUEPC's phones:** the operator moved them by hand into "PhotonVox"; `gdms adopt` records them read only
   toward GDMS, matching line 1's SIP user to the extension; nothing is ever pushed to an adopted phone, and removing one is refused.
 - **Web**: Phones (the list) and Add phones (site, the 911 rule, Scan or Type/paste, who it is for, the live card). The scanner uses the
   browser's BarcodeDetector where it exists and ZXing (`@zxing/library` 0.21.3, plain JavaScript, a lazy chunk; 0.22+ needs Node 24) elsewhere;
@@ -797,7 +797,7 @@ or changed (no ssh to prod, CT 600 or CT 610).
 
 ## 2026-12-12 — `engine/domain-add` and `s4/enroll` merged to `main` (not deployed)
 
-Connor: "work through the conflicts and merge". Merged in the worktree `photonvox-wt/integrate` (branch `integrate/s4-domains`) onto `main`
+Merged in the worktree `photonvox-wt/integrate` (branch `integrate/s4-domains`) onto `main`
 at aee07d4: `engine/domain-add` (c95039a) first, cleanly, then `s4/enroll` (f65eb80). Nothing on staging or production was read or changed.
 
 - **Conflicts, each resolved keeping both sides:** `manage.py` (the docstring lists A1's gateway commands and s4's `set-sip-access` and
@@ -822,7 +822,7 @@ at aee07d4: `engine/domain-add` (c95039a) first, cleanly, then `s4/enroll` (f65e
 
 ## 2026-12-12 — A1 on staging: M1 reached, M2's proofs pass but one; Step 5 WP4-WP5 merged
 
-Connor: keep going while he is away; CT 610 restarts are fine for a few days. All work below is on CT 610 (staging) and LXC 800; production
+CT 610 restarts are allowed for a few days. All work below is on CT 610 (staging) and LXC 800; production
 was neither read nor changed. A separate session (Step 4) merged its work to main the same morning; the two coordinated by message
 (migration numbers, CT 610's agent update, SIPp/port 5071 windows).
 
@@ -870,7 +870,7 @@ Four findings of the review of the s4/enroll + engine/domain-add merge (2da12ab)
 
 ## 2026-12-12 — HUEPC: the 911 route managed, the standard features without listen-in (branch `huepc/managed-911-features`; not merged, nothing run on live-a)
 
-Connor approved both changes for Hickory Church ("Please do", "Please add them"). Built from `main` at 2da12ab, proved on the restored
+Two changes for Hickory Church. Built from `main` at 2da12ab, proved on the restored
 copy of live-a (scratch engine `vox-scratch-huepc` on LXC 800, from the day's real backup, internal network, HTC gateway off). CT 600,
 production's PhotonVox, staging (CT 610) and DNS were not read or changed. Production steps: docs/DEPLOY.md, "HUEPC: the 911 route managed,
 and the standard features" (H0-H6); what they do and what was proved: docs/ENGINE.md, "HUEPC: the 911 route and the standard features".
@@ -932,7 +932,7 @@ loaded or switched on). CT 600, production's PhotonVox, staging (CT 610), Photon
   `photonvox.emergency`; then `*870` (redial) → transfer 911 → **Emergency-911**; `*67911` → **Emergency-911**; `*679911` → Emergency-911
   (sent as 911); 9911 → nothing. Fixed: `compare.outbound` reports both hunts and includes the engine's global dial plans;
   `fusionpbx.emergency_read` fails a publish whose kept dial plan takes 911/933/9911 before the emergency route; `import-routes` refuses
-  such a dial plan (so H1-H3 are replaced by Connor's decision, DEPLOY.md E1-E3); retiring is now additive (`protect-apply` of one more
+  such a dial plan (so H1-H3 are replaced by the decision in DEPLOY.md E1-E3); retiring is now additive (`protect-apply` of one more
   dial plan used to replace the list, so the next publish would have deleted November's five), and `protect-unretire` is its undo. The
   recommended option proved on the copy: retired → the publish updated 1 row (127 unchanged), the post-publish check 7 of 7, drift 0, and
   911, `*870` after 911, `*67911` all took `photonvox.emergency`; unretired → watched again, nothing written, drift `hand_built_changed` 1
@@ -1012,11 +1012,11 @@ Details in docs/STEP5-STAGING.md ("Run notes"). Staging had **pinging off** (no 
 `ping-mean-interval=15` (rescan, no restart). S5's phones needed host networking on LXC 800 (Docker's routed network blocks inbound
 and staging pings the REGISTER source port for NAT'd-looking private addresses). Four of six test phones work and the monitor's Main
 office reads ok; the two Annex phones vanish from the profile's registration list ~30 s after registering (unexplained). S5-S10 not run.
-The Step 4 session was told what runs on CT 610; its guard and 0.5.0 operations line are untouched.
+CT 610's guard and 0.5.0 operations line are untouched.
 
 ## 2026-12-12 (night) — HUEPC: 911 with a 9, Emergency-911 retired (branch `hickory/prefix-911`; not merged, nothing run on live-a)
 
-Connor approved both ("Please go ahead", "Please do") and said the 9 must never be required ("If they dial a valid number, it should go out").
+The rule for both: the 9 is never required (a valid number dialed without it goes out).
 Built from `main` at a921d18 in `photonvox-wt/p911`; proved on a scratch engine holding a copy of HUEPC's domain (`vox-scratch-p911`, a closed
 network on LXC 800; the pg_dump of 2026-11-13 23:59 whose HUEPC rows match November's fingerprints; the history replayed with today's code).
 CT 600, production's PhotonVox, CT 610 (A1's Step 5 verification was running there), DNS and GDMS were not touched. What it does and the
@@ -1091,7 +1091,7 @@ already holds PhotonVox's routes).
 
 ## 2026-12-13 — HUEPC: the N11 numbers (branch `hickory/n11`; not merged, nothing run on live-a)
 
-Connor (2026-12-12): "Please go ahead and add the N11 numbers. No need for 7 digit dialing." 211, 411, 511, 611 and 811 are dialable from
+The N11 numbers are added; seven-digit dialing is not needed. 211, 411, 511, 611 and 811 are dialable from
 Hickory's phones, with a 9 optional in front like every route. Built from `main` at 5454204 in `photonvox-wt/n11` (a first builder was interrupted
 mid-work; its uncommitted files were read in full, kept where right and finished). Proved on a scratch engine holding a copy of HUEPC's domain
 (`vox-scratch-n11`, a closed network on LXC 800; the same 2026-11-13 dump and replayed history as the 911 proof). CT 600, production's PhotonVox,
@@ -1126,7 +1126,7 @@ ARCHITECTURE decision 34.
 
 ## 2026-12-13 — 411 on its own switch, off for now (branch `hickory/n411`, from main at ec3a52a; not merged, nothing run on live-a)
 
-Connor (2026-12-13): "Split 411 onto its own switch, off for now." 411 (directory assistance, usually billed per call, can connect onward past the
+411 gets its own switch, off for now. 411 (directory assistance, usually billed per call, can connect onward past the
 block list, no spend breaker yet) is now `calling.directory_assistance`, default off, off for Hickory; 211, 511, 611 and 811 stay on
 `calling.information` (Hickory: on, as E2 already says). Built in `photonvox-wt/n411`; proved on a scratch engine holding a copy of HUEPC's
 domain (`vox-scratch-n411`, closed network on LXC 800, the 2026-11-13 dump). CT 600, production's PhotonVox, CT 610, DNS, GDMS and PhotonID were not
@@ -1159,7 +1159,7 @@ touched; the engine, its SIPp phones, test database and image, and the dump copy
 
 ## 2026-12-13 — Hickory fully managed, stage 1: add and remove a user and phone on the taken-over phone system (branch `hickory/full-management`, from main at 28cf04e; not merged, nothing run on live-a)
 
-Connor: "Let's do option 3 so I can demo an add user/phone flow", with the demo phone "enrolled and then removed". Built in `photonvox-wt/hfm`. Production
+Option 3, so that an add user/phone flow can be demoed, with the demo phone enrolled and then removed. Built in `photonvox-wt/hfm`. Production
 (CT 600, the production Vox app, PhotonID, DNS), CT 610 and the real GDMS were not touched (reads of the real GDMS only to learn shapes: `~/keys/gdms-tools`; the
 GDMS account's `sip/account/delete` and `task/add` shapes were read from Grandstream's reference); LXC 800 got only `vox-scratch-hfm`, its SIPp phones, its test database
 and image (removed at the end). Design: ARCHITECTURE decision 35; GDMS.md §4b; ENGINE.md "Hickory fully managed"; DEPLOY.md "Hickory fully managed, stage 1".
@@ -1196,7 +1196,7 @@ and image (removed at the end). Design: ARCHITECTURE decision 35; GDMS.md §4b; 
 
 ### 2026-12-13 — Hickory fully managed, stage 2: a hand-built extension's SIP password taken over, one at a time (same branch; not merged, nothing run on live-a or in the real GDMS)
 
-Connor's "option 3": Hickory's ten extensions made PhotonVox's own, by a controlled rotation per extension. **An operator command, never automatic**: `manage gdms manage-phones <org> --extension N
+Option 3: Hickory's ten extensions made PhotonVox's own, by a controlled rotation per extension. **An operator command, never automatic**: `manage gdms manage-phones <org> --extension N
 --dry-run | --apply | --undo | --finalize [--wait S] [--reboot] [--elevator]` (`phones/convert.py`, migration 0019 `password_rotation`, `engine/passwords.py` `change` and `cache_entry`, GDMS client
 `sip_account_edit` keeping the account's names and `reboot`). One extension per run; thirteen checks first (taken over, a user, hand-built, **not a safety phone: the Elevator's HT801 or a user named for what
 it is, unless `--elevator`**, exactly one adopted phone and it is online in GDMS, GDMS has its account, the engine's password readable, vox-agent answers, **no call in progress**, the phone registered now, no
@@ -1257,7 +1257,7 @@ Twenty-four confirmed findings of the review (one high, ten medium, thirteen low
 
 ## 2026-12-13 - The Users page: add, edit and remove one user (branch `ui/users-flow`, from main at d3d50e4; not merged, not deployed)
 
-Connor, on Hickory Church's organization: "it doesn't seem there's an easy add user flow", for a demo next week. Built in `photonvox-wt/uflow`. Production (CT 600, the production
+Hickory Church's organization had no easy add user flow, needed for a demo next week. Built in `photonvox-wt/uflow`. Production (CT 600, the production
 Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test project `photonvox-test-uflow` (taken down after each run). Design: ENGINE.md "The Users page".
 
 - **API:** the summary says what waits (`unpublished`: changed, users, added, removed); `GET /phone-system/users/{key}/removal` and `DELETE /phone-system/users/{key}`; the rule is
@@ -1296,7 +1296,7 @@ the web suite 688 passed, `tsc -b` and `npm run build` clean. Two existing tests
 
 ## 2026-12-14 - A user's change puts itself on the phones (branch `ui/users-autopublish`, from main at 9f7de83; not merged, not deployed)
 
-Connor: "it would be nice if adding a user and phone didn't have this seemingly extra step of actually publishing. Is there some way to make that seamless?" then "Please do". Built in
+Adding a user and phone should not need a separate publish step. Built in
 `photonvox-wt/uauto`. Production (CT 600, the production Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test project `photonvox-test-uauto`. Design: ENGINE.md
 "The Users page", "Putting a user's change on the phones itself".
 
@@ -1320,7 +1320,7 @@ and an offline note while it works; `draft_updated_at` moves on the operator pat
 
 ## 2026-12-16 - New SIP accounts carry the voicemail code (branch `gdms/new-account-voicemail`, from main at 18f8365; not merged, not deployed)
 
-Connor: "Please proceed with steps 1 and 2" (step 1: new accounts get `*97` by themselves). Built in `photonvox-wt/vm`. Production, CT 600/610 and every real GDMS write were not touched; the real GDMS was only read
+Steps 1 and 2 (step 1: new accounts get `*97` by themselves). Built in `photonvox-wt/vm`. Production, CT 600/610 and every real GDMS write were not touched; the real GDMS was only read
 (`sip/account/list` and `sip/account/info`, both versions); LXC 800 got only the test project `photonvox-test-vm`.
 
 - **Why:** the phone's "configure voicemail" prompt (Hickory's Main Office, 2026-12-14) comes from the account's `voiceMailAccessNumber`, which enrollment never sent. Every account PhotonVox creates now carries `*97`
@@ -1335,7 +1335,7 @@ Connor: "Please proceed with steps 1 and 2" (step 1: new accounts get `*97` by t
 
 ## 2026-12-17 - The real GRP2602G label: serials do not end with the MAC (branch `scan/real-label`, from main at 8be9b8e; not merged, not deployed)
 
-Connor sent a photo of a real GRP2602G box label. Read by eye: "GRANDSTREAM", "GRP2602G" (text only), "S/N 34C04Y06FC" over a Code 128-looking barcode, "MAC EC74D76CE70E" over a Code 128-looking barcode, "P/N 962-00146-12A" (text
+A photo of a real GRP2602G box label, read by eye: "GRANDSTREAM", "GRP2602G" (text only), "S/N 34C04Y06FC" over a Code 128-looking barcode, "MAC EC74D76CE70E" over a Code 128-looking barcode, "P/N 962-00146-12A" (text
 only) and an EAN-13 retail barcode, 6947273704133. Built in `photonvox-wt/lbl`. Production, CT 600/610 and every GDMS write were not touched; GDMS was only read (`device/list`, org 196883).
 
 - **The finding:** the rules assumed a serial ends with the MAC's last six digits (from GDMS's 16-character reference examples). Real serials are 10 characters and do not: this label (34C04Y06FC / EC74D76CE70E) and all seven devices in Hickory's
@@ -1357,14 +1357,14 @@ only) and an EAN-13 retail barcode, 6947273704133. Built in `photonvox-wt/lbl`. 
 
 ## 2026-12-17 - Removing a phone resets it and kills its password (branch `phones/reset-on-remove`, from main at 8b6531b; not merged, not deployed)
 
-Connor, after the live rehearsal of add user + phone by barcode: a removed phone should be factory reset, and, "if we can't confirm that a phone has actually been reset, we should rotate the sip password. Maybe we should do that regardless... we can then just remove it from the list, no matter what." Built in `photonvox-wt/rst`. Production, CT 600/610, DNS and every GDMS write were not touched; GDMS was read once (`task/list`, org 196883) to learn the real shape.
+From the live rehearsal of add user + phone by barcode: a removed phone is factory reset, its SIP password is rotated whether or not the reset is confirmed, and it is then removed from the list, no matter what. Built in `photonvox-wt/rst`. Production, CT 600/610, DNS and every GDMS write were not touched; GDMS was read once (`task/list`, org 196883) to learn the real shape.
 
 - **The rule:** the guarantee is that the password the phone holds stops working; the factory reset is best effort; the removal never waits on either and always completes (only GDMS or the engine being unreachable stops it: "Removal stopped", Remove again). No tick box and no "Remove anyway": the dialog says "The phone will be factory reset, and its password will stop working, so it can't be used with this extension again", and the page then says what happened, per item (reset / reset requested, phone offline / not reset; password dead / shared extension).
 - **Steps** (`api/app/phones/enroll.py`, new critical module `app/phones/retire.py`, pure decisions in `rules.py`): `reset_requested` (task/add type 2, immediate, BEFORE the device is deleted), `reset_checked` (45 s at most, every 3 s, task/list status 3 = finished; an offline phone is looked at once; going offline alone is only "requested"), `device_deleted`, then `credential_done`. A Remove again is a new enrollment: `retire.inherit` takes over the earlier one's reset so it is never asked twice and its result is kept. The outcome is `enrollment.result` (migration 0020, with `password_rotation.purpose`), shown in the card (`enrollment.result`, `removal` before) and in `manage gdms remove-phone`'s answer.
 - **The password:** user created by the enrollment: the existing user removal kills it with the extension. Extension stays and no other live phone (a phone being removed does not count) uses it: a new 24-character password, device deleted first (so GDMS cannot push it to the leaving phone), engine compare-and-set + cache clear (`convert._engine_to`), `engine_secret` = new, GDMS account edited, one `password_rotation` row (purpose `removal`, sealed before the first write; a rotation that began is always finished, a phone added meanwhile heals GDMS through the normal changed-password edit). Shared extension, an extension that was there before PhotonVox, an account GDMS had before, no extension: nothing is changed and the result says so ("This extension is shared with N other phones, so its password was not changed. The removed phone may still hold the password. Reset it by hand."). **Known limit:** no "also change the password" button for a shared extension, because it cannot be made safe (docs/GDMS.md section 9).
 - **Never touched (server side, tested):** an adopted phone (Hickory's six desk phones, the HT801: refused 409 at the request, failed by the worker, refused again inside `retire.ask`/`credential`), a phone PhotonVox did not enroll (no "add" enrollment: a converted phone), a safety line. Removal of the last two goes on without a reset or new password and says so.
 - **Operator:** `gdms remove-phone ... [--reset-timeout <5-300 s>] [--no-reset]`; `--no-reset` skips the reset only, is kept on the enrollment, and is not a parameter of the API (a test sends it and sees it ignored).
-- **Fake GDMS** models tasks (accepted, running, finished 3, failed/expired 4 are its own), the phone's memory (`held`, `graveyard`, `reset_log`) and the three unknowns as switches `apply_pending_on_connect` (Connor's hypothesis), `delete_cancels_pending`, `reset_latency_s`, plus `fail_reset`. Every combination of the first two is tested: the password is dead in all four, the reset happens only when both GDMS keeps and applies the task.
+- **Fake GDMS** models tasks (accepted, running, finished 3, failed/expired 4 are its own), the phone's memory (`held`, `graveyard`, `reset_log`) and the three unknowns as switches `apply_pending_on_connect` (a hypothesis), `delete_cancels_pending`, `reset_latency_s`, plus `fail_reset`. Every combination of the first two is tested: the password is dead in all four, the reset happens only when both GDMS keeps and applies the task.
 - **Learned from the real API (read only):** task/list rows are `{id, taskType, status, startTime, endTime, orgId, name, creator}` (the reference describes the call wrongly); the one task (a reboot) had status 3 and an end time five minutes after its start, which suggests an instant task is not kept forever. New samples in `contract/gdms/samples/task-*.json`.
 - **Unproven, first to test at the next rehearsal** (procedure in docs/GDMS.md section 9): does an offline phone get the reset when it connects, and within what time; does deleting the device cancel the pending task; how long an online phone takes and when status 3 appears; the other task statuses; whether task/add's answer carries `taskId`.
 - **Tests:** `tests/api/test_retire.py` (36 test functions, more with parametrization: online, the four offline combinations, failed task, no task id, restarting, failed look, device gone, refused task, unreachable GDMS and one task asked once, shared and its last phone, both leaving, no extension, account not ours, lost record, no account, stopped and continued rotation with another phone added, unreadable engine, engine cache failure, password changed by someone else, web cannot skip, operator options), `tests/api/test_retire_taken.py` (adopted x3, steps' own guard, original extension, converted phone, safety line, with-user online, Remove again, `inherit`), rules, client, contract and fake unit tests, the migration test, and the existing removal tests updated for the new steps. Web: sentences per case, the watched removal and its result banner, a stopped one. Screenshots `phones-remove-reset`, `phones-remove-offline`, `phones-remove-stopped` at 1440x900, 820x1180, 390x844 (the dialog's words are written beside each as `.dialog.txt`).
@@ -1373,7 +1373,7 @@ Connor, after the live rehearsal of add user + phone by barcode: a removed phone
 
 ## 2026-12-17 - Call handling phase 0: golden rows, stable shared-mailbox numbers, the call-behavior harness (branch `callrules/w0`, from main at 8b6531b; not merged, not deployed)
 
-Connor's answers to the ten decisions in `docs/CALL-HANDLING-PLAN.md` are recorded at the end of that file; this is the plan's phase 0 and nothing else. Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 was used for
+The ten decisions in `docs/CALL-HANDLING-PLAN.md` are recorded at the end of that file; this is the plan's phase 0 and nothing else. Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 was used for
 the test runs and a scratch engine (`vox-scratch-crb`, closed network, removed after). Details: docs/ENGINE.md, "Call handling, phase 0".
 
 - **Golden plans and rows** (`api/tests/golden_cases.py`, `tests/golden/`, `tests/unit/test_golden.py`): four documents (the two samples, `everything`, a Hickory-shaped one) frozen as today's compiler plan and builder rows, manifest, meanings
@@ -1385,7 +1385,7 @@ the test runs and a scratch engine (`vox-scratch-crb`, closed network, removed a
 
 ## 2026-12-17 - Removing a phone no longer puts the new password into GDMS; it deletes the user's account there (branch `phones/removal-account-delete`, from main at 712c99a; not merged, not deployed)
 
-Connor's decision, after reading what the removal did: (1) there is no reason to put the new SIP password into GDMS until a new phone is registered to that user; (2) the user must be dissociated from the account in GDMS so the removed phone cannot end up re-registered. Built in `photonvox-wt/removal-account-delete`. Production, CT 600/610 and every real GDMS write were not touched.
+Decision: (1) there is no reason to put the new SIP password into GDMS until a new phone is registered to that user; (2) the user must be dissociated from the account in GDMS so the removed phone cannot end up re-registered. Built in `photonvox-wt/removal-account-delete`. Production, CT 600/610 and every real GDMS write were not touched.
 
 - **What changed** (`app/phones/retire.py`, critical; `enroll._remove`): `_rotate` now changes the password in the engine only (the sealed `password_rotation` row is `forgotten` as soon as the engine and `engine_secret` agree; no `sip/account/edit`). A new step `gdms_account_removed` (`retire.account`) follows `credential_done`: for a removal whose credential result is `rotated`, the SIP account PhotonVox created (`origin` `created`) is deleted with `sip/account/delete` and the record with it. `sip/account/delete` is the only GDMS call known for it: `device/account/configuration` has no known "unassign" form and none was guessed. The next phone enrolled to the user finds no account and creates one with the extension's then-current password (`enroll._account`, unchanged), which is also what heals an account whose recorded hash differs (the kept case).
 - **Rules that stay**: never blocks the removal. Transient GDMS errors (the call's, or the batch's own 50004/50012/13000/40002 for the account) retry like any step and the engine is not changed again; `50025` and `31000` mean already gone (done); any other refusal leaves the account and the record, records `account: kept` with the code, logs a warning, and the card says the old (dead) password is still in Grandstream's account. Adopted and not-enrolled phones, safety lines, original extensions, `existing`/`account_not_ours` accounts and shared extensions are never rotated and their account is never deleted. A removal with the user keeps its own `account_deleted` step (this step does nothing for `user_removed`), so nothing is deleted twice. No record of an account: nothing is deleted (`none`). Another live phone on the extension by then: the account is kept for it (`in_use`).
@@ -1398,7 +1398,7 @@ Connor's decision, after reading what the removal did: (1) there is no reason to
 
 ## 2026-12-17 - Call handling wave 1: the rules, the one resolver, the rows, the writer, the API, the proofs (branch `callrules/w1`, from main at 52f1510; not merged, not deployed)
 
-Phase 1 of `docs/CALL-HANDLING-PLAN.md` with Connor's ten answers, backend only (the screens are the next wave). Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the test suite (`VOX_TEST_PROJECT=photonvox-test-cr1`) and a scratch
+Phase 1 of `docs/CALL-HANDLING-PLAN.md` with its ten decisions, backend only (the screens are the next wave). Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the test suite (`VOX_TEST_PROJECT=photonvox-test-cr1`) and a scratch
 engine (`vox-scratch-crr`, closed network 172.31.84.0/24, removed after). Details and the proof table: docs/ENGINE.md, "Call handling, wave 1".
 
 - **Model and resolver**: `CallRules {ring_seconds, no_answer, busy, offline}` on the organization, the site (added: cheap, decision 6) and the person; `ToHangup` ("the call ends") only inside rules; `app/document/calls.py` (`effective_calls`) is the one place that
@@ -1430,7 +1430,7 @@ Fixes for the review's 14 confirmed findings; no production, GDMS or deploy. LXC
 
 ## 2026-12-17 - Call handling wave 2: the screens (branch `callrules/w2`, from main at e680711; not merged, not deployed)
 
-Edit user's "When someone calls", Call flows' "When nobody answers" (the organization) and a site's own, all through the existing auto-publish flow; Connor's answers (decisions 1 to 10 in `docs/CALL-HANDLING-PLAN.md`) held. Details and the list of what is not here: `docs/ENGINE.md`, "Call handling, wave 2". Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the API suite (`VOX_TEST_PROJECT=photonvox-test-cr2`).
+Edit user's "When someone calls", Call flows' "When nobody answers" (the organization) and a site's own, all through the existing auto-publish flow; decisions 1 to 10 in `docs/CALL-HANDLING-PLAN.md` held. Details and the list of what is not here: `docs/ENGINE.md`, "Call handling, wave 2". Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the API suite (`VOX_TEST_PROJECT=photonvox-test-cr2`).
 
 - **Screens**: `CallRulesFields` (the two fields, the live sentence, Why, problems, notes), `LayerRules` (organization and site), the Edit user section, the Call flows card, the Sites column and dialog, the voicemail checkbox's plain words, "Keep 120 seconds", the door note.
 - **One path**: a default's change is a `ChangeSpec` with `rules`, through `useUserChange` and `ChangeStatus` (same progress, same question, same failure words). `unpublished.other` names the two parts so a change is not asked about as "another".
@@ -1447,7 +1447,7 @@ The confirmed findings of the wave 2 review, all fixed (details: `docs/ENGINE.md
 
 ## 2026-12-17 - Hickory as a normal tenant: a converted phone is PhotonVox's own (branch `hickory/normal-tenant`, from main at f8e4a90; not merged, not deployed)
 
-Connor: Hickory's phone list says "Changed only by Photon" on every phone and staff can change nothing; "we need HUEPC to be a completely normal tenant". Why: the seven phones are `adopted` (PhotonVox holds none of the hand-built
+Hickory's phone list says "Changed only by Photon" on every phone and staff can change nothing; HUEPC is to be a completely normal tenant. Why: the seven phones are `adopted` (PhotonVox holds none of the hand-built
 extensions' passwords, so it cannot reset, re-key or remove one). The audit's correction: conversion (`manage-phones`) already cleared `adopted`, but the phone stayed "not enrolled" and its extension "original". No production, CT 600/610,
 GDMS write or deploy; tests on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-nt`).
 
@@ -1471,7 +1471,7 @@ Kept as it was: no backfill in migration 0022 (a guess about production data; th
 
 ## 2026-12-18 - A removal changes the extension's password unconditionally (branch `fix/removal-unconditional`, from main at a0aeabe; landed on main after review, not deployed)
 
-Connor: "Why do we need to read the password from the engine before changing it? I don't think a compare is outright necessary if we just change the password no matter what." The goal of a removal is that the removed phone's credential stops working: a refusal leaves it alive (the worse outcome), a hand-set password being overwritten is harmless because PhotonVox then records the new one, and there is nothing to restore (the old password is meant to die). No production, CT 600/610, DNS or GDMS write; tests on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-unc`).
+A removal changes the password no matter what, without reading it from the engine or comparing first. The goal of a removal is that the removed phone's credential stops working: a refusal leaves it alive (the worse outcome), a hand-set password being overwritten is harmless because PhotonVox then records the new one, and there is nothing to restore (the old password is meant to die). No production, CT 600/610, DNS or GDMS write; tests on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-unc`).
 
 - **What changed** (`app/phones/retire.py`, `app/engine/passwords.py`, both critical): `_rotate` seals a new random password in `password_rotation` (purpose `removal`, `old_sealed` empty) and then `passwords.set_password` writes it to the engine whatever it holds (row locked `for update`, exactly one row, directory cache cleared); `engine_secret` becomes the new one once the engine holds it. No read of the old password, so no dependency on `photonvox_extension_password` (H4), no compare, no "edited since" guard.
 - **Rules kept**: sealed before the write; idempotent retry (a retry after a write that may have reached the engine writes the same sealed password again); `FOR UPDATE`; the rules that decide whether to rotate (shared, original, adopted, not enrolled, account not ours, safety line, no extension) are untouched; the GDMS account deletion after the device delete; no second reset or device delete on a retry.
@@ -1485,11 +1485,11 @@ Connor: "Why do we need to read the password from the engine before changing it?
 
 ## 2026-12-20 - A removal waits for the reset to finish before it deletes the device (branch `fix/removal-reset-order`, from main at b293e17; not merged, not deployed)
 
-Connor: "improve the phone removal process." The first real removal (2026-12-17, docs/GDMS.md section 9) asked GDMS for a factory reset of an online phone (task 21213744, status 2 within the 45 s wait) and then deleted the device from GDMS at once; the task later read 4 and the phone was not wiped. The likely cause is that deleting the device orphaned the running task. The password (written unconditionally in the engine, nothing pushed to GDMS) is the real guarantee; the reset is best effort. This makes the best effort worth having, and honest.
+The first real removal (2026-12-17, docs/GDMS.md section 9) asked GDMS for a factory reset of an online phone (task 21213744, status 2 within the 45 s wait) and then deleted the device from GDMS at once; the task later read 4 and the phone was not wiped. The likely cause is that deleting the device orphaned the running task. The password (written unconditionally in the engine, nothing pushed to GDMS) is the real guarantee; the reset is best effort. This makes the best effort worth having, and honest.
 
 - **The new order** (`enroll._remove`): `reset_requested` (task/add type 2, recorded at once with the task id and `requested_at`) -> (with the user: `user_unpublished`, the extension leaves the engine) -> `credential_done` (the password dies **at once**; it waits for nothing) -> `reset_checked` (**the wait**) -> `device_deleted` -> (with the user: `account_deleted`, `records`) -> `gdms_account_removed`. The old order was reset, a 45 s look, device, credential. Step names are the same; the list order is not (tests updated).
 - **The wait** (`retire.watch`, critical): `task/list` first every 3 s, then every 10 s, until the task reads **3** (finished), or any status that is not "not over yet" (0, 1, 2 are; **4** and the rest end it), or its own window has passed (`endTime - startTime`, 300 s on the real rows, plus one look after it), or the operator's limit (`--reset-timeout`, now 5-330 s, default 330), or the device is gone. It measures from the **recorded** request time, so a restarted worker resumes (no second `task/add`), and one that was down past the window looks once and goes on. Never blocks for ever (a look limit holds even if the clock does not move), never fails the removal; a failed look is no evidence. No task id from GDMS: the phone alone is watched for 45 s.
-- **Offline phone**: waited for the same way (the whole window) unless the operator says `--no-wait`. Decided because the password is already dead and the device holds only the old password, so waiting costs only time, and it is the only way a phone that reconnects inside the window can take the reset (Connor's hypothesis) and the only way to learn it. No web option to skip; `--no-wait` is operator-only and applies to a phone that was offline when asked (an online one is always waited for).
+- **Offline phone**: waited for the same way (the whole window) unless the operator says `--no-wait`. Decided because the password is already dead and the device holds only the old password, so waiting costs only time, and it is the only way a phone that reconnects inside the window can take the reset (a hypothesis) and the only way to learn it. No web option to skip; `--no-wait` is operator-only and applies to a phone that was offline when asked (an online one is always waited for).
 - **Honest words** (`rules.reset_words`): "The phone was reset (GDMS confirmed)." only on status 3; otherwise "GDMS did not confirm the reset (status N). The phone's password was changed so it cannot register; reset it by hand before it goes anywhere else." (the password sentence is adapted when the password was not changed; offline, skipped, no-task-id and device-gone have their own words). `rules._kept` no longer repeats "reset it by hand" (the reset's sentence says it).
 - **Data for the rehearsal**: `enrollment.result.reset.statuses` = every change of (task status, device state) with the seconds since the request, plus `ended`, `waited_s`, `window_s`, `phone_online`. Every distinct status code GDMS uses will be in it.
 - **Page**: the card says "Removing: resetting the phone, up to N minutes", the time so far (counted on the page), and "Its password is already changed." once `credential_done` (only when the password was changed or the extension removed). `enrollment.progress` in the card (`retire.progress`); the Remove dialog now says the wait can take up to 5 minutes and what an offline phone means.
@@ -1518,7 +1518,7 @@ The problem: a removal asked GDMS for the reset while the device still held the 
 
 ## 2026-12-23 - Moving a customer over from another provider: the plan, and a spreadsheet read into the draft (branch `feature/move-over`, from main at 7ea1891; not merged, not deployed)
 
-Connor: the process for moving a business phone customer from another provider onto PhotonVox, a provider on Metaswitch first in mind. [MOVE-OVER.md](MOVE-OVER.md) is the plan, and its part 1, what is missing, is the part to read.
+The process for moving a business phone customer from another provider onto PhotonVox, a provider on Metaswitch first in mind. [MOVE-OVER.md](MOVE-OVER.md) is the plan, and its part 1, what is missing, is the part to read.
 
 - **The importer** (`api/app/moveover/`, `api/app/routes/move_over.py`, `web/src/pages/MoveOver.tsx`), off unless `MOVE_OVER_IMPORT=true`: eight CSV tables of our own template, checked line by line, into the
   draft whole or not at all. It never publishes and never touches a phone, a carrier or GDMS. It adds only: what is in the draft stays, so the same files are read again on the day the numbers move.
@@ -1539,7 +1539,7 @@ Connor: the process for moving a business phone customer from another provider o
 
 ## 2026-12-23 - People are entered in a table, not typed as a list (branch `feature/people-table`, from main at 7ea1891; not merged, not deployed)
 
-Connor: "One thing I'm not super big on is the bulk user input in the build a phone system flow. I don't like the type in a list method. It should probably be a table with columns of fields and the user can add or remove rows. It should validate on the fly."
+The bulk user input in the build-a-phone-system flow is a table with columns of fields, rows the user can add or remove, checked on the fly, instead of a typed list.
 
 - **The table** (`web/src/components/PeopleTable.tsx`, its rules in `web/src/lib/people.ts`) replaces the text box, its Check button and the review table in the wizard's People step and in Users -> Import users. Columns: name, extension, email, and direct number and site only where there is a choice (or where a paste brought one that must be put right). The importer never understood a phone, so there is no such column.
 - **Rows**: a button, Enter (the next person, from any field) or Tab in the last field adds one; an empty last row lets Tab go on, so the keyboard is never trapped. Remove and Clear the table can be undone; a paste can be undone until something else is typed. Rows nobody is in are ignored.
@@ -1563,7 +1563,7 @@ Connor: "One thing I'm not super big on is the bulk user input in the build a ph
 
 ## 2026-12-23 - Yealink phones, behind a setting that is off (branch `feature/yealink`, from main at 7ea1891; not merged, not deployed, no real phone yet)
 
-Connor: "Let's start working on building support for them." The first models are the T4 S series with EXP40 modules and the CP960, which many offices have. The design, the
+The first models are the T4 S series with EXP40 modules and the CP960, which many offices have. The design, the
 sources and the bench list are docs/YEALINK.md.
 
 - **PhotonVox writes the phones' settings itself** and serves each phone its own file at an address only it has, with a name and password of its own. Yealink's cloud is used for its redirect service only, so no SIP
@@ -1579,7 +1579,7 @@ sources and the bench list are docs/YEALINK.md.
 
 ## 2026-12-23 - The buttons on desk phones (branch feature/phone-buttons, off, not deployed)
 
-Connor: "We might as well start work on it now." The page where people say what the buttons on their desk phones do, and put them on the phones. docs/PHONE-BUTTONS.md has all of it; here is why it is as it is.
+The page where people say what the buttons on their desk phones do, and put them on the phones. docs/PHONE-BUTTONS.md has all of it; here is why it is as it is.
 
 - **The layouts are beside the phone system's document, not in it.** A button changes nothing on the engine, so it should not need a publish, wait for a hold, or make a document an older PhotonVox can't read. They have versions of
   their own, one row per save, that the API's database role can't change.
@@ -1604,12 +1604,12 @@ second way out are off until somebody switches them on.
 - **Migrations** in one chain: 0031, 0032 (911), 0033 (Yealink), 0034 (the buttons). Once this is deployed their order is fixed, and a later one follows the last one deployed.
 - **What git didn't see:** 911's second way changed `_kept` to take the whole stored draft by name (`stored=`), and the spreadsheet's save still called it the old way. It would have failed at the first save.
 - **Hickory's shape,** built by the version that wrote its engine: this version writes nothing while it is held, the same 15 rows wait as with 8fa15f3, and 8fa15f3 and the images kept as `before-911` both work on the new schema.
-- **The sentences about 911** are the ones Connor approved on 2026-12-26 (branch `fix/911-wording`): no promise that a call goes through, and nothing said about what the operator sees.
+- **The sentences about 911** are those of branch `fix/911-wording` (2026-12-26): no promise that a call goes through, and nothing said about what the operator sees.
 - **Not in it:** what belongs to the engine evening (feature/engine-follow-me, whose scripts are live since 2026-12-24, and the gateway and database commits of fix/attack).
 
 ## 2026-12-27 - Moving numbers in from another provider, the server side (branch feature/porting, off, not deployed)
 
-Connor asked for it on that day. Photon staff move a customer's numbers from the old provider to Photon's Telnyx account, and the customer sees how it stands. docs/PORTING.md has all of it; here is why it is as it is.
+Photon staff move a customer's numbers from the old provider to Photon's Telnyx account, and the customer sees how it stands. docs/PORTING.md has all of it; here is why it is as it is.
 
 - **The number is in the stock before it is ours,** as `porting`. Calls come from the first minute after the move, so it must be in the published phone system days before; and nothing may show it until then, above all no 911 call: the dispatcher would see the
   old provider's address. That a number may ring and not be shown was true of the compiler's rules already. New are its own sentence, and that the people table, the spreadsheet and Number stock know it too.

@@ -35,7 +35,7 @@ JSON_COLUMNS = {("v_destinations", "destination_actions")}
 
 
 def new_secret(kind: str) -> str:
-    """SIP passwords: 24 random letters and digits (ARCHITECTURE §15). Voicemail PINs: 4 random digits (Connor, 2026-11-13)."""
+    """SIP passwords: 24 random letters and digits (ARCHITECTURE §15). Voicemail PINs: 4 random digits (2026-11-13)."""
     if kind == "pin":
         return "".join(_secrets.choice(string.digits) for _ in range(4))
     return "".join(_secrets.choice(string.ascii_letters + string.digits) for _ in range(24))

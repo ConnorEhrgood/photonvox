@@ -1,4 +1,4 @@
-"""A removal changes the extension's password unconditionally (app/phones/retire.py `_rotate`, app/engine/passwords.py `set_password`, CRITICAL; Connor, 2026-12-18).
+"""A removal changes the extension's password unconditionally (app/phones/retire.py `_rotate`, app/engine/passwords.py `set_password`, CRITICAL; 2026-12-18).
 
 The point of a removal is that the removed phone's credential stops working, so a new random password is written whatever the engine holds: no read of the old
 password (so no dependency on the engine's function `photonvox_extension_password`, engine/live/gate-ext-password.sql, which was never applied on live-a: the removal of

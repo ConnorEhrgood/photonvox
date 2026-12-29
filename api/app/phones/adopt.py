@@ -1,4 +1,4 @@
-"""Adopting phones that are already in GDMS (Connor, 2026-12-12: HUEPC's phones, moved by hand from their own GDMS organization into Photon's).
+"""Adopting phones that are already in GDMS (2026-12-12: HUEPC's phones, moved by hand from their own GDMS organization into Photon's).
 **Read only toward GDMS:** `site/list`, `device/list` and `device/account/status`; nothing is pushed to an adopted phone (no template, no XML,
 no account change, no removal) unless a later, explicit action asks.
 

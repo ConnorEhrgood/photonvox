@@ -339,7 +339,7 @@ def test_a_reset_for_a_phone_that_was_offline_waits_for_it_only_if_gdms_applies_
     assert c.task_status(task) == 1 and not fake.was_reset(MAC)             # off: the task is never applied, and ends with its window
     fake.advance(300)
     assert c.task_status(task) == 4
-    fake.apply_pending_on_connect = True                                    # Connor's hypothesis: a pending reset is applied as soon as the phone connects
+    fake.apply_pending_on_connect = True                                    # a hypothesis: a pending reset is applied as soon as the phone connects
     fake.power_on(MAC)
     other = c.factory_reset(MAC)
     assert c.task_status(other) in (2, 3)

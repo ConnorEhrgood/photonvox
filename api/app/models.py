@@ -274,7 +274,7 @@ class EmergencyLocation(Base):
 
 
 class EmergencyNumber(Base):
-    """The 911 address each number the organization holds is registered at with its carrier (Connor, 2026-11-13: Hickory keeps this by hand
+    """The 911 address each number the organization holds is registered at with its carrier (2026-11-13: Hickory keeps this by hand
     per DID). PhotonVox holds the truth; a change makes a carrier request; the number is shown unconfirmed until the carrier confirms."""
     __tablename__ = "emergency_number"
     number: Mapped[str] = mapped_column(String(16), primary_key=True)              # E.164

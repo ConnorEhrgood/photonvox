@@ -1,8 +1,7 @@
 # PhotonVox's part of the demo organization, and the customer dashboard
 
-Plan by v1, 2026-11-14, against the suite's spec `photon-suite/DEMO.md` (4ffd90a). Two jobs from Connor: (1) Vox for the demo organization
-`demo`, simulated and live; (2) a customer dashboard that says what is going on in a facility ("I don't really understand what it's telling
-me myself"). **Nothing goes to production until the operator brings Connor's go.** Build and test: the dev stack on LXC 800 (`photonvox-dev`)
+Plan by v1, 2026-11-14, against the suite's spec `photon-suite/DEMO.md` (4ffd90a). Two jobs: (1) Vox for the demo organization
+`demo`, simulated and live; (2) a customer dashboard that says plainly what is going on in a facility. **Nothing goes to production without the owner's go-ahead, which the operator brings.** Build and test: the dev stack on LXC 800 (`photonvox-dev`)
 and the staging engine CT 610.
 
 ## 1. What the demo shows
@@ -20,7 +19,7 @@ One phone system with three of its four sites (`demo-billboards` has no phones; 
 Calling as a customer would have it: national, service and toll-free; international off; the protections on (the demo shows them as
 a protected system). Hours `America/New_York` (id1's sites). Each site's 911 location is the site's city only, marked **not a real address**,
 and is never sent to a carrier (the simulated engine has no carrier). The menu greetings use PhotonVox's normal voice (Google Cloud
-Text-to-Speech, Chirp 3 HD "Kore", decision 30); that is the one voice source, and it goes to Connor (rule 3).
+Text-to-Speech, Chirp 3 HD "Kore", decision 30); that is the one voice source (rule 3: a voice source goes to the owner).
 
 **Simulated activity** (live, all day, every day, at business-like rates in New York time):
 - **Phones registered:** 22 SIP registrations (20 phones and 2 speakers). One hq phone (the conference room) is left unplugged, so the
@@ -36,7 +35,7 @@ Text-to-Speech, Chirp 3 HD "Kore", decision 30); that is the one voice source, a
 - **Closed is closed:** outside a site's hours and on the federal holidays its main number goes to its voicemail box, as published; callers
   leave a message or hang up in the greeting.
 - **No emergency call**, ever (never 911, 9911, 933, 988 or an N11 code, not even on staging). The dashboard's emergency card says
-  "No emergency calls today". (Connor may want one shown: §6.)
+  "No emergency calls today". (Decision 2 in §6.)
 
 ## 2. How it is simulated
 
@@ -158,7 +157,7 @@ must read well then too (no empty charts: "A quiet day so far").
    - screenshot the dashboard (whole org and each site, 1440 and 390, light and dark);
    - run the dashboard against a copy of Hickory Church's shape (its document on a staging domain, with test calls through the SIPp
      upstream) for the quiet case.
-6. The screenshots go to Connor through the operator before anything is released.
+6. The screenshots go to the owner through the operator before anything is released.
 
 ## 5. Production steps (each its own file in `~/vox-takeover/`, each with the operator's go) and rollback
 
@@ -180,18 +179,15 @@ later; it is not part of this.
 - No B2 and no carrier.
 - Text-to-speech for about ten greetings, once: inside Google's free tier.
 
-## 6. Connor's decisions
-
-**Answered (the operator, 2026-11-14):** 1. CT 610, as recommended; it rides Connor's one rollout go with the other products. 2. No emergency
-call in the demo's history. 3. Google's Chirp 3 HD voices are fine; a synthetic voice reading our own fictional text needs no further
-approval. The dashboard is built first (it helps Hickory Church now), then the demo; its screenshots go to the operator as soon as they look
-right, with Hickory's real numbers and with the demo's.
-
-The questions as asked:
+## 6. Decisions (2026-11-14)
 
 1. **Production PhotonVox reads and publishes to the staging engine CT 610** (P3, a new mgmtnet path), the demo living there beside the
-   build tests (they touch only their own domains). The alternative is a separate demo container built the same way (another 2 GB of memory
-   on py), which keeps staging free for tests. Recommended: CT 610.
-2. **An emergency call in the demo's history?** None (recommended), or one back-filled row (no call is ever placed) so prospects see the
-   emergency card.
-3. **The greeting voice:** Google Cloud Text-to-Speech, PhotonVox's normal voice (rule 3: a voice source goes to Connor).
+   build tests (they touch only their own domains). It rides the owner's one rollout go-ahead with the other products. The alternative, a
+   separate demo container built the same way (another 2 GB of memory on py, which would keep staging free for tests), was not chosen.
+2. **No emergency call in the demo's history.** (The alternative was one back-filled row, with no call ever placed, so prospects see the
+   emergency card.)
+3. **The greeting voice:** Google Cloud Text-to-Speech, PhotonVox's normal voice (rule 3: a voice source goes to the owner). Google's Chirp 3 HD
+   voices are fine; a synthetic voice reading our own fictional text needs no further approval.
+
+Order of work: the dashboard is built first (it helps Hickory Church now), then the demo. Its screenshots go to the owner through the operator
+as soon as they look right, with Hickory's real numbers and with the demo's.

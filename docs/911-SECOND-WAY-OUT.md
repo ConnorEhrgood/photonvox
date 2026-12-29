@@ -195,8 +195,8 @@ What the runner can't show, and staging must: FusionPBX's own dial plans and dir
 
 ### The evening at Hickory (with Connor; each step needs his go)
 
-**Before:** staging done; the 911 evening of the December release done (DEPLOY.md), so the first route is the new one; HTC and Telnyx have each confirmed 933; a Telnyx number ordered (Connor: it costs
-money), assigned to Hickory, registered at the church's address, "911 ready"; a second one for the elevator. Somebody at the church with a cell phone. How long HTC takes to say anything
+**Before:** staging done; the 911 evening of the December release done (DEPLOY.md), so the first route is the new one; HTC and Telnyx have each confirmed 933; a Telnyx number ordered (it costs
+money, so it needs the owner's go), assigned to Hickory, registered at the church's address, "911 ready"; a second one for the elevator. Somebody at the church with a cell phone. How long HTC takes to say anything
 is measured from a week of ordinary calls.
 
 1. Read only: `manage drift $HUEPC` empty, `manage check-911 $HUEPC` empty, `gateway-probe.sh check` for both trunks.

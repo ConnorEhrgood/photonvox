@@ -124,7 +124,7 @@ assume a logged-in session. **Decision taken by the spike: write the database di
 
 ## 2. Phase A spikes (A0): the PhotonVox app's calling (started 2026-12-11)
 
-Connor started phase A on 2026-12-11 (BUILD-GUIDE phase A). These are the A0 spikes that need no phones or accounts; the push, CallKit/Telecom
+Phase A started 2026-12-11 (BUILD-GUIDE phase A). These are the A0 spikes that need no phones or accounts; the push, CallKit/Telecom
 and 911-handoff spikes wait for GATE A0a (an iPhone, an Android phone, a Mac or Xcode Cloud).
 
 ### 2a. FreeSWITCH terminates WebRTC media (decision 21): proven on staging

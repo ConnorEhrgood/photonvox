@@ -37,8 +37,8 @@ only for a request whose signature held). A token that did not change touches no
 The token is `Fernet`-sealed under SECRETS_KEY in `app_device.push_token_sealed` (a column since 0011), is unsealed only to build the
 registry snapshot, and is never in an API answer, a log line or an audit row (`device.enrolled` and `device.paired` say `wake: "fcm"`;
 `device.push_updated` says the kind). The database role the app uses cannot change `wake` or the token (the column grant of 0011 is
-unchanged). **Migration 0023** widens `ck_app_device_wake` to `none | fcm` and adds `push_updated_at` and `push_proof_t`. The lead's brief
-named 0018 and a chain through 0016; production's head was 0022, so it is 0023 after 0022.
+unchanged). **Migration 0023** widens `ck_app_device_wake` to `none | fcm` and adds `push_updated_at` and `push_proof_t`. Production's head was 0022, so
+it is 0023, after 0022.
 
 ## 3. The registry and the status (contract/gateway/v1)
 

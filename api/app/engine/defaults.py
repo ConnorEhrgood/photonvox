@@ -20,7 +20,7 @@ Not written, on purpose: FusionPBX's change log of its own saves (`v_database_tr
 writes) and the `update_date` FusionPBX touches on each domain's `domain-variables` dial plan at every run (bookkeeping). No file is needed:
 voicemail makes its folders as it records (FusionPBX's Lua `mkdir -p`), and vox-agent's `sound` makes the recordings folder.
 
-**Never written: the EXCLUDED dial plans** (Connor, 2026-12-12: the standard features without listen-in). Listen-in proper (eavesdrop,
+**Never written: the EXCLUDED dial plans** (2026-12-12: the standard features without listen-in). Listen-in proper (eavesdrop,
 intercept, group intercept), and the ones that let one person hear, join or take another's calls or audio in other ways, or that the review
 was not sure of (call recording, an open conference, the conference transfer, mid-call digit bindings that make a joinable conference,
 hot-desk login). `wanted(contract)` is the contract without them: what `manage add-domain` writes for a new domain (since 2026-12-12; until

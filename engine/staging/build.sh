@@ -4,7 +4,7 @@
 #
 # It is the FusionPBX install script as it stood when production was installed, with every version pinned to production's
 # (ARCHITECTURE §17a) and the changes docs/ENGINE.md lists. It ends with SIP text messages and XML DTDs off (docs/ENGINE-CHAT-OFF.md) and the two
-# checks of app calls on (docs/ENGINE-UPGRADE.md, 1c), and says FAIL when one is not so. It configures no gateway: staging never reaches a carrier (Connor, 2026-11-13).
+# checks of app calls on (docs/ENGINE-UPGRADE.md, 1c), and says FAIL when one is not so. It configures no gateway: staging never reaches a carrier (2026-11-13).
 # The install prints the web admin's password; it goes to /root/vox-staging-admin.txt (mode 600), never into the log.
 set -eu
 

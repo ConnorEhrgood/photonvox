@@ -9,7 +9,7 @@ where the build differs; P12's report is [GATE-A1.md](GATE-A1.md). On staging M1
 - [BUILD-GUIDE phase A](BUILD-GUIDE.md#phase-a-the-photonvox-app-r2-architecture-18a), plus §7 (testing) and §8 (security)
 - [SPIKES §2](SPIKES.md#2-phase-a-spikes-a0-the-photonvox-apps-calling-started-2026-12-11) (2a–2d, the A0 spikes on staging)
 
-**Connor's rulings of 2026-12-11:**
+**Decisions of 2026-12-11:**
 - The PhotonVox app is its own app, not a module of the suite's Photon app.
 - A1 starts now and does not wait for GATE 6.
 

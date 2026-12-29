@@ -11,8 +11,8 @@ Adding, in order, each step recorded when done so a retry continues where it sto
 Then the phone is ready, and the status job shows it come online in GDMS and register on the engine.
 
 Removing a phone (the steps are recorded as they are done, in this order; every one is safe to run again; the memory and the password are app/phones/retire.py's;
-the order is Connor's of 2026-12-20: the device is never deleted while its reset is still under way, because deleting it most likely orphaned the task):
-  line_cleared       a phone PhotonVox may reset has the account taken off its line 1 in GDMS first (Connor, 2026-12-21: the reset is immediate and a phone that restarts blank while
+the order was set on 2026-12-20: the device is never deleted while its reset is still under way, because deleting it most likely orphaned the task):
+  line_cleared       a phone PhotonVox may reset has the account taken off its line 1 in GDMS first (2026-12-21: the reset is immediate and a phone that restarts blank while
                      GDMS holds its line fetches the old account again); a refusal never blocks the removal (the result says so); no other phone is touched, nothing recorded
   reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), while GDMS still has it; the task's id and the time are recorded
   user_unpublished   (with the user only) a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
@@ -587,7 +587,7 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     check_with_user(db, e, ps, phone, connect, begun="line_cleared" in done or "reset_requested" in done)
     leave = retire.leaving(db, ps, phone, bool(e.with_user), _published_doc(db, ps) if "user_unpublished" not in done else None)
     who_id, who_label, who_source = _requester(e, phone)
-    # The order (Connor, 2026-12-20 and 2026-12-21; docs/GDMS.md section 9): the phone's line 1 is cleared in GDMS (a phone PhotonVox may reset: the reset is immediate, and a phone
+    # The order (2026-12-20 and 2026-12-21; docs/GDMS.md section 9): the phone's line 1 is cleared in GDMS (a phone PhotonVox may reset: the reset is immediate, and a phone
     # that restarts blank would fetch the old account again); the reset is asked for while GDMS has the device; the credential is killed at once; the reset is waited for;
     # only then is the device deleted. (A removal pressed again takes the earlier one's steps over: `retire.inherit`: GDMS is not asked for a second reset or line clearing.)
     extension, user_key = phone.extension, phone.user_key

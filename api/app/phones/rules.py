@@ -313,7 +313,7 @@ def with_account(plan: str, origin: str) -> str:
 
 
 def line_words(code: str, why: str = "", changed: Optional[bool] = None) -> str:
-    """The sentence for what became of the phone's line 1 in GDMS before the reset was asked for (docs/GDMS.md section 9; Connor, 2026-12-21: a reset phone that
+    """The sentence for what became of the phone's line 1 in GDMS before the reset was asked for (docs/GDMS.md section 9; 2026-12-21: a reset phone that
     GDMS still holds with its line comes back with the old account). `code`: `cleared` (GDMS took the account off the line; `why` `gone`: GDMS had no such device, so
     there was nothing to clear) or `not_cleared` (GDMS would not). `changed`: whether the phone's password was changed (True: say it no longer works)."""
     if code == "not_cleared":
@@ -331,7 +331,7 @@ def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: s
 
 
 def _reset_sentence(code: str, why: str, status: Optional[int], ended: str, changed: Optional[bool]) -> str:
-    """The sentence for what happened to the phone's memory (Connor, 2026-12-20: honest, never "reset" without GDMS's word). `code`: `reset` (GDMS says the task finished:
+    """The sentence for what happened to the phone's memory (2026-12-20: honest, never "reset" without GDMS's word). `code`: `reset` (GDMS says the task finished:
     status 3, and only that), `requested` (asked, and GDMS did not confirm it: `why` offline or unconfirmed, `status` the last one read, `ended` how the wait ended), or
     `not_reset` (`why`: refused, gone, not_enrolled, skipped). `changed`: whether the phone's password was changed (True: it cannot register, say so; False: it can, so
     the phone has to be reset by hand; None: say nothing about it, as the operator's reset probe does, which changes no password)."""
@@ -377,7 +377,7 @@ def _kept(reset: str, line: str = "") -> str:
 
 
 def _account_words(account: str) -> str:
-    """What is added to "Its password no longer works." about the extension's GDMS account (Connor, 2026-12-17: the user is dissociated from it after a removal, and
+    """What is added to "Its password no longer works." about the extension's GDMS account (2026-12-17: the user is dissociated from it after a removal, and
     the new password goes into GDMS only with a new phone)."""
     if account == "deleted":
         return " Its Grandstream account was deleted; a new phone for this user gets a new one."

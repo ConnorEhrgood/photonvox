@@ -1,6 +1,6 @@
 // GENERATED from @photon/ui by scripts/sync-vendored.mjs. Do not edit here: change photon-ui, then re-run it. photon-ui 031c370e5fa1
 /**
- * Sign-in with PhotonID, the same in every Photon product (photonid/docs/SIGNIN-PLAN.md section 4, decided by Connor 2026-11-13).
+ * Sign-in with PhotonID, the same in every Photon product (photonid/docs/SIGNIN-PLAN.md section 4, decided 2026-11-13).
  *
  *  1. No sign-in card: a visitor without a session goes straight to PhotonID (`signIn`). With a PhotonID session that comes straight back.
  *  2. Renewal by refresh token only, never a hidden iframe (the products' CSP forbids it); when that fails, a top-level redirect again.

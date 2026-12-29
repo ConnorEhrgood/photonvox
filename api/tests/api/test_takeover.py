@@ -773,7 +773,7 @@ def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(clie
 
 
 def test_the_n11_numbers_dry_run_applied_published_kept_by_a_readoption_and_undone(client, world, instance, eng, monkeypatch):
-    """211, 511, 611 and 811 on one switch and 411 on another (Connor, 2026-12-12 and 12-13; docs/ENGINE.md, "HUEPC: the N11 numbers"): one more
+    """211, 511, 611 and 811 on one switch and 411 on another (2026-12-12 and 12-13; docs/ENGINE.md, "HUEPC: the N11 numbers"): one more
     route for each, written only when the document says so; the dry run names the rows and the forms and writes nothing; a readoption keeps each
     switch; the earlier version published again takes the route away and every row is as it was before; no extension row is touched; 411 on its
     own switch changes the information route's rows not at all, and the other way round."""

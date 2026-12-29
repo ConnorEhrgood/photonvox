@@ -7,7 +7,7 @@
 //   node scripts/scanner-camera.mjs            every label
 //   node scripts/scanner-camera.mjs qr         only labels whose name contains "qr"
 // The first three labels are guesses from before the real one was seen (Code 128 for MAC and serial, and a QR variant). "real-grp2602g" draws the
-// real GRP2602G box label (Connor's photo, 2026-12-17: Code 128 for S/N 34C04Y06FC and MAC EC74D76CE70E, each with its text under it, "P/N" as text
+// real GRP2602G box label (photo of 2026-12-17: Code 128 for S/N 34C04Y06FC and MAC EC74D76CE70E, each with its text under it, "P/N" as text
 // only, and an EAN-13 retail barcode, 6947273704133, that must be ignored); "real-grp2602g-two" is the same label with only the two Code 128 in view.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'

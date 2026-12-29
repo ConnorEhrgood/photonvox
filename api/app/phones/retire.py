@@ -1,4 +1,4 @@
-"""What a removed phone leaves behind, and what PhotonVox does about it (docs/GDMS.md section 9; Connor, 2026-12-17). CRITICAL module (100% branch
+"""What a removed phone leaves behind, and what PhotonVox does about it (docs/GDMS.md section 9; 2026-12-17). CRITICAL module (100% branch
 coverage): it asks for a factory reset and it changes a SIP password.
 
 A phone that PhotonVox enrolled and that is removed still holds the extension's SIP password in its own memory. Two things are done about it, and the
@@ -7,11 +7,11 @@ removal itself never waits on either of them:
   1. **The credential is killed, always** (the guarantee; `credential`).
      - the phone's enrollment created the user: the user's removal already deletes the extension (a publish) and the GDMS account, so the password dies
        with the extension (`user_removed`; app/phones/enroll.py);
-     - the extension stays and no other live phone uses it: a **new random password** is written to the engine **whatever it holds now** (Connor, 2026-12-18: no
+     - the extension stays and no other live phone uses it: a **new random password** is written to the engine **whatever it holds now** (2026-12-18: no
        read of the old password and no compare, so the engine's read function, engine/live/gate-ext-password.sql, is not needed, and a password someone set by hand is
        replaced too; passwords.set_password, the directory cache cleared) and the extension's stored password is the new one (`rotated`). The point of a removal is that
        the removed phone's credential stops working: a refusal would leave it working, and the old password is meant to die. The new
-       password is **not** put into GDMS (Connor, 2026-12-17): it goes there only when a new phone is enrolled to the user (enroll._account heals an account whose
+       password is **not** put into GDMS (2026-12-17): it goes there only when a new phone is enrolled to the user (enroll._account heals an account whose
        recorded hash differs from the extension's password, and makes a new one when GDMS has none). There is no phone to wait for (it is leaving) and
        nothing to put back: the order is the device deleted from GDMS first, then the engine. Every step is recorded, and a rotation that has begun is
        always finished (a retry writes the same sealed new password again, which is harmless; a phone added in between finds the engine's password in `engine_secret`,
@@ -34,14 +34,14 @@ removal itself never waits on either of them:
      - another live phone uses the extension (`shared`), the extension was there before PhotonVox managed the phone system (`original`), or GDMS's account is
        not PhotonVox's (`account_not_ours`): nothing is changed, and the result says so in words. A rotation would interrupt the other phone (and a call it
        places in that moment, 911 included, would be refused), which is not a thing a Remove button does; that is the known limit (docs/GDMS.md section 9).
-  2. **The phone is factory reset, best effort, and the device is not deleted while the reset is under way** (`reset`; Connor, 2026-12-20, after the first real
-     observation: docs/GDMS.md section 9): **its line 1 is cleared in GDMS first** (`line_cleared`, `clear_line`; Connor, 2026-12-21, proven on a real phone: the reset task
+  2. **The phone is factory reset, best effort, and the device is not deleted while the reset is under way** (`reset`; 2026-12-20, after the first real
+     observation: docs/GDMS.md section 9): **its line 1 is cleared in GDMS first** (`line_cleared`, `clear_line`; 2026-12-21, proven on a real phone: the reset task
      is immediate, and a phone that restarts blank while GDMS still holds its line fetches the old account again; with the line cleared first it comes back with none; a refusal
      does not block the removal, the result says the phone may come back with its old account), then the order of a removal is the reset asked for (task/add type 2, immediate; `request`), the credential killed at once
      (above: it no longer waits for anything), the reset **waited for** (`wait`: task/list until status 3, "finished"; or another end state; or the task's own
      five-minute window has passed; or the operator's `--reset-timeout`, 5 to 330 s, default 330), and only then the device deleted in GDMS and the GDMS account
      PhotonVox made deleted. Deleting the device first (the old order, after a wait of 45 s) most likely orphaned the running task: the first real reset read status 4 and
-     the phone was not wiped. A phone that was offline when it was asked is waited for the same way (a phone that comes back inside the window may take the reset: Connor's
+     the phone was not wiped. A phone that was offline when it was asked is waited for the same way (a phone that comes back inside the window may take the reset: a
      hypothesis, which the statuses recorded in `reset.statuses` will settle); the operator's `--no-wait` skips that wait for a phone that is offline. The wait never
      blocks the removal for ever and never fails it: whatever it ends on, the removal goes on and says so in words (`rules.reset_words`): "(GDMS confirmed)" only for status 3.
      The password is the guarantee, the reset is hygiene. The wait is measured from the **recorded** request time (`reset.requested_at`), so a worker that restarts
@@ -347,7 +347,7 @@ def watch(client: GdmsClient, phone: Phone, state: Dict[str, Any], cap_s: int, s
 
 
 def clear_line(e: Enrollment, phone: Phone, client: GdmsClient, leave: rules.Leaving, mark: Mark) -> None:
-    """The removal's first step, `line_cleared` (docs/GDMS.md section 9; Connor, 2026-12-21): **for a phone PhotonVox may reset** (the same conditions as `ask`: not adopted,
+    """The removal's first step, `line_cleared` (docs/GDMS.md section 9; 2026-12-21): **for a phone PhotonVox may reset** (the same conditions as `ask`: not adopted,
     enrolled or converted, not a safety line, and the operator did not say `--no-reset`), the account is taken off the device's line 1 in GDMS (`GdmsClient.unassign_line`)
     **before** the reset is asked for. The reset task is immediate, and a phone that restarts blank while GDMS still holds its line fetches the account again; with the line
     cleared first it comes back with no account (seen on a real phone). It only detaches this one device's line: the account, and any other phone on the extension, are untouched,
@@ -432,7 +432,7 @@ def _not_found(ext: str) -> enroll.StepFailed:
 
 def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect, row: Optional[PasswordRotation]) -> None:
     """The extension's password set to a new random one, in the engine only (see the module's words: GDMS gets the extension's password when a new phone is
-    enrolled). **Unconditional** (Connor, 2026-12-18): whatever the engine holds is replaced, with no read and no compare, so it needs no function on the engine and no
+    enrolled). **Unconditional** (2026-12-18): whatever the engine holds is replaced, with no read and no compare, so it needs no function on the engine and no
     old value, and a password someone set by hand is replaced too (PhotonVox then holds the new one). The point of a removal is that the removed phone's password stops
     working; a refusal would leave it working. The new password is sealed beside the record before the engine is written; the extension's stored password
     (`engine_secret`) is the new one from the moment the engine holds it. A retry after a write that may have reached the engine writes the same sealed password again

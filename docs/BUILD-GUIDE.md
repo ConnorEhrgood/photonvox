@@ -5,7 +5,7 @@ provisioned through GDMS and enrolled by a barcode scan, and one monitoring pane
 `OPERATIONS.md` first, then this repo's [ARCHITECTURE.md](ARCHITECTURE.md) **in full** (revision 2). This guide turns the first release (R1) into
 ordered steps. Work through them in order. Stop at every **GATE** and wait for Connor.
 
-**Connor decided the "Decisions" at the top of ARCHITECTURE.md on 2026-11-13: all as recommended, except decision 23 (the app's 911
+**The "Decisions" at the top of ARCHITECTURE.md were decided on 2026-11-13: all as recommended, except decision 23 (the app's 911
 location is automatic; ARCHITECTURE §18a).** This guide follows them. Steps still stop at their gates for the resources only Connor can give.
 
 ## Start here (status as of 2026-12-12)
@@ -23,7 +23,7 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | Step 4 (Grandstream GDMS) | **A demo slice is built (branch `s4/enroll`, merged to `main` 2026-12-12, not deployed; BUILD-LOG):** GDMS client and signing, credentials, scanner, add for a user / a new user / nobody, live card, removal, push receiver. Verified on the real GDMS read only; every GDMS write only against the fake. GATE 4's items are still open (below) |
 | Step 5 (the monitoring pane) | **Built on `lead`** (2026-12-12, docs/STEP5-PLAN.md WP0-WP11; migrations 0015, 0016; the `monitor` service; alerts off by default; the PhotonConsole feed and its token), not deployed. Next: the lead's staging verification (STEP5-PLAN §6, commands in docs/STEP5-STAGING.md), then Connor's deploy checkpoints A-C (DEPLOY.md) and GATE 5 (PhotonConsole's change: `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md`) |
 | Step 2 (production items), 6 (pilot) | Open; waiting for Connor (the asks are in the last BUILD-LOG entries) |
-| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a. **A1 built (docs/A1-PLAN.md), dormant in production; on staging M1 reached and M2's proofs 1-13 pass but one check; GATE A1's report and the signed security checklist: docs/GATE-A1.md** (2026-12-12; proofs 14-16, L3 and the P6c staging step are the lead's). GATE A1a's proposal: DEPLOY.md. Operations: docs/OPERATIONS.md |
+| Phase A (the PhotonVox app) | Started 2026-12-11. A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a. **A1 built (docs/A1-PLAN.md), dormant in production; on staging M1 reached and M2's proofs 1-13 pass but one check; GATE A1's report and the signed security checklist: docs/GATE-A1.md** (2026-12-12; proofs 14-16, L3 and the P6c staging step are the lead's). GATE A1a's proposal: DEPLOY.md. Operations: docs/OPERATIONS.md |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
 | Repo | `main`, pushed to origin. Tests: `scripts/test-all.sh` (API on LXC 800, web, agent, sim, and since A1's P0 the gateway and `@photonvox/calling`) |
@@ -70,7 +70,7 @@ never print secrets; production is Connor's. For PhotonVox in particular:
   GDMS organization.
 - Inside an engine's container, packages only with `--no-install-recommends`. **Never place a real 911 call**, except the scheduled live
   test of phase A5, arranged with the PSAP and run by its runbook.
-- **Staging never reaches a carrier** (Connor, 2026-11-13): no carrier gateways on it, outbound SIP to the internet blocked (Step 0.6).
+- **Staging never reaches a carrier** (decided 2026-11-13): no carrier gateways on it, outbound SIP to the internet blocked (Step 0.6).
 - On LXC 800: your own directory `/root/vox-test` and your own compose project; its disk is low and shared: **never prune Docker globally**,
   clean up after yourself.
 - American spelling everywhere.
@@ -184,7 +184,7 @@ project name, cleaned up after.
 
 0.6 **Staging instance** (needs **GATE 0a**: an LXC in the colo, isolated from production phones). The **same FusionPBX and FreeSWITCH versions
 as production** (FusionPBX 5.5.12, FreeSWITCH 1.11.1, and 1.11.5 since the upgrade in ENGINE.md, PostgreSQL 18, Debian 12), a SIPp "upstream" on LXC 800, vox-agent's
-first version. `docs/ENGINE.md` records the install so it can be rebuilt. **Connor's rule: staging never uses or reaches the HTC trunk. It has no
+first version. `docs/ENGINE.md` records the install so it can be rebuilt. **Rule: staging never uses or reaches the HTC trunk. It has no
 carrier gateways at all (no HTC, no VoIP.ms, nothing copied from production), and its firewall blocks outbound SIP (5060, 5061 and the RTP
 range) to anything but LXC 800's SIPp upstream.** A check in `scripts/` lists staging's gateways and fails if any exists that is not the SIPp
 upstream, and a test from staging proves an INVITE to a public address is blocked.
@@ -366,7 +366,7 @@ rollback passed unused, and the drift check is clean. **GATE 7.**
 
 ### Phase A: the PhotonVox app (R2; ARCHITECTURE §18a)
 
-One app on iOS, Android, macOS and Windows, and the browser softphone, on one calling engine. Decisions 20–28 are decided (2026-11-13; 23 revised). **Connor, 2026-12-11: phase A starts now, beside R1's open Steps 2 and 4–6; A1 no longer waits for GATE 6.** It stays its own app, "PhotonVox", separate from the suite's Photon app (photon-suite ARCHITECTURE §6). Each step ends at its gate. Rough lengths are in ARCHITECTURE §18a
+One app on iOS, Android, macOS and Windows, and the browser softphone, on one calling engine. Decisions 20–28 are decided (2026-11-13; 23 revised). **Decided 2026-12-11: phase A starts now, beside R1's open Steps 2 and 4–6; A1 no longer waits for GATE 6.** It stays its own app, "PhotonVox", separate from the suite's Photon app (photon-suite ARCHITECTURE §6). Each step ends at its gate. Rough lengths are in ARCHITECTURE §18a
 (about 4–5 months in all).
 
 Repo additions: `packages/calling/` (the TypeScript engine), `gateway/` (vox-gateway, Go), `apps/mobile/` (React Native), `apps/desktop/`
@@ -531,7 +531,7 @@ R3 adds texting and chat to the app (one conversation model with the web app).
 | 1c | PhotonVox's read-only role on the live engine: `engine/live/gate-1c.sh`, the exact commands in docs/DEPLOY.md (rehearsed on staging) | Step 1 adoption |
 | 2 | Each production change of Step 2 | Step 2 |
 | 3a | The adapter's write role on the staging instance | Step 3 |
-| 3b | How HTC validates and registers emergency addresses (answered: by hand per number, decision 31); the first templates | Step 3 |
+| 3b | How HTC validates and registers emergency addresses (by hand per number, decision 31); the first templates | Step 3 |
 | 4a | The production GDMS organization and API user | Step 4 in production |
 | 5 | The PhotonConsole code change and its deploy | Step 5 |
 | 6a | The pilot customer, its instance, the production write role | Step 6 |
@@ -553,7 +553,7 @@ international numbers; partner-run FusionPBX instances; partners' own GDMS accou
 
 ## 11. Reporting back
 
-At each gate, a short report (Connor prefers short: the state in a few lines, then only what is needed from him):
+At each gate, a short report (keep it short: the state in a few lines, then only what is needed from the owner):
 1. What was built, and what changed in production (each change with its time and its test calls).
 2. Tests: where they ran; the CRITICAL modules' coverage.
 3. Verified on the live engine, on staging, with real phones, or not at all.

@@ -1,7 +1,7 @@
 # PhotonVox for Android (A3, native Android first)
 
-**Status:** built and integrated (branch `a3/int`, 2026-12-20): the skeleton and contract (M0), the seven Kotlin modules (section 9), the pairing link (10), the app (11), the push path (A3-PUSH.md) and the integration fixes (12). **Why now:** Connor wants a native Android
-softphone he can demo, sideloaded as an APK, before the store accounts (GATE A3a) exist. This file is the scope, the layout and the
+**Status:** built and integrated (branch `a3/int`, 2026-12-20): the skeleton and contract (M0), the seven Kotlin modules (section 9), the pairing link (10), the app (11), the push path (A3-PUSH.md) and the integration fixes (12). **Why now:** a native Android
+softphone that can be demoed, sideloaded as an APK, before the store accounts (GATE A3a) exist. This file is the scope, the layout and the
 contract that four lanes then build on in parallel. The design it implements is [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a)
 (decisions 20-28), BUILD-GUIDE "A3: mobile, with push", [A1-PLAN §7](A1-PLAN.md#7-device-identity-and-enrollment) (device identity, pairing),
 §11 (`@photonvox/calling`) and §6 (the wire contract). iOS is not started: `apps/mobile` has no `ios/`.

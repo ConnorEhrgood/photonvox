@@ -1,8 +1,8 @@
 """PhotonVox's roles and capabilities: the catalog this product publishes to the PhotonID directory (suite ARCHITECTURE §5), and the one place that
 says what each role can do. app/access.py applies it; nothing else decides who may do what.
 
-The roles are ARCHITECTURE §7 (owner, admin, user; `supervisor` comes with call queues). They are decision 15, not yet answered by Connor: if he
-changes them, this table and its tests change and nothing else does. A capability marked sensitive is one a customer will later be able to hold
+The roles are ARCHITECTURE §7 (owner, admin, user; `supervisor` comes with call queues). They are decision 15, not yet settled: if they
+change, this table and its tests change and nothing else does. A capability marked sensitive is one a customer will later be able to hold
 back from partner staff (the suite's privacy-controls pass); nothing uses the mark yet.
 """
 from __future__ import annotations

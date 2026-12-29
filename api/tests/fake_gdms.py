@@ -11,7 +11,7 @@ section 9), each a switch, so PhotonVox is proven correct under every combinatio
   2 running          handed to an online phone, not finished yet (reset_latency_s)
   3 finished         the phone applied it: it is wiped (and restarts: offline) and `reset_log` holds it
   4 ended            not finished: the window ended (5 minutes after the task was made), the device was deleted while it waited (`delete_cancels_pending`), or `fail_reset`
-  apply_pending_on_connect   (Connor's hypothesis) a reset asked for while the phone was offline is applied when the phone next connects, within the task's
+  apply_pending_on_connect   (a hypothesis) a reset asked for while the phone was offline is applied when the phone next connects, within the task's
                              window; off: it is never applied (the task ends at the window's end, status 4)
   delete_cancels_pending     deleting the device from GDMS ends a task still waiting for it (status 4: what the real task read); off: the task survives the
                              delete and, with the switch above, still reaches the phone when it connects

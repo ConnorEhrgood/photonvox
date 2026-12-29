@@ -24,7 +24,7 @@ From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE �
 Created by Connor on 2026-11-13: Debian 12, 2 cores, 2 GB memory, 10 GB disk (small on purpose: it shares the Proxmox root disk). SSH from the
 runner: `ssh -i ~/.ssh/vox_staging root@10.10.0.60`.
 
-**Staging never reaches a carrier** (Connor, 2026-11-13): no carrier gateways, never the HTC trunk, no public port forward, no gateway or trunk
+**Staging never reaches a carrier** (the rule since 2026-11-13): no carrier gateways, never the HTC trunk, no public port forward, no gateway or trunk
 credentials copied from production (production configuration may be copied for reference with its secrets left out). Connor's nftables guard
 (`/etc/nftables.conf`, table `inet vox_guard`) drops everything to 172.30.254.0/24 (the HTC trunk) and new SIP (ports 5060–5099) to any public
 address, IPv4 or IPv6. **Never change or disable it.** `scripts/staging-check.sh` proves it from the runner: the guard's rules are present, no
@@ -49,7 +49,7 @@ FreeSWITCH; it refuses a container that already has an install). It is **the Fus
 | PostgreSQL | 18 (apt.postgresql.org) | as production |
 
 Changes to the script, all made by `build.sh` with `sed` so the diff is short and visible (`git diff` in `/usr/src/fusionpbx-install.sh`):
-- **No recommended packages** (Connor's rule): `APT::Install-Recommends "0"` for every install, and `--no-install-recommends` on the script's own.
+- **No recommended packages** (a standing rule): `APT::Install-Recommends "0"` for every install, and `--no-install-recommends` on the script's own.
 - **Unprivileged container:** the realtime scheduling lines of the FreeSWITCH service are commented out, as the install script itself does since
   `6794bc1` (2026-10-14); an unprivileged LXC refuses them.
 - The sound tarballs are deleted once unpacked; the FreeSWITCH build objects are cleaned at the end (the sources stay in `/usr/src`).
@@ -336,7 +336,7 @@ The first publish of a phone system adds its domain before it puts anything on t
   all. Every row of every table the same as the source's but `v_gateways.enabled`, every backed-up file the same, every count as in the
   MANIFEST, 0 pg_restore errors, four SIP profiles running, no gateway, the menu answers, an extension reaches its voicemail, a call out
   fails INVALID_GATEWAY.
-- **The drill with live-a's real data, 2026-12-12** (Connor's go for an unsealed one-off): live-a's database and files read at 04:15Z by
+- **The drill with live-a's real data, 2026-12-12** (an unsealed one-off, approved as an exception): live-a's database and files read at 04:15Z by
   the parts of `backup_engine.sh`, streamed to the runner (nothing written on CT 600), restored by `restore_engine.sh` into a throwaway
   scratch engine on LXC 800 (`vox-scratch-huepc`, internal network, no ports published, gateways switched off). Backup 4.4 s (versions
   and counts 1.7 s, `pg_dump -Fc` 1.5 s, the file tar 1.2 s); a 4.3 MB dump of a 34 MB database (119 tables, 14,659 rows) and a 4.2 MB
@@ -378,7 +378,7 @@ leaving it watched as it is.
 
 ## HUEPC: the 911 route and the standard features (2026-12-12; code and proofs, nothing run on live-a)
 
-Two changes Connor approved on 2026-12-12, built on branch `huepc/managed-911-features` and proved on the **restored copy of live-a**
+Two changes decided on 2026-12-12, built on branch `huepc/managed-911-features` and proved on the **restored copy of live-a**
 (scratch engine `vox-scratch-huepc` on LXC 800, from that day's real backup, on an internal network with the HTC gateway switched off and
 the `htc` profile not running; removed with the unsealed backup the same day, after the review's re-proofs). PhotonVox's own record of HUEPC (its adoption and published document) is in production's database, which
 was not read: `engine/scratch/huepc_proof.py state` made it again from the engine with the code that made it in November (the takeover's
@@ -529,8 +529,8 @@ How the two routes differ (the generated one runs on a first hunt; the hand-buil
 
 ## HUEPC: 911 with a 9, and Emergency-911 retired (2026-12-12; code and proofs, nothing run on live-a)
 
-Connor approved both on 2026-12-12 ("1. Please go ahead" for 9-911, "2. Please do" for retiring Emergency-911) and said about the 9, directly:
-"I don't want users to have to dial 9 before dialing out. If they dial a valid number, it should go out." Built on branch `hickory/prefix-911`
+Both were decided on 2026-12-12 (1: 9-911; 2: retiring Emergency-911), with this rule about the 9: users do not have to dial 9 before
+dialing out, and a valid number dialed goes out. Built on branch `hickory/prefix-911`
 from `main` at a921d18; proved on a scratch engine (`vox-scratch-p911`, LXC 800, a closed network, `engine/scratch/prefix911.py`), with
 FreeSWITCH's own dial plan log and SIPp phones registered inside it. CT 600, production's PhotonVox, staging (CT 610), DNS and GDMS were not read
 or changed. Production steps: docs/DEPLOY.md, step 13 and blocks E1-E3.
@@ -550,7 +550,7 @@ or changed. Production steps: docs/DEPLOY.md, step 13 and blocks E1-E3.
 - So **the design is the site's `outside_prefix: "9"`** (a field that has been in the document since the start), not a new emergency-only list:
   there is nothing to make optional, and nothing else in the compiler changes. The only compiler-visible effect on HUEPC is six route patterns
   (below). An emergency-only list (a new field) was considered and not built: it would fix 9911 and 9933 and leave 9 + number at 480, which
-  Connor's words ("people used to dialing 9 should still get through") say they want fixed too.
+  needs fixing too: people used to dialing 9 should still get through.
 
 ### 911 at every site: behind an 8 or a 9, and never hidden (December audit VOX-B-5 and VOX-B-6, 2026-12-22; not deployed, not proved on an engine)
 
@@ -767,8 +767,8 @@ to place a call unless the network is internal, the engine has no default route 
   the carrier's rules: Connor to confirm), so the seven-digit form is probably not a valid number there; for a site where it is, it would be a feature.
 - **9 + a number was not routed at all before** (480), by the takeover's routes or the hand-built ones: only 9911 was ever matched, and only on
   a transfer. After the change, 9 + any number the site allows goes out as the number, and the premium and Caribbean blocks apply to it too.
-- **211, 511 and 811 are not routed, and 411 and 611 neither**, before and after this change set: decision 33 (Connor, 2026-11-14), the
-  compiler's list. 711, 311 and 988 are, with or without a 9. (Connor then asked for all five on 2026-12-12, and on 2026-12-13 for 411 to have a switch of its own and stay off: "HUEPC: the N11 numbers", below.)
+- **211, 511 and 811 are not routed, and 411 and 611 neither**, before and after this change set: decision 33 (2026-11-14), the
+  compiler's list. 711, 311 and 988 are, with or without a 9. (All five were added on 2026-12-12, and on 2026-12-13 411 moved to a switch of its own, off: "HUEPC: the N11 numbers", below.)
 - **Emergency-911's second life:** before the change, a transfer to 911 (`*870` after a 911 call, `*67911`, `*679911`) went through Emergency-911
   and sent HUEPC's outbound caller ID; after, `photonvox.emergency` and the 911 one. 9911 typed on a phone reached no dial plan; after it reaches
   `photonvox.emergency` on the first hunt too.
@@ -805,11 +805,11 @@ to place a call unless the network is internal, the engine has no default route 
 
 ## HUEPC: the N11 numbers (2026-12-13; code and proofs, nothing run on live-a)
 
-Connor, 2026-12-12: "Please go ahead and add the N11 numbers. No need for 7 digit dialing." So 211, 511, 611 and 811 are dialable from Hickory
+Decided 2026-12-12: the N11 numbers are added, with no seven-digit dialing. So 211, 511, 611 and 811 are dialable from Hickory
 Church's phones, like 988, 711 and 311 are, with a 9 optional in front as for every route (9211 works as a habit and is never required).
-**411 is not**: Connor, 2026-12-13, "Split 411 onto its own switch, off for now." 411 (directory assistance, usually billed per call) has a
+**411 is not**: since 2026-12-13 it is on a switch of its own, off for now. 411 (directory assistance, usually billed per call) has a
 switch of its own, off by default and off for Hickory, and turns on later with one more command (DEPLOY.md, E5). Decision 33 had left all five
-unrouted (411 and 611 by decision, the others until he said so); ARCHITECTURE decision 34 now routes the four and holds 411 back behind its own
+unrouted (411 and 611 by decision, the others until a later decision); ARCHITECTURE decision 34 now routes the four and holds 411 back behind its own
 switch. Seven-digit dialing is not added and nothing else about how any other form routes changes (the table below is the proof). Production
 steps: docs/DEPLOY.md, step 13 (E2-E3 with `--information on`) or block E4, and E5 for 411; branch `hickory/n411` (the first version, one switch
 for all five, was `hickory/n11`, merged at ec3a52a and never deployed).
@@ -843,7 +843,7 @@ for all five, was `hickory/n11`, merged at ec3a52a and never deployed).
 - **Cost and fraud: classes the document can switch off, both off by default, an owner's change to switch on.** 411 (directory assistance) is
   typically charged per call, can connect the caller onward, and nothing here prices or caps a call: the spend breaker is not built
   (ARCHITECTURE §15, audit VOX-B-8). So none of them is folded into `photonvox.service` (always on, locked, for every phone system), and 411 is
-  not on the information switch either: Connor wants it off while 211, 511, 611 and 811 are on. The compiler has per-class switches (`national`,
+  not on the information switch either: it stays off while 211, 511, 611 and 811 are on. The compiler has per-class switches (`national`,
   `toll_free`, international per country); this adds two more, written as the route's existence, so a document that never says either compiles
   to exactly the plan it did before (a unit test compares the whole plan, for each switch and both). Switching either on counts as widening
   what may be dialed (`policy.widened`: "211, 511, 611 and 811 switched on" and "411 (directory assistance) switched on (it can cost per call
@@ -1031,7 +1031,7 @@ holds 119 tables. Closed network, gateways off and unloaded, no call left the en
 
 ### Findings (not changed)
 
-- **Seven-digit dialing is not added**, as asked. Nothing about it changed.
+- **Seven-digit dialing is not added** (decision 34). Nothing about it changed.
 - **Not proved:** a real call (nothing was dialed; HTC was never in reach); that HTC accepts any of the five as three digits, and what it
   charges for 411; the desk phones' own dial plans (none of PhotonVox's provisioning sets one); live-a's state today (the copy is from
   2026-11-13).
@@ -1049,8 +1049,8 @@ holds 119 tables. Closed network, gateways off and unloaded, no call left the en
 
 ## Hickory fully managed (2026-12-13; code and proofs, nothing run on live-a or in the real GDMS)
 
-Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", then: "This phone will not sit anywhere, really. It'll get enrolled and
-then removed." Branch `hickory/full-management`, built from `main` at 28cf04e in `photonvox-wt/hfm`. Decision 35 (ARCHITECTURE.md), the GDMS side in
+Decided 2026-12-13 (option 3), so that an add-user and add-phone flow can be demoed; the demo phone does not stay anywhere: it is enrolled and
+then removed. Branch `hickory/full-management`, built from `main` at 28cf04e in `photonvox-wt/hfm`. Decision 35 (ARCHITECTURE.md), the GDMS side in
 docs/GDMS.md §4b, the production steps in docs/DEPLOY.md ("Hickory fully managed, stage 1"). Two stages, two sets of commits: **stage 1 enrolls and
 removes phones on the taken-over phone system, touching no existing phone or extension; stage 2 (below) takes over the SIP passwords of
 Hickory's ten hand-built extensions, one at a time.**
@@ -1273,7 +1273,7 @@ which things held), `engine/scratch/hfm.py down` (everything removed). It refuse
 
 ## The Users page: add, edit and remove one user (2026-12-13, branch `ui/users-flow`)
 
-Connor, using Hickory Church's organization: "it doesn't seem there's an easy add user flow." Before this the Users page only imported rows pasted from a spreadsheet;
+Hickory Church's organization had no easy add-user flow. Before this the Users page only imported rows pasted from a spreadsheet;
 the one-at-a-time path was hidden in Phones > Add phones ("A new user"). A person changes the **draft**, and the phones get it at a **publish**. Since 2026-12-14 (branch
 `ui/users-autopublish`, "Putting a user's change on the phones itself" below) adding, editing and removing one user publishes by itself; anything else waits for the Publish
 button as before. The page says what waits (a "Not yet on the phones" mark on each user added or "Change not yet on the phones" changed since the last publish, a banner
@@ -1300,8 +1300,8 @@ counting what waits, and a Publish button in the header).
   published), `protections` left out as it is Photon staff's.
 - **A publish asks again** (`service.dropped_refusal`, in `_queue` and in the worker's `_publish`): a version that drops a user the live one has is refused while a phone (not being removed) is on them or their box holds messages;
   a phone is not added for a user taken off the page and not yet published. A draft save may carry `based_on` and is refused (409) when the draft changed since. A user never published leaves their ring groups with Remove.
-- **Putting a user's change on the phones itself** (2026-12-14, `ui/users-autopublish`; Connor: "it would be nice if adding a user and phone didn't have this seemingly extra step of
-  actually publishing"). Add, Edit and Remove save and then publish, in the same dialog (`components/userChange.tsx`, a hook the page owns, `useUserChange`): the same publish as the
+- **Putting a user's change on the phones itself** (2026-12-14, `ui/users-autopublish`: adding a user and a phone should not need the extra step of
+  publishing). Add, Edit and Remove save and then publish, in the same dialog (`components/userChange.tsx`, a hook the page owns, `useUserChange`): the same publish as the
   header button and the Overview (`usePublish`, never a second path), the same refusals, the same automatic put-back. No new setting. The one API change is that `POST /phone-system/publish`
   takes an optional `{based_on}` (the draft's `draft_updated_at`), refused 409 `draft_changed` if the draft moved since, so a change someone else saves between the page's save and its publish is
   never sent unseen (the save already carries `based_on`: two people cannot overwrite each other; tests in `tests/api/test_users_flow.py`, role and organization checks included). Every change to the draft moves `draft_updated_at`, the operator paths too (readopt, protect-apply, the app gateway's ring reset, undo, the demo seed); only the transient in-memory draft of a dry run does not.
@@ -1328,7 +1328,7 @@ counting what waits, and a Publish button in the header).
 
 ## Call handling, phase 0: golden rows, stable box numbers, the call-behavior harness (2026-12-17, branch `callrules/w0`; nothing run on live-a or in production)
 
-Groundwork for `docs/CALL-HANDLING-PLAN.md` (Connor's answers to its ten decisions are recorded at the end of that file): nothing in it changes a call, a row or a screen for any phone system that exists today.
+Groundwork for `docs/CALL-HANDLING-PLAN.md` (its ten decisions are recorded at the end of that file): nothing in it changes a call, a row or a screen for any phone system that exists today.
 
 ### Golden plans and rows, and the zero-row takeover
 
@@ -1396,7 +1396,7 @@ loops; 911 and 933 with every rule set; set, publish, clear, publish (the put-ba
 
 ## Call handling, wave 1: the rules, the one resolver, the rows (2026-12-17, branch `callrules/w1`; nothing run on live-a or in production)
 
-The backend of `docs/CALL-HANDLING-PLAN.md` phase 1, with Connor's ten answers (end of that file). The screens are the next wave; this one is the document, the resolver, the compiler, the rows, the writer, the validator, the API
+The backend of `docs/CALL-HANDLING-PLAN.md` phase 1, with its ten decisions (end of that file). The screens are the next wave; this one is the document, the resolver, the compiler, the rows, the writer, the validator, the API
 and the proofs on a scratch engine.
 
 ### The document

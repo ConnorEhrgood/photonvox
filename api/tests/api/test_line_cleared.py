@@ -1,5 +1,5 @@
 """A removed phone's line 1 is cleared in GDMS BEFORE the factory reset is asked for (app/phones/retire.py `clear_line`, step `line_cleared`; docs/GDMS.md section 9;
-Connor, 2026-12-21, proven on a real GRP2602G): the reset task is immediate, and a phone that restarts blank while GDMS still holds its line fetches the old account again.
+2026-12-21, proven on a real GRP2602G): the reset task is immediate, and a phone that restarts blank while GDMS still holds its line fetches the old account again.
 With the line cleared first it comes back with none.
 
 On the fake GDMS, whose `returns_after_reset_s` makes a wiped phone come back that many seconds later with whatever lines GDMS still holds for it, and whose

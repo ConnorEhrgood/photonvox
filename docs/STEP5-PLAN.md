@@ -2181,7 +2181,7 @@ copied into `contract/console-feed/README.md`.
 | 7 | **Decisions:** (a) the site email after a 5 min confirm time (the pane within a minute) versus GATE 5's "and sends the alert" read as within the minute; (b) no quiet hours for urgent alerts, and an "open hours only" switch for the per-phone alert; (c) `ext_<n>_registered`: legacy mode or new mode at the switch, and whether it counts app devices once A1 exists; (d) whether the Console source stays staff-managed after the switch; (e) the capability for alert settings, acknowledge and snooze (proposed `vox.phone_system.build`, or a new `vox.alerts.manage`); (f) whether the site home becomes the site's dashboard; (g) a `vox:platform:read` feed for Photon's own Console organization, now or later | WP6–WP10, §8 |
 | 8 | **Hickory's visible change:** "7 of 10 phones" becomes "7 of 7 online · 3 extensions without a phone", unless those 3 users have phones (then they are marked "expected") | the dashboard after checkpoint A |
 | 9 | **GATE 5:** the Console change (§8), its deploy, the trial week, the conversion, then retiring `photon_ro` and the shim (each a CT 600 command) | GATE 5 |
-| 10 | (Already asked) the GDMS key and test phones | GDMS as the second source (Step 4) |
+| 10 | The GDMS key and test phones | GDMS as the second source (Step 4) |
 
 ---
 

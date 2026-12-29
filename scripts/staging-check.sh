@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Staging never reaches a carrier (Connor, 2026-11-13; BUILD-GUIDE Step 0.6), and A1's pieces open nothing (docs/A1-PLAN.md §12.6). Run from
+# Staging never reaches a carrier (2026-11-13; BUILD-GUIDE Step 0.6), and A1's pieces open nothing (docs/A1-PLAN.md §12.6). Run from
 # the runner; read-only apart from two test packets that the staging guard drops on the way out, and one TCP connection attempt from the
 # runner to <staging>:8782 (vox-gateway's admin port must not answer it). Fails if:
 #   - Connor's guard (nftables table inet vox_guard) is missing a rule;

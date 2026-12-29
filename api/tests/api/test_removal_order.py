@@ -1,5 +1,5 @@
 """The order of a removal and the wait for the factory reset (app/phones/enroll.py `_remove`, app/phones/retire.py `request`/`wait`/`watch`; docs/GDMS.md section 9;
-Connor, 2026-12-20, after the first real observation: the device was deleted from GDMS right after the reset was asked for, the task ended 4 and the phone was not wiped).
+2026-12-20, after the first real observation: the device was deleted from GDMS right after the reset was asked for, the task ended 4 and the phone was not wiped).
 
 The order is: the reset is asked for while GDMS still has the device; the password dies at once; the reset is WAITED for (task/list until status 3, another end state, the
 task's window or the operator's limit); only then is the device deleted and the GDMS account removed. Nothing here lets the wait block the removal for ever or fail it: whatever
@@ -202,7 +202,7 @@ def test_an_offline_phone_that_stays_offline_is_waited_for_until_its_window_ends
 
 def test_an_offline_phone_that_reconnects_inside_the_window_takes_the_reset_because_the_device_is_still_there(client, world, connected, gdms, eng, connect):
     base = f"/tenants/{world.a}"
-    gdms.apply_pending_on_connect = True                                            # Connor's hypothesis
+    gdms.apply_pending_on_connect = True                                            # a hypothesis
     pid = add(client, base, site=world.a1, kind="user", user="u-ada-front").json()["id"]
     gdms.reset_latency_s = 5
     clock = Clockwork(gdms)

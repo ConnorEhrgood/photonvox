@@ -1,4 +1,4 @@
-"""211, 511, 611, 811 and 411 (Connor, 2026-12-12: "go ahead and add the N11 numbers"; 2026-12-13: "split 411 onto its own switch, off for now";
+"""211, 511, 611, 811 and 411 (added 2026-12-12; 411 split onto its own switch, off by default, 2026-12-13;
 docs/ENGINE.md, "HUEPC: the N11 numbers"). Two classes a document switches on, each off by default: 211, 511, 611 and 811 (`calling.information`)
 and 411 (`calling.directory_assistance`: usually charged per call, can connect onward, no spend breaker exists). Each is routed like 988, 711 and
 311 (the three digits, as dialed, through the service upstreams) and with a 9 first as for every route, as a route of its own: neither switch
@@ -125,7 +125,7 @@ def test_switching_them_on_changes_how_nothing_but_their_own_numbers_route(prefi
 
 
 def test_411_alone_leaves_the_other_four_unrouted_and_the_four_leave_411_unrouted():
-    """The point of the split (Connor, 2026-12-13): with the information switch on and 411 off, 411 and 9411 are unrouted exactly as before the
+    """The point of the split (2026-12-13): with the information switch on and 411 off, 411 and 9411 are unrouted exactly as before the
     N11 numbers were added."""
     for prefix in (None, "9"):
         p, off = plan_with(prefix, True), plan_with(prefix, False)

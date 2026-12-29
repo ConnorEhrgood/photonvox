@@ -7,18 +7,18 @@ yet.** Section 7 says what gets proven, and where, before anything ships. Produc
 Note on sources: the screens proposal and the safety proposal reached this synthesis cut off in places. Where this plan states something as
 the safety view, it comes from the facts and from the engine proposal, not from a full safety write-up.
 
-## 1. What Connor asked
+## 1. The goal
 
-Connor's goal, as relayed to the design track (not a verbatim quote), for the demo next week while Hickory Church keeps running live:
+The goal, for the demo on Monday 2026-12-21 while Hickory Church keeps running live:
 
 1. Set, per user and per organization or site, **whether a user has voicemail at all**.
 2. Set **where an unanswered call goes** (also busy, also phone offline), instead of or as well as voicemail: another extension, a shared
    or group voicemail box, a ring group, a menu, maybe an outside number.
 3. Set **how long a phone rings before giving up**: an organization-wide default, per-user overrides, and ring-group member times.
-4. "Other things like that": call forwarding (always, busy, no answer, not registered), do not disturb, ring a mobile at the same time,
+4. Related settings: call forwarding (always, busy, no answer, not registered), do not disturb, ring a mobile at the same time,
    voicemail to email, per-user hours.
 
-Constraints he set: PhotonVox stays declarative (edit the document in the app, publish; the compiler writes only this customer's rows).
+Constraints: PhotonVox stays declarative (edit the document in the app, publish; the compiler writes only this customer's rows).
 **Nothing changes on Hickory until someone changes a setting, so the first publish after this ships writes zero rows for Hickory.** 911 and
 933 are never affected. It must be seamless for church administrators and integrators (the Users page, where Add and Edit user publish by
 themselves). Everything is proven on the scratch FusionPBX, never on production.
@@ -252,38 +252,17 @@ Results, row by row, are in `docs/ENGINE.md` ("Call handling, wave 1"). What cha
 - Section 3, loops: FreeSWITCH has no guard that stops a loop of forwards soon (16 bridge attempts, a minute, then 503), so the compiler's refusal is the only protection.
 - Voicemail to email and transcription: still decision 10's separate design; nothing here builds it.
 
-## 8. Decisions for Connor
+## 8. Decisions (taken 2026-12-17)
 
-Answer yes or the letter. The recommendation is first.
+Ten decisions, numbered as other documents cite them.
 
-1. **Organization default applies to everyone, including people whose own box is on, with "Their voicemail" as a per-person opt-out?**
-   Recommend yes.
-2. **One "if they don't answer" setting that also covers busy, Do Not Disturb and a phone that is off, with the split under "More"?**
-   Recommend yes.
-3. **Doors never take organization defaults; the Elevator keeps what it has through the "Keep 120 seconds" button?** Recommend yes.
-4. **Can a rule on a user a 911 call-back number rings end with "The call ends"?** Recommend no (refuse).
-5. **Existing targets pointing at a switched-off box: a note (A) or an error (B)?** Recommend A, so Hickory's next publish cannot be newly
-   blocked. New rules are always an error.
-6. **Demo scope: organization plus user (A) or also per-site (B)?** Recommend A; the site layer is phase 3.
-7. **Outside numbers: wanted at all? If yes, owners and admins only, audited, within the person's call class, and only after the demo?**
-   Recommend later, owner-approved per customer.
-8. **Can someone run the takeover importer's read-only "different" report on Hickory** (call timeouts, forwards set by hand) so the
-   put-back risk can be sized? I can't read production. Recommend yes, before phase 1 ships to Hickory.
-9. **Stored shared-mailbox numbers (phase 0, changes the document shape, no behavior change)?** Recommend yes.
-10. **Is the outgoing mail (SMTP) set up on the demo engine and Hickory's?** The 2026-11-13 inventory said none on Hickory; voicemail to
-    email and missed-call email wait on the answer.
-
-### Connor's answers (2026-12-17)
-
-Recorded as given. The demo is Monday 2026-12-21.
-
-1. **Yes.** The organization default applies to everyone, including people whose own box is on; "Their voicemail" is the per-person opt-out.
-2. **Yes.** One "if they don't answer" setting also covers busy, Do Not Disturb and a phone that is off; the split is under "More" (a later phase).
-3. **Yes.** Doors never take organization defaults; the Elevator (701, the safety phone) keeps what it has through the "Keep 120 seconds" button.
-4. **Yes (refuse).** A rule on a user a 911 call-back number rings may not end with "The call ends".
-5. **Yes (a note).** Existing targets that point at a switched-off box give a note, not an error, so Hickory's next publish cannot be newly blocked. New rules are always an error.
-6. **Yes, unless easy now.** Demo scope is organization plus user. The site layer is added in the same wave only if the shared resolver makes it cheap (about 15% extra work or less); the wave's report says what was done.
-7. **Yes (later).** Outside numbers as destinations are not in this work; owner-approved per customer, in a later phase.
-8. **Yes.** A read-only report of Hickory's current non-default call timeouts and forwards is used when it exists (`~/vox-callrules/hickory-differences.json`, never committed); otherwise the zero-row design above stands on its own.
-9. **Yes.** Stable stored shared-mailbox numbers (`Box.number`) go in phase 0, a document shape change with no behavior change.
-10. **No, not yet.** Voicemail to email and transcription are a separate design (`docs/VOICEMAIL-EMAIL-PLAN.md`, to come). Is FusionPBX's own email the best bet? Transcribed voicemails are close to a must. Nothing in call handling builds email.
+1. The organization default applies to everyone, including people whose own box is on; "Their voicemail" is the per-person opt-out.
+2. One "if they don't answer" setting also covers busy, Do Not Disturb and a phone that is off; the split is under "More" (a later phase).
+3. Doors never take organization defaults; the Elevator (701, the safety phone) keeps what it has through the "Keep 120 seconds" button.
+4. A rule on a user a 911 call-back number rings may not end with "The call ends" (refused).
+5. Existing targets that point at a switched-off box give a note, not an error, so Hickory's next publish cannot be newly blocked. New rules are always an error.
+6. Demo scope is organization plus user. The site layer is added in the same wave only if the shared resolver makes it cheap (about 15% extra work or less); the wave's report says what was done.
+7. Outside numbers as destinations are not in this work; owners and admins only, audited, within the person's call class, owner-approved per customer, in a later phase.
+8. A read-only report of Hickory's current non-default call timeouts and forwards (call timeouts, forwards set by hand) is used when it exists (`~/vox-callrules/hickory-differences.json`, never committed), so the put-back risk can be sized before phase 1 ships to Hickory; otherwise the zero-row design above stands on its own.
+9. Stable stored shared-mailbox numbers (`Box.number`) go in phase 0, a document shape change with no behavior change.
+10. Voicemail to email and transcription are a separate design (`docs/VOICEMAIL-EMAIL-PLAN.md`, to come), not built yet. Whether FusionPBX's own email is the best route is open; transcribed voicemails are close to a must. Nothing in call handling builds email. Whether outgoing mail (SMTP) is set up on the demo engine and on Hickory's is also open (the 2026-11-13 inventory found none on Hickory); voicemail to email and missed-call email wait on it.

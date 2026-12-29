@@ -3,7 +3,7 @@
  * present, the model. ARCHITECTURE §13. The scanner's rules live here (api/app/phones/rules.py checks the shape of the
  * two values again on the server).
  *
- * The real GRP2602G box label (Connor's photo, 2026-12-17), top to bottom:
+ * The real GRP2602G box label (photo of 2026-12-17), top to bottom:
  * - "GRANDSTREAM" and the model "GRP2602G": printed text only, no barcode (the model comes from GDMS once the phone is added).
  * - "S/N 34C04Y06FC" with a Code 128 barcode above it, and "MAC EC74D76CE70E" with a Code 128 barcode above it. The barcodes are assumed to
  *   carry the bare values (no "S/N:" or "MAC:"); prefixed forms are read too.

@@ -159,7 +159,7 @@ def import_domain(export: Mapping[str, Any], site_id: str, location_key: str = "
                                    "protections version (§11)", [("v_extensions", x["extension_uuid"])]))
         elif cid and cid != site_caller_id:
             if cid in numbers:
-                u["caller_id"] = cid            # its own caller ID, one of the organization's numbers: outside and 911 calls show it (Connor, 2026-11-14)
+                u["caller_id"] = cid            # its own caller ID, one of the organization's numbers: outside and 911 calls show it (2026-11-14)
             else:
                 report.append(Item(f"extension {ext}", "decide", f"its outside calls, and so its 911 calls (no emergency caller ID is set), show "
                                    f"…{cid[-4:]}, which is not one of the domain's numbers: the engine keeps it exactly as it is; regenerating "

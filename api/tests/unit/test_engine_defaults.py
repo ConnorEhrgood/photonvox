@@ -101,7 +101,7 @@ def test_differences_from_the_contract_are_named(contract):
                                                  f"{len(rows[0]['details'])} in the contract)"]
 
 
-# ---- what PhotonVox never writes: the EXCLUDED dial plans (listen-in and the like; Connor, 2026-12-12) ----
+# ---- what PhotonVox never writes: the EXCLUDED dial plans (listen-in and the like; 2026-12-12) ----
 
 # The review of every one of FusionPBX 5.5.12's 32 standard per-domain dial plans: written, or never and why. A new contract (another FusionPBX
 # version) fails here until its dial plans are reviewed the same way.

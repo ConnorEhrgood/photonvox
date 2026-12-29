@@ -14,15 +14,15 @@ EMERGENCY = ("911", "933")                          # 933: the address read-back
 # The outside-line digits people dial from habit, at any site: the emergency route takes 911 and 933 behind either one everywhere, and
 # app/document/validate.py keeps 8911 and 9911 from being extensions.
 HABIT_PREFIXES = ("8", "9")
-# Routed to the carrier for every phone system, whatever its classes block (decision 33, Connor 2026-11-14): the crisis line, the relay service
+# Routed to the carrier for every phone system, whatever its classes block (decision 33, 2026-11-14): the crisis line, the relay service
 # and the city's information line. 933 follows 911 (EMERGENCY).
 SERVICES = ("988", "711", "311")
-# The other N11 numbers (Connor, 2026-12-12: "go ahead and add the N11 numbers"): community help, travel information, the carrier's service
+# The other N11 numbers (added 2026-12-12): community help, travel information, the carrier's service
 # desk, call-before-you-dig. Unlike SERVICES they are a class an organization's document switches on (calling.information, off unless it says
 # so). They go out as the three digits dialed, through the service upstreams, and never ahead of 911 or 933 (the emergency route is first, and
 # none of these codes is 911 or 933).
 INFORMATION = ("211", "511", "611", "811")
-# 411, directory assistance, is on a switch of its own (calling.directory_assistance, off unless the document says so; Connor, 2026-12-13): it
+# 411, directory assistance, is on a switch of its own (calling.directory_assistance, off unless the document says so; decided 2026-12-13): it
 # is typically a per-call charge, it can connect the caller onward past anything PhotonVox blocks, and nothing here prices a call (the spend
 # breaker is not built, ARCHITECTURE section 15). Routed exactly like INFORMATION, as a route of its own.
 DIRECTORY_ASSISTANCE = ("411",)

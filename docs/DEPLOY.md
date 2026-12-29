@@ -1,6 +1,6 @@
 # PhotonVox in production: the first deploy
 
-Prepared 2026-11-13 and **deployed the same evening with Connor's go-ahead** (see "Deployed" below). Hosting is decision 18 (ARCHITECTURE
+Prepared 2026-11-13 and **deployed the same evening** (see "Deployed" below). Hosting is decision 18 (ARCHITECTURE
 §16): PhotonVox's cloud runs on the shared Photon host until there are paying customers or the host gets tight; the PBX engines stay in the
 colo. GATE 1c and the write role were applied on 2026-11-13/14 and PhotonVox writes to the live engine: see "The live engine" below
 (the sections after this one describe the first deploy as it was planned and done).
@@ -44,7 +44,7 @@ Where a step says "run block X", the exact commands are in that block further do
 | 9 | P6: vox-agent 0.4.0, operations unchanged | no (agent restart) | tonight |
 | 10 | P9: one sealed engine backup by hand, to the NAS | yes for FusionPBX | tonight |
 | 11 | H5 and E2's dry run: what the two HUEPC changes would do | yes | tonight |
-| 12 | E1: Connor's 911 decision (made 2026-12-12: retire it, and a 9 before any number is accepted) | — | Connor |
+| 12 | E1: the decision on HUEPC's 911 (made 2026-12-12: retire it, and a 9 before any number is accepted) | — | Connor |
 | 13 | Change 1: E2 + E3, Emergency-911 retired, 9 accepted before any number (911, 9911 and every call entirely PhotonVox's routes), and 211, 511, 611 and 811 routed (411 stays off) | no | quiet hour |
 | 14 | G1 + G2: the engine's global listen-in codes off, then the baseline | no (both domains) | quiet hour |
 | 15 | H4 (or P7): vox-agent may back up | no (agent restart) | tonight or with 16 |
@@ -150,15 +150,15 @@ Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600
   Nothing is written.
 Undo: none.
 
-**12. E1: Connor's decision on HUEPC's 911** [Connor]. Decided 2026-12-12 (Connor: "go ahead", and "retire Emergency-911"; and, said directly,
-"I don't want users to have to dial 9 before dialing out. If they dial a valid number, it should go out."). The hand-built Emergency-911 is
+**12. E1: the decision on HUEPC's 911** [Connor]. Decided 2026-12-12: retire Emergency-911, and users never have to dial 9 before dialing
+out (a valid number dialed without it goes out). The hand-built Emergency-911 is
 skipped on a call's first hunt (PhotonVox's `photonvox.emergency` route carries every dialed 911 today) but takes 911 and 9911 on any transfer
 within the domain (`*870` redial after 911, `*67911`, a blind transfer), with HUEPC's outbound caller ID instead of the 911 one; and 9911 and
 9933 (9 is the outside-line digit people at Hickory dial from habit) reach no dial plan today: the phone gets 480. So: retire Emergency-911,
 and set the site's outside-line digit to 9, which the compiler writes as an **optional** 9 in front of every outbound route (never required:
-a number dialed without it routes exactly as before; docs/ENGINE.md, "HUEPC: 911 with a 9", proves it form by form). **And, Connor 2026-12-12
-("go ahead and add the N11 numbers. No need for 7 digit dialing"): 211, 511, 611 and 811 routed, with or without that 9; and, Connor 2026-12-13
-("split 411 onto its own switch, off for now"), 411 is NOT routed for Hickory** (docs/ENGINE.md, "HUEPC: the N11 numbers"; ARCHITECTURE decision
+a number dialed without it routes exactly as before; docs/ENGINE.md, "HUEPC: 911 with a 9", proves it form by form). **And (decided 2026-12-12, with no
+7-digit dialing) 211, 511, 611 and 811 routed, with or without that 9; and (decided 2026-12-13: 411 on its own switch, off for now)
+411 is NOT routed for Hickory** (docs/ENGINE.md, "HUEPC: the N11 numbers"; ARCHITECTURE decision
 34): 411 is usually charged per call by the carrier, which nothing here can count or cap, so it has a switch of its own and stays off until
 Connor turns it on (block E5, and the 411 caveat below E4). One change, one publish.
 
@@ -172,8 +172,8 @@ named one by one; E3's `diff` of the two checksum files shows **one line pair fo
 `v_extensions`, `v_voicemails`, `v_destinations`, the menu tables and the ring group tables **identical**; the publish reports `"state": "ready"`
 and its checks all `"ok": true`, among them 911, 933, 9911 and 9933 read twice (`emergency, read`: from the plan; `emergency, live read`: from
 the engine's own dial plans, from every extension, on a first hunt and on a transfer), never dialed; drift all `[]`. If production's document
-differs from the one proved (an international country allowed, say), the dry run says so: more routes in the 10 changed rows (and the information route's rows are the same either way). (If Connor chose "leave
-it", there is no publish; step 4's drift is the check.)
+differs from the one proved (an international country allowed, say), the dry run says so: more routes in the 10 changed rows (and the information route's rows are the same either way). (If the decision had been to leave
+it, there would be no publish; step 4's drift is the check.)
 Undo: block E3's undo (`protect-unretire`, the version before published again, one command on CT 600); drift `hand_built_changed` `[]` again.
 **Until this step is done, a publish of HUEPC is refused** (the live read finds Emergency-911 taking 911 on a transfer), before anything is
 written: nothing is put back because nothing was changed. **The undo is not a full return to the state before step 3**: it switches
@@ -408,7 +408,7 @@ the first deploy (step 5 there: `scp`, `caddy validate`, `caddy reload`; never r
 **After the deploy, still off:** `readyz` says schema 0035. `manage drift` for every phone system shows what it showed before. Platform has no Transfers.
 
 **Switching it on** (Connor's go): what to ask Telnyx first is at the end of PORTING.md. `carrier-show` must show the connection, and `OPS_ALERT_EMAIL` be set: its three alerts go there. `NUMBER_TRANSFERS=true` in the host's `.env`, then
-recreate `api`, `worker` and `monitor` (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps api worker monitor`). Then the one real number of PORTING.md, "Trying it", with Connor's yes for it: a draft costs nothing;
+recreate `api`, `worker` and `monitor` (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps api worker monitor`). Then the one real number of PORTING.md, "Trying it", with Connor's go-ahead for it: a draft costs nothing;
 sending it asks the old provider for the number.
 
 **Switching it off again** (`NUMBER_TRANSFERS=false`, the same three recreated) takes the pages away and starts nothing new. **What is under way goes on**: the worker reads it, the numbers arrive, staff are told. To stop one, cancel it on the page first.
@@ -781,7 +781,7 @@ Undo: none that is worth having; a new login with a new password if container 60
 
 ## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
 
-Connor approved two changes on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features"). The review that followed
+Two changes were decided on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features"). The review that followed
 found what changes the plan: **the hand-built Emergency-911 is skipped on a call's first hunt but takes 911 and 9911 on any transfer within
 the domain** (redial `*870` after a 911 call, `*67911`, `*679911`, `is_transfer`, a blind transfer, and speed dial `*0` once the features
 are added), sending HUEPC's outbound caller ID instead of the 911 one; and **live-a's global `*97<ext>` and `*30<n>` dial plans reach into
@@ -799,11 +799,11 @@ Expected: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed
 kept); `engine_listen_in` lists `intercept-ext-polycom` (290) and `nb-conference` (345) until G1. Anything else is a hand edit since the last
 publish: stop and look first. Undo: none (a read).
 
-**E1 Connor's decision (made 2026-12-12)** (docs/ENGINE.md, "What actually carries 911 on HUEPC" and "HUEPC: 911 with a 9"): **retire
+**E1 The decision (made 2026-12-12)** (docs/ENGINE.md, "What actually carries 911 on HUEPC" and "HUEPC: 911 with a 9"): **retire
 Emergency-911** (every 911, dialed or transferred, then takes PhotonVox's emergency route with the 911 caller ID) **and set the site's
 outside-line digit to 9**: a 9 before a number is accepted, never needed (nothing dialed without it changes), and 9911 and 9933 reach the
-emergency route. **And switch on 211, 511, 611 and 811, not 411** (Connor, the same night: "go ahead and add the N11 numbers. No need for 7 digit dialing"; and
-2026-12-13: "split 411 onto its own switch, off for now"): `--information on` in the same two commands, so there is still one publish; never
+emergency route. **And switch on 211, 511, 611 and 811, not 411** (decided the same night, with no 7-digit dialing; and
+2026-12-13: 411 on its own switch, off for now): `--information on` in the same two commands, so there is still one publish; never
 `--directory-assistance on` here (that is 411: E5). (Not wanted in this publish either: leave `--information on` out of the E2 commands; the dry
 run's expected numbers are then the earlier ones, 10 changed, 0 new, 13 of 59 forms changed, and E4 adds them later.) Keeping Emergency-911 under PhotonVox's management is not offered: `import-routes` refuses it, and a publish with it kept
 fails its emergency read. Leaving it as it is means skipping E2-E3, and then every publish of HUEPC is refused by its read of the engine's own
@@ -924,7 +924,7 @@ Undo: `V=$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('
 details are gone (every row as before E4, 0 rows differ on the copy), the eight forms at 480 again, drift `[]`. (Also possible, not run on the copy,
 unit-tested: `protect-apply $HUEPC --information off`, then `publish`.)
 
-**The 411 caveat (Connor's decision, 2026-12-13: 411 on a switch of its own, off for now; nothing in the code prices a call).** 411 (directory
+**The 411 caveat (decided 2026-12-13: 411 on a switch of its own, off for now; nothing in the code prices a call).** 411 (directory
 assistance) is typically billed to the account per call by the carrier, often a dollar or more, and PhotonVox has no spend breaker yet
 (ARCHITECTURE §15) to count or stop it; directory assistance can also connect the caller onward to the number it finds, and that second leg is the
 carrier's, not routed through PhotonVox's block route (the organization's own block list takes `+` and a country code or a ten-digit number, so
@@ -1036,14 +1036,14 @@ restored copy).
 - **9911 and 9933** (decided and built: E2-E3, a 9 accepted before any number): nothing else is open about them. **211, 511, 611 and 811**
   (decided 2026-12-12 and built: E2-E3 with `--information on`, or E4; ARCHITECTURE decision 34) and **411** (a switch of its own, off for
   Hickory, decided 2026-12-13; E5 turns it on): the 411 caveat above is the open part. Not
-  built, and not wanted ("No need for 7 digit dialing", Connor, 2026-12-12): 7-digit dialing (no route today, with or without a 9; 724 should
+  built, and not wanted (decided 2026-12-12): 7-digit dialing (no route today, with or without a 9; 724 should
   need ten digits anyway).
 - New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
   and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 
 ## Step 4's demo on the live engine: the production steps (prepared 2026-12-12; done another way on 2026-12-21, on Telnyx: docs/TELNYX.md, docs/LIVE-A.md)
 
-The demo (Connor, 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
+The demo (planned 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
 vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
 **This is the first phone system PhotonVox builds itself on the live engine, beside HUEPC.** Nothing below has been run. Each step is
 **Connor** (only he can) or **agent** (an agent may run it after Connor's go for that step; commands on CT 600 go through `py` and need his go
@@ -1117,8 +1117,8 @@ change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) 
 
 ## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; deployed 2026-12-13, Hickory's phones adopted; the add-and-remove demo was made on another organization). Connor's go per command.
 
-Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", and: the demo phone "will not sit anywhere, really. It'll get
-enrolled and then removed." Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
+Stage 1 (option 3, chosen 2026-12-13) is for demonstrating an add user/phone flow; the demo phone does not stay anywhere: it is
+enrolled and then removed. Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
 dial plan** (the code, six columns that default to empty or off, and one new table, `password_rotation`; no engine, GDMS or phone is touched until someone clicks Add). **Stage 1
 and stage 2 are one branch and deploy together:** the stage 2 command (`manage gdms manage-phones`) is on the server after the deploy and does nothing until an operator runs it. Design: ARCHITECTURE decision
 35, docs/GDMS.md §4b, docs/ENGINE.md "Hickory fully managed". Hickory's organization is `HUEPC=1fe5a7d9-9b71-493c-a0a9-4ce5616a07ba`; its phone
@@ -1264,7 +1264,7 @@ about 15 seconds if it works, up to 3 minutes if it doesn't (then the old passwo
 
 Not on either evening: the FreeSWITCH upgrade (`docs/ENGINE-UPGRADE.md`) or any other change. If a phone misbehaves, nobody could say why.
 
-**Days before.** Connor: the date, who is there, and yes to the password function (H4). Hickory's admins are told: **Remove on a changed-over phone resets it and can't be
+**Days before.** Connor: the date, who is there, and the go-ahead for the password function (H4). Hickory's admins are told: **Remove on a changed-over phone resets it and can't be
 undone**; it then has to be set up as a new phone. The card "if the desk phone is dead, dial 911 from a cell phone" is up (`docs/911-SECOND-WAY-OUT.md`, 3).
 
 **The first evening, before the phone** (every command on CT 600 with Connor's go; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`, `HN` the engine's own hostname):
@@ -1607,7 +1607,7 @@ host's `.env`; then the steps below, in order.
   `is_platform_admin` true (from the directory: platform administrator, partner Photon) and owner of that organization, one
   `directory.staff_flags` audit event, cursor 22, no error. Signed out, a deep link still goes straight to PhotonID at 1440 and 390.
 
-- 2026-11-14 about 04:35 UTC, 6ff13a7 (protections for HUEPC, part P, Connor's go): backup first
+- 2026-11-14 about 04:35 UTC, 6ff13a7 (protections for HUEPC, part P): backup first
   `/opt/photon/backups-manual/pre-vox-protections-20261114T043315Z/` (vox-db.dump 128 KB, read back: 37 tables of data; vox.env), mode 600.
   `.env` gained `OIDC_WEB_CLIENT_ID` (copied on the host from `VITE_OIDC_CLIENT_ID`) and `VITE_DIRECTORY_AUDIENCE_PROJECT`. `migrate` ran
   0007 → 0009; api, worker and web healthy (about 20 s of 503 while the API's container became healthy, as before); Board, the directory,
@@ -1615,7 +1615,7 @@ host's `.env`; then the steps below, in order.
   401 without a token; signed out, a deep link goes straight to PhotonID at 1440 and 390. id1 told the summary is live.
   (`signin-prod-check.mjs` takes a screenshot folder and runs from `web/`.)
 
-- 2026-11-14 about 14:41 UTC, 643f983 (photon-ui's sign-in, 2bceada, re-vendored for id1; Connor's "Please deploy", the operator's go):
+- 2026-11-14 about 14:41 UTC, 643f983 (photon-ui's sign-in, 2bceada, re-vendored for id1):
   web only, no migration (0009), nothing on CT 600. api, worker and web healthy; Board, the directory and Console 200; HUEPC ready,
   version 3. Signed out, a deep link goes straight to PhotonID at 1440 and 390. **As the QA account, a session begun without the
   directory's audience** (its token refused by the directory, 401, and its stored scope without it, as the older app left them): on
@@ -1623,7 +1623,7 @@ host's `.env`; then the steps below, in order.
   (`/v1/me/apps?organization=guardtest`, from vox.photonind.com) answered 200 with the account's six products; reloading again made no
   further trip (no loop). The QA account has no PhotonVox role, so it sees "No access to PhotonVox" and not the switcher itself.
 
-- 2026-12-10 about 15:37 UTC, 4937fb6 (the demo rollout, Connor's go; DEMO.md P1, P3-P5): no migration (production is at **0010**, read
+- 2026-12-10 about 15:37 UTC, 4937fb6 (the demo rollout; DEMO.md P1, P3-P5): no migration (production is at **0010**, read
   in the database: the 2026-11-27 deploy did run it, so "no migration" there was wrong). Backup `/opt/photon/backups-manual/pre-vox-demo-20261210T153545Z/`
   (38 tables of data). About 25 s of 503. api, worker, web healthy, no errors; HUEPC ready, version 3. Then the demo (photon-suite DEMO.md):
   mgmtnet gateway `vox-staging` (CT 610, 10.2.2.3, brings 10.10.0.60/32; grant console -> tcp/5432, 8780; hub applied and confirmed; mgmtnet 80a6619),
@@ -1632,13 +1632,13 @@ host's `.env`; then the steps below, in order.
   vox-staging sipp-upstream=895b6ff4-... simulated` (instance c0b5a2bd), `set-agent demo-sim http://10.10.0.60:8780` (22 registrations seen), the dev
   stack's demo removed first, then `manage demo seed demo-sim`: version 1 ready, 12 of 12 checks; no emergency number or carrier request for the demo.
   The simulator restarted with the new logins (22 phones registered) and `reset` (5,488 calls back-filled). The production dashboard reads the demo.
-  **P2 done the same day (about 17:20 UTC), each command approved by Connor:** on CT 600 the agent `eb232f10` -> `eccbea08` (backup
+  **P2 done the same day (about 17:20 UTC):** on CT 600 the agent `eb232f10` -> `eccbea08` (backup
   `vox_agent.py.bak-20261210`), `/etc/vox-agent.env` (backup `.bak-20261210`): operations `status,cache/delete,check,live`,
   `VOX_AGENT_DOMAINS=huepc.pbx-pa.photoninfra.xyz` (audit VOX-B-3, -7 closed); restarted (the call in progress unaffected); `grant select
   (voicemail_message_uuid, domain_uuid, voicemail_uuid, created_epoch, message_status) on v_voicemail_messages to photonvox_ro` (`photonvox_rw`
   inherits it; undo: the matching `revoke`). Checked from production: Hickory's dashboard has every part (7 of 10 phones online, trunk ok,
   voicemail counted). Rollback: the two backups and `systemctl restart vox-agent`.
-- 2026-11-27 about 20:21 UTC, 51b9510 (audit 2026-11-17 fixes, incl. VOX-A-1, and photon-ui 031c370; Connor's go): no migration, nothing
+- 2026-11-27 about 20:21 UTC, 51b9510 (audit 2026-11-17 fixes, incl. VOX-A-1, and photon-ui 031c370): no migration, nothing
   on CT 600. Checked first: `.env` has `OIDC_WEB_CLIENT_ID`; HUEPC ready, version 3, protections on, nothing queued or publishing; no
   hours span past 24:00 in the draft or any published version. Backup `/opt/photon/backups-manual/pre-vox-audit-20261127T202014Z/vox-db.dump`
   (mode 600, read back: 38 tables of data). About 20 s of 503 while the API became healthy; api, worker, web healthy, no error in the logs;
