@@ -2,6 +2,7 @@
   "note": "What the app ships holds code of other projects that no package metadata names. Made from evidence on 2026-12-29 (FETCHING.md says how, and how to do it again). Read by scripts/make-notices.mjs; never by the app.",
   "hosts": {
     "maven:androidx.datastore:datastore-core-android": "1.1.7",
+    "maven:androidx.emoji2:emoji2": "1.3.0",
     "maven:com.facebook.fbjni:fbjni": "0.7.0",
     "maven:com.facebook.fresco:imagepipeline-native": "3.7.0",
     "maven:com.facebook.fresco:nativeimagefilters": "3.7.0",
@@ -35,6 +36,33 @@
   },
   "embedded": [
     {
+      "name": "FlatBuffers 1.12.0 (Java runtime, repackaged)",
+      "version": "1.12.0",
+      "partOf": "androidx.emoji2:emoji2",
+      "host": "maven:androidx.emoji2:emoji2",
+      "libs": [],
+      "license": "Apache-2.0",
+      "files": [
+        "lic-flatbuffers/LICENSE.txt"
+      ],
+      "evidence": "emoji2 1.3.0's libs/repackaged.jar: 48 classes under androidx/emoji2/text/flatbuffer (FlatBufferBuilder, Table, FlexBuffers, ...), Constants.FLATBUFFERS_1_12_0; they ship in the dex"
+    },
+    {
+      "name": "SpookyHashV2 (Bob Jenkins)",
+      "version": "as in folly v2024.11.18.00",
+      "partOf": "folly",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libjsi.so",
+        "libreactnative.so"
+      ],
+      "files": [
+        "folly-spookyhash/SpookyHashV2.h-header.txt"
+      ],
+      "evidence": "folly::hash::SpookyHashV2::{Init, Short, Update, Hash128, Final} exported by libjsi.so and libreactnative.so (release AAR); its 0xdeadbeefdeadbeef constant built in code",
+      "license": "Apache-2.0 AND LicenseRef-Public-Domain"
+    },
+    {
       "name": "libjpeg-turbo",
       "version": "2.1.5.1",
       "partOf": "Fresco",
@@ -49,6 +77,20 @@
       ],
       "evidence": "string 'libjpeg-turbo version 2.1.5.1 (build 20240418)' plus 57 libjpeg message strings (JPEG, JFIF, Huffman, marker); no libpng, giflib or libwebp in any lib",
       "refNote": "binary carries the unfilled template 'Copyright (C) @COPYRIGHT_YEAR@ The libjpeg-turbo Project'; LICENSE.md asks binary-only distributions to include the IJG and Modified BSD texts in product documentation"
+    },
+    {
+      "name": "Babel's async generator helpers (wrapAsyncGenerator, awaitAsyncGenerator, asyncGeneratorDelegate)",
+      "version": "babel dcfa42b9",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "lic-babel/LICENSE"
+      ],
+      "evidence": "libhermesvm.so holds _wrapAsyncGenerator, _awaitAsyncGenerator, _asyncGeneratorDelegate, OverloadYield; Hermes' lib/InternalJavaScript/04-AsyncIterator.js names them as taken from github.com/babel/babel at commit dcfa42b9"
     },
     {
       "name": "Boost.Context assembly (renamed 'hoost')",
@@ -66,6 +108,23 @@
       "refNote": "Hermes' own copy of the license file was not located (external/boost/LICENSE_1_0.txt is 404; no directory listing allowed); the BSL-1.0 text from boost-1.83.0 is used, it is the same in every Boost release"
     },
     {
+      "name": "Dragonbox (Junekey Jeon)",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception OR BSL-1.0",
+      "files": [
+        "lic-dragonbox/LICENSE-Apache2-LLVM",
+        "lic-dragonbox/LICENSE-Boost"
+      ],
+      "evidence": "its binary64 cache table at offset 0x70550 of the release libhermesvm.so (0xff77b1fcbebcdc4f/0x25e8e89c13bb0f7b, 0x9faacf3df73609b1/0x77b191618c54e9ad); Hermes' tree has external/dragonbox (dragonbox.h and a README, no license file)",
+      "refNote": "the project's own license texts at master: Hermes' copy has no license file and names no version outside its source",
+      "gap": "branch-texts"
+    },
+    {
       "name": "dtoa (David M. Gay, netlib)",
       "version": "as vendored in hermes-v260318099.0.5",
       "partOf": "Hermes",
@@ -75,10 +134,62 @@
       ],
       "license": "dtoa",
       "files": [
-        "spdx-dtoa/dtoa.txt"
+        "hermes-dtoa/dtoa.c-header.txt"
       ],
       "evidence": "dtoa.c's bigtens table {1e16,1e32,1e64,1e128,1e256} found once in libhermesvm and in no other lib (double-conversion libs lack it); symbols hidden",
-      "refNote": "the SPDX License List's text of the dtoa license (David M. Gay, Lucent Technologies 1991, 2000, 2001); Hermes' own copy keeps the notice in its code files (external/dtoa), which were not read, so its words were not compared with this text"
+      "refNote": "Hermes' own copy's header (external/dtoa/dtoa.c at hermes-v260318099.0.5)"
+    },
+    {
+      "name": "es-shims packages the iterator helpers use (es-abstract, math-intrinsics, call-bind-apply-helpers, get-proto, es-object-atoms, call-bound, define-data-property, define-properties, dunder-proto, function-bind, functions-have-names, get-intrinsic, has-property-descriptors, hasown, internal-slot, is-callable, is-string, isarray, set-function-name, side-channel, side-channel-list, side-channel-map, side-channel-weakmap)",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "hermes-iterator-helpers/05-IteratorHelperDependencies-header.txt",
+        "lic-es-abstract/LICENSE"
+      ],
+      "evidence": "libhermesvm.so (release AAR) holds a Hermes bytecode blob (66,136 bytes) whose strings match these files: \"invalid intrinsic syntax, expected opening `%`\" (get-intrinsic), \"`nonEnumerable`, if provided, must be a boolean or null\" (define-data-property), \"`toArray` is not a constructor\" (iterator helpers), \"Assertion failed: `S` must be a String\" (es-abstract); 05-IteratorHelperDependencies.js names each piece \"// From <package>/<file>\"; its README pins one es-abstract file (2025/SetterThatIgnoresPrototypeProperties.js) at ba4a6163",
+      "refNote": "the header Hermes' file carries, and es-abstract's license file at ba4a6163",
+      "open": "Hermes flattens them into one file with one MIT header (Meta, and \"Copyright (c) 2022 ECMAScript Shims\") and names a version for none of them but one es-abstract file, so their own license files, with their own copyright lines, cannot be fetched at the versions used",
+      "gap": "hermes-js"
+    },
+    {
+      "name": "fast_float (Hermes' own copy)",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "Apache-2.0 OR BSL-1.0 OR MIT",
+      "files": [
+        "rn-fast-float/LICENSE-MIT",
+        "rn-fast-float/LICENSE-APACHE",
+        "rn-fast-float/LICENSE-BOOST"
+      ],
+      "evidence": "its powers_of_five_128 table at offset 0x72dc0 of the release libhermesvm.so; Hermes' tree has external/fast_float (fast_float.h and a README, no license file)",
+      "refNote": "Hermes' copy has no license file in its folder and its version is in its source (not read): the texts shown are fast_float's at v8.0.0 (React Native's copy)",
+      "gap": "branch-texts"
+    },
+    {
+      "name": "Iterator helpers (es-shims/iterator-helpers)",
+      "version": "fbd6ffee",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "hermes-iterator-helpers/05-IteratorHelperDependencies-header.txt",
+        "lic-es-iterator-helpers/LICENSE"
+      ],
+      "evidence": "libhermesvm.so (release AAR) holds a Hermes bytecode blob (66,136 bytes) whose strings match these files: \"invalid intrinsic syntax, expected opening `%`\" (get-intrinsic), \"`nonEnumerable`, if provided, must be a boolean or null\" (define-data-property), \"`toArray` is not a constructor\" (iterator helpers), \"Assertion failed: `S` must be a String\" (es-abstract); Hermes' lib/InternalJavaScript/README.md: iterator helpers \"adapted from https://github.com/es-shims/iterator-helpers/ at commit fbd6ffee\"",
+      "refNote": "the license file of es-shims/iterator-helpers at fbd6ffee, after the header Hermes' own file carries; the headers of Hermes' 06-19-Iterator*.js files were not read"
     },
     {
       "name": "llvh (Hermes' fork of LLVM Support)",
@@ -94,6 +205,96 @@
       ],
       "evidence": "strings 'LLVM ERROR: out of memory' and 'SmallVector capacity overflow during allocation' (LLVM Support) in libhermesvm only; llvh symbols are hidden",
       "refNote": "file is external/llvh/LICENSE.txt (LICENSE.TXT and LICENSE are 404 at this tag)"
+    },
+    {
+      "name": "lodash 4.17.15 (a property-path pattern, adapted)",
+      "version": "4.17.15",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "lic-lodash/LICENSE"
+      ],
+      "evidence": "05-IteratorHelperDependencies.js line 487: \"adapted from https://github.com/lodash/lodash/blob/4.17.15/dist/lodash.js#L6735-L6744\" (get-intrinsic's stringToPath)"
+    },
+    {
+      "name": "Math.sumPrecise polyfill (Kevin Gibbons; portions from Python's math.fsum)",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "BSD-3-Clause AND PSF-2.0",
+      "files": [
+        "hermes-sumprecise/20-MathPrototypeSumPrecise-header.txt",
+        "lic-cpython/LICENSE"
+      ],
+      "evidence": "libhermesvm.so holds \"Math.sumPrecise expects numbers\", twosum; Hermes' 20-MathPrototypeSumPrecise.js: BSD-3-Clause, \"Copyright (c) 2024 Kevin Gibbons\", \"Portions derived from Python - Copyright (c) 2001 Python Software Foundation\" (cpython 48dfd74a)",
+      "refNote": "the polyfill's own header (with the full BSD-3-Clause text) and Python's LICENSE at the commit it names; tc39/proposal-math-sum's own LICENSE was not fetched (Hermes names no commit of it)"
+    },
+    {
+      "name": "Regex engine code derived from LLVM libc++'s <regex>",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "NCSA OR MIT",
+      "files": [
+        "hermes-regex/LICENSE.TXT"
+      ],
+      "evidence": "Hermes' include/hermes/Regex/LICENSE.TXT at hermes-v260318099.0.5 is libc++'s license (2009-2017, NCSA and MIT); the regex engine (lib/Regex) is compiled into libhermesvm.so"
+    },
+    {
+      "name": "spawn (from the TC39 async-await proposal)",
+      "version": "",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        "lic-tc39-async-await/LICENSE"
+      ],
+      "evidence": "Hermes' lib/InternalJavaScript/02-AsyncFn.js lines 15-16: \"This spawn function is borrowed from the original proposal (https://github.com/tc39/proposal-async-await)\"",
+      "refNote": "the proposal's LICENSE at master: Hermes names no commit of it",
+      "gap": "branch-texts"
+    },
+    {
+      "name": "then/promise",
+      "version": "8.3.0",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "lic-promise/LICENSE"
+      ],
+      "evidence": "libhermesvm.so holds tryCallOne, tryCallTwo and \"A promise cannot be resolved with itself.\"; Hermes' utils/promise/package.json pins \"promise\": \"8.3.0\" (yarn.lock: promise@8.3.0), and gen-promise-internal-bc.sh makes lib/InternalJavaScript/01-Promise.js from it, with additions (withResolvers)"
+    },
+    {
+      "name": "Unicode Character Database 17.0.0 (data tables)",
+      "version": "17.0.0",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "Unicode-3.0",
+      "files": [
+        "lic-unicode/license.txt"
+      ],
+      "evidence": "libhermesvm.so holds Unicode script and property tables (Unicode 16 and 17 scripts: Garay, Kirat_Rai, Beria_Erfe, Tolong_Siki); Hermes' lib/Platform/Unicode/UnicodeData.inc: \"generated by genUnicodeTable.py using Unicode data files ... for Unicode version 17.0.0\"",
+      "refNote": "the Unicode License text unicode.org gives today (V3, \"1991-2026\"), not a copy tied to 17.0.0",
+      "gap": "branch-texts"
     },
     {
       "name": "Public Suffix List",
@@ -210,6 +411,22 @@
       "refNote": "COPYING holds two BSD-3-Clause notices (Google 2008; Jouni Malinen for gettimeofday in utilities.cc)"
     },
     {
+      "name": "stacktrace-parser (its patterns, ported to C++)",
+      "version": "",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libreactnative.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "npm:stacktrace-parser/LICENSE"
+      ],
+      "evidence": "facebook::react::StackTraceParser::parse in libreactnative.so (release AAR) holds stacktrace-parser's 5 patterns: 2 as in 0.1.11, 3 without the later `rsc|` alternative",
+      "refNote": "the port follows an older stacktrace-parser than 0.1.11, whose LICENSE (node_modules, Georg Tavonius 2014-2019) is the text shown",
+      "gap": "branch-texts"
+    },
+    {
       "name": "LLVM compiler-rt builtins",
       "version": "NDK r27 (static), llvm-project d8003a456d14",
       "partOf": "the Android NDK",
@@ -303,6 +520,20 @@
       "evidence": "18 'libunwind: ...' DWARF error strings in every lib except libimagepipeline; symbols hidden (statically linked by the NDK)"
     },
     {
+      "name": "Ryu (Ulf Adams; Microsoft's to_chars)",
+      "version": "NDK r27 (llvm-project d8003a456d14)",
+      "partOf": "the Android NDK",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libc++_shared.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND BSL-1.0",
+      "files": [
+        "llvm-ryu/ryu.h-header.txt"
+      ],
+      "evidence": "libc++_shared.so (react-android 0.88.1): Ryu's FLOAT_POW5_INV_SPLIT and d2fixed POW10_OFFSET tables, 9 std::__ndk1::to_chars symbols"
+    },
+    {
       "name": "Babel's helper functions",
       "version": "",
       "partOf": "the app's JavaScript",
@@ -324,10 +555,10 @@
       ],
       "license": "Apache-2.0",
       "files": [
-        "webrtc-abseil-cpp/LICENSE"
+        "webrtc-pin-abseil-cpp/LICENSE"
       ],
       "evidence": "4 ../../third_party/abseil-cpp/absl paths (strings/escaping.cc, raw_hash_set.h, throw_delegate.cc), 'absl::StringResizeAndOverwrite'.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party (the repo WebRTC checks out as third_party/).",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (74ec8c2ee533)",
       "confidence": "confirmed"
     },
     {
@@ -340,11 +571,11 @@
       ],
       "license": "Apache-2.0",
       "files": [
-        "webrtc-boringssl/LICENSE",
-        "webrtc-boringssl/fiat-LICENSE"
+        "webrtc-pin-boringssl/LICENSE",
+        "webrtc-pin-boringssl/fiat-LICENSE"
       ],
       "evidence": "159 ../../third_party/boringssl/src paths (ssl, crypto/x509, fipsmodule, p_mldsa.cc, p_ed25519.cc), 'X25519MLKEM768', 'ML-DSA-65', CRYPTOGAMS ARMv8 asm banners by appro@openssl.org; fiat field code is used by the X25519/Ed25519 code present.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. The main LICENSE says compiled BoringSSL is Apache-2.0; the Go-licensed part is test code only.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (ebd832c39240)",
       "confidence": "confirmed"
     },
     {
@@ -357,11 +588,11 @@
       ],
       "license": "BSD-2-Clause",
       "files": [
-        "webrtc-dav1d/COPYING",
-        "webrtc-dav1d/PATENTS"
+        "webrtc-pin-dav1d/COPYING",
+        "webrtc-pin-dav1d/PATENTS"
       ],
       "evidence": "'dav1d-worker' (thread name set inside libdav1d), 6 Dav1dDecoder strings, ../../modules/video_coding/codecs/av1/dav1d_decoder.cc.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's master branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/videolan/dav1d.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (a34e0685b911)",
       "confidence": "confirmed"
     },
     {
@@ -422,11 +653,11 @@
       ],
       "license": "BSD-3-Clause",
       "files": [
-        "webrtc-jni_zero/LICENSE",
-        "webrtc-jni_zero/README.chromium"
+        "webrtc-pin-jni_zero/LICENSE",
+        "webrtc-pin-jni_zero/README.chromium"
       ],
       "evidence": "../../third_party/jni_zero/jni_zero.cc, 'jni_zero crashing due to uncaught Java exception'; jar has 26 org/jni_zero classes and J/N; exports Java_J_N_*.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/jni_zero.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (74ec8c2ee533)",
       "confidence": "confirmed"
     },
     {
@@ -485,10 +716,10 @@
       ],
       "license": "BSD-3-Clause",
       "files": [
-        "webrtc-libsrtp/LICENSE"
+        "webrtc-pin-libsrtp/LICENSE"
       ],
       "evidence": "libsrtp's own strings: '%s: function srtp_unprotect', 'srtp: in stream 0x%x', '%s: initializing null cipher', 'AES-128 counter mode using openssl', 'hmac sha-1 openssl' (built on BoringSSL).",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/chromium/deps/libsrtp.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (cd5d177bf1fd)",
       "confidence": "confirmed"
     },
     {
@@ -518,11 +749,11 @@
       ],
       "license": "BSD-3-Clause",
       "files": [
-        "webrtc-libyuv/LICENSE",
-        "webrtc-libyuv/PATENTS"
+        "webrtc-pin-libyuv/LICENSE",
+        "webrtc-pin-libyuv/PATENTS"
       ],
       "evidence": "RTC_CHECK strings calling libyuv::I420Rect and libyuv::I420Rotate (libyuv itself carries no strings).",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/libyuv/libyuv.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (2dd4257364d3)",
       "confidence": "confirmed"
     },
     {
@@ -535,10 +766,10 @@
       ],
       "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
       "files": [
-        "webrtc-libcxx/LICENSE.TXT"
+        "webrtc-pin-libcxx/LICENSE.TXT"
       ],
       "evidence": "69 std::__Cr typeinfo names (NSt4__Cr8ios_baseE ...), 94 'libc++ Hardening assertion' strings; no libc++_shared.so in NEEDED (statically linked).",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx. The LLVM exception waives the attribution terms for portions embedded in compiled object code.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (97b436da4c33)",
       "confidence": "confirmed"
     },
     {
@@ -551,10 +782,10 @@
       ],
       "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
       "files": [
-        "webrtc-libcxxabi/LICENSE.TXT"
+        "webrtc-pin-libcxxabi/LICENSE.TXT"
       ],
       "evidence": "2 ../../third_party/libc++abi/src/src paths.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (14024f8f8942)",
       "confidence": "confirmed"
     },
     {
@@ -567,10 +798,10 @@
       ],
       "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
       "files": [
-        "webrtc-libunwind/LICENSE.TXT"
+        "webrtc-pin-libunwind/LICENSE.TXT"
       ],
       "evidence": "19 'libunwind:' strings (e.g. 'libunwind: malformed DW_CFA_def_cfa DWARF unwind'), '_Unwind_Resume() can't return'. Whether it is Chromium's copy or the toolchain's is not visible; the license is the same.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind.",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (24a407d5353a)",
       "confidence": "confirmed"
     },
     {
@@ -599,10 +830,10 @@
       ],
       "license": "BSD-3-Clause",
       "files": [
-        "webrtc-opus/COPYING"
+        "webrtc-pin-opus/COPYING"
       ],
       "evidence": "60 ../../third_party/opus/src paths (silk, celt, src), ~64 Opus/SILK/CELT 'assertion failed:' strings, WebRtcOpus_* calls.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/chromium/deps/opus (the mirror Chromium builds from). COPYING also names the Opus royalty-free patent licenses (IETF IPR 1524, 1914, 1526).",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (74ec8c2ee533)",
       "confidence": "confirmed"
     },
     {
@@ -615,11 +846,11 @@
       ],
       "license": "LicenseRef-pffft",
       "files": [
-        "webrtc-pffft/LICENSE",
-        "webrtc-pffft/README.chromium"
+        "webrtc-pin-pffft/LICENSE",
+        "webrtc-pin-pffft/README.chromium"
       ],
       "evidence": "Inferred: FFTPACK factor table {4,2,3,5,0} in rodata (pffft rffti1_ps/cffti1_ps); AGC2 is present (6 agc2 paths) and its RNN VAD uses PFFFT. README.chromium names the license 'pffft' (FFTPACKv5/UCAR BSD-style terms).",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/pffft (README.chromium at main says v1.0.0, rev 02fe7715).",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (74ec8c2ee533)",
       "confidence": "inferred"
     },
     {
@@ -632,11 +863,11 @@
       ],
       "license": "BSD-3-Clause",
       "files": [
-        "webrtc-rnnoise/COPYING",
-        "webrtc-rnnoise/README.chromium"
+        "webrtc-pin-rnnoise/COPYING",
+        "webrtc-pin-rnnoise/README.chromium"
       ],
       "evidence": "Inferred: RNNoise tansig table (0.0, 0.039979, 0.079830, 0.119427 ...) in rodata; AGC2 adaptive digital controller present, whose RNN VAD uses third_party/rnnoise weights.",
-      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/rnnoise (static copy, README.chromium rev 91ef401f).",
+      "refNote": "fetched at the commit WebRTC v155.0.1's DEPS pins for it (74ec8c2ee533)",
       "confidence": "inferred"
     },
     {
@@ -742,7 +973,16 @@
         "jsr305/LICENSE-BSD-3-Clause.txt"
       ],
       "license": "BSD-3-Clause",
-      "why": "the POM says Apache-2.0; JSR 305's own statement (FindBugs, LICENSE-jsr305.txt) and Google's notice list say the New (3-clause) BSD license"
+      "why": "the POM says Apache-2.0; JSR 305's own statement (FindBugs, LICENSE-jsr305.txt) and Google's notice list say the New (3-clause) BSD license",
+      "refNote": "LICENSE-jsr305.txt is fetched at FindBugs' tag 3.0.1: the jar is 3.0.2, and the project has no 3.0.2 tag (404)",
+      "gap": "branch-texts"
+    },
+    {
+      "for": "maven:com.facebook.fbjni:fbjni",
+      "version": "0.7.0",
+      "files": [
+        "fbjni/LICENSE"
+      ]
     }
   ],
   "js": [
@@ -804,7 +1044,8 @@
       "refNote": "the file says it \"borrows heavily from TraceKit\"; the license is fetched at master (which TraceKit version it borrowed from is not said)",
       "notices": [
         "This borrows heavily from TraceKit (https://github.com/csnover/TraceKit)"
-      ]
+      ],
+      "gap": "branch-texts"
     },
     {
       "file": "react-native/Libraries/Blob/URLSearchParams.js",
@@ -817,7 +1058,8 @@
       "refNote": "the file says \"Small subset from whatwg-url\" and links its master; the license is fetched at main (when React Native took it is not said)",
       "notices": [
         "Small subset from whatwg-url: https://github.com/jsdom/whatwg-url/tree/master/src"
-      ]
+      ],
+      "gap": "branch-texts"
     },
     {
       "file": "react-native/Libraries/Blob/BlobManager.js",
@@ -827,7 +1069,8 @@
       "notices": [
         "Based on the rfc4122-compliant solution posted at",
         "http://stackoverflow.com/questions/105034"
-      ]
+      ],
+      "gap": "stack-overflow"
     },
     {
       "file": "react-native-webrtc/node_modules/debug/src/browser.js",
@@ -837,7 +1080,8 @@
       "notices": [
         "Is webkit? http://stackoverflow.com/a/16459606/376773",
         "Is firebug? http://stackoverflow.com/a/398120/376773"
-      ]
+      ],
+      "gap": "stack-overflow"
     },
     {
       "file": "react-native/src/private/webapis/geometry/DOMRect.js",
@@ -863,6 +1107,930 @@
       "evidence": "src/vendor/event-target-shim/index.js is in the release bundle (Metro source map); its folder holds LICENSE (\"Copyright (c) 2015 Toru Nagashima\", MIT)"
     }
   ],
+  "androidSources": [
+    {
+      "file": "node_modules/react-native-webrtc/android/src/main/java/org/webrtc/Camera1Helper.java",
+      "name": "Camera1Helper and Camera2Helper (LiveKit)",
+      "partOf": "react-native-webrtc",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "react-native-webrtc 155.0.2 android/src/main/java/org/webrtc/Camera1Helper.java and Camera2Helper.java: \"Copyright 2023-2024 LiveKit, Inc.\", Apache-2.0; CameraCaptureController.java calls them; both classes are in the APK's dex (review 3, H1)",
+      "notices": [
+        "Copyright 2023-2024 LiveKit, Inc.",
+        "Licensed under the Apache License, Version 2.0 (the \"License\");"
+      ]
+    },
+    {
+      "file": "node_modules/react-native-webrtc/android/src/main/java/org/webrtc/Camera2Helper.java",
+      "sameAs": "node_modules/react-native-webrtc/android/src/main/java/org/webrtc/Camera1Helper.java",
+      "notices": [
+        "Copyright 2023-2024 LiveKit, Inc.",
+        "Licensed under the Apache License, Version 2.0 (the \"License\");"
+      ]
+    },
+    {
+      "file": "android/app/src/main/res/drawable/rn_edit_text_material.xml",
+      "name": "rn_edit_text_material (a copy of AOSP's abc_edit_text_material)",
+      "partOf": "the app",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "the app's own drawable, from React Native's app template: \"Copyright (C) 2014 The Android Open Source Project\", Apache-2.0, \"This file is a copy of abc_edit_text_material\"; it ships compiled, without its comment (review 3, L7)",
+      "notices": [
+        "Copyright (C) 2014 The Android Open Source Project",
+        "Licensed under the Apache License, Version 2.0 (the \"License\");",
+        "This file is a copy of abc_edit_text_material (https://bit.ly/3k8fX7I)."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "name": "react-native-windows (animated drivers and nodes, adapted)",
+      "partOf": "React Native",
+      "license": "MIT",
+      "files": [
+        "lic-react-native-windows/LICENSE"
+      ],
+      "evidence": "43 files under ReactCommon/react/renderer/animated say \"Adapted from react-native-windows under the MIT license\"; their classes (DiffClampAnimatedNode, DecayAnimationDriver, ...) are in the release libreactnative.so (review 4, H1)",
+      "refNote": "React Native's files name no version of react-native-windows: its LICENSE is fetched at main",
+      "gap": "branch-texts",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriverUtils.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/DecayAnimationDriver.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/DecayAnimationDriver.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/FrameAnimationDriver.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/FrameAnimationDriver.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/SpringAnimationDriver.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/SpringAnimationDriver.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/event_drivers/EventAnimationDriver.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/event_drivers/EventAnimationDriver.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/AdditionAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/AdditionAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/AnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/AnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ColorAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ColorAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/DiffClampAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/DiffClampAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/DivisionAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/DivisionAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/InterpolationAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/InterpolationAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ModulusAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ModulusAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/MultiplicationAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/MultiplicationAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ObjectAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ObjectAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/PropsAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/PropsAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/RoundAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/RoundAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/StyleAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/StyleAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/SubtractionAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/SubtractionAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/TrackingAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/TrackingAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/TransformAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/TransformAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ValueAnimatedNode.cpp",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/animated/nodes/ValueAnimatedNode.h",
+      "sameAs": "node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp",
+      "notices": [
+        "Adapted from react-native-windows under the MIT license."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "name": "Boost.Context assembly (fcontext)",
+      "version": "1.83.0",
+      "partOf": "React Native",
+      "license": "BSL-1.0",
+      "files": [
+        "rn-boost/LICENSE_1_0.txt"
+      ],
+      "evidence": "ReactAndroid/src/main/jni/third-party/boost/asm/<abi>/*.S (Oliver Kowalke; Edward Nevill), built into React Native's static boost library for folly futures (its CMakeLists.txt)",
+      "refNote": "whether the linker keeps it in libreactnative.so could not be shown (the library has no symbols): named, as it is built",
+      "notices": [
+        "Copyright Edward Nevill + Oliver Kowalke 2015"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/make_arm64_aapcs_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Edward Nevill + Oliver Kowalke 2015"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/ontop_arm64_aapcs_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Edward Nevill + Oliver Kowalke 2015"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/armeabi-v7a/jump_arm_aapcs_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/armeabi-v7a/make_arm_aapcs_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/armeabi-v7a/ontop_arm_aapcs_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86/jump_i386_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86/make_i386_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86/ontop_i386_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86_64/jump_x86_64_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86_64/make_x86_64_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/x86_64/ontop_x86_64_sysv_elf_gas.S",
+      "sameAs": "node_modules/react-native/ReactAndroid/src/main/jni/third-party/boost/asm/arm64-v8a/jump_arm64_aapcs_elf_gas.S",
+      "notices": [
+        "Copyright Oliver Kowalke 2009."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/animated/SpringAnimation.kt",
+      "name": "Rebound (spring animation, copied from its Android implementation)",
+      "partOf": "React Native",
+      "license": "BSD-3-Clause",
+      "files": [
+        "lic-rebound/LICENSE"
+      ],
+      "evidence": "SpringAnimation.kt line 15: \"has been copied from android implementation of Rebound library\"; its class is in the dex",
+      "refNote": "Rebound's LICENSE at master (the repository is archived; React Native names no version)",
+      "gap": "branch-texts",
+      "notices": [
+        "has been copied from android implementation of Rebound library (see"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/first-party/jni-hack/real/jni.h",
+      "name": "jni.h (AOSP's JNI header, copied)",
+      "partOf": "React Native",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "ReactAndroid/src/main/jni/first-party/jni-hack/real/jni.h: \"Copyright (C) 2006 The Android Open Source Project\", Apache-2.0; React Native builds its JNI code against it",
+      "notices": [
+        "Copyright (C) 2006 The Android Open Source Project",
+        "Licensed under the Apache License, Version 2.0 (the \"License\");"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/uimanager/ReactAccessibilityDelegate.kt",
+      "name": "TalkBack's role descriptions (ported)",
+      "partOf": "React Native",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "ReactAndroid/src/main/java/com/facebook/react/uimanager/ReactAccessibilityDelegate.kt line 933: \"generally ported over from Google's TalkBack screen reader\"; its class is in the dex (review 4, M3)",
+      "open": "the copy carries no copyright line of its origin, and the origin is a source file on another site, which may not be read; it is shown with its own comment and the Apache-2.0 text",
+      "gap": "android-copies",
+      "notices": [
+        "This description is generally ported over from Google's TalkBack screen reader, and this"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/uimanager/TouchTargetHelper.kt",
+      "name": "AOSP ViewGroup's touch transform (taken)",
+      "partOf": "React Native",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "ReactAndroid/src/main/java/com/facebook/react/uimanager/TouchTargetHelper.kt line 284: \"This code is taken from {@link ViewGroup#isTransformedTouchPointInView()}\"; its class is in the dex (review 4, M3)",
+      "open": "the copy carries no copyright line of its origin, and the origin is a source file on another site, which may not be read; it is shown with its own comment and the Apache-2.0 text",
+      "gap": "android-copies",
+      "notices": [
+        "transform Matrix to find the true local points. This code is taken from {@link"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/views/text/internal/span/TextInlineViewPlaceholderSpan.kt",
+      "name": "AOSP DynamicDrawableSpan's getSize (copied)",
+      "partOf": "React Native",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "ReactAndroid/src/main/java/com/facebook/react/views/text/internal/span/TextInlineViewPlaceholderSpan.kt line 28: \"This getSize code is copied from DynamicDrawableSpan\"; its class is in the dex (review 4, M3)",
+      "open": "the copy carries no copyright line of its origin, and the origin is a source file on another site, which may not be read; it is shown with its own comment and the Apache-2.0 text",
+      "gap": "android-copies",
+      "notices": [
+        "NOTE: This getSize code is copied from DynamicDrawableSpan and modified to not use a Drawable"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/views/view/CanvasUtil.kt",
+      "name": "androidx Compose's canvas utils (copied)",
+      "partOf": "React Native",
+      "license": "Apache-2.0",
+      "addStandard": "Apache-2.0",
+      "evidence": "ReactAndroid/src/main/java/com/facebook/react/views/view/CanvasUtil.kt line 17: \"Copied from [ Compose canvas utils ](https://cs.android.com/androidx/...)\"; its class is in the dex (review 4, M3)",
+      "open": "the copy carries no copyright line of its origin, and the origin is a source file on another site, which may not be read; it is shown with its own comment and the Apache-2.0 text",
+      "gap": "android-copies",
+      "notices": [
+        "Copied from"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/css/CSSCompoundDataType.h",
+      "name": "A C++ template inspired by a Stack Overflow answer (a/76255307)",
+      "partOf": "React Native",
+      "evidence": "ReactCommon/react/renderer/css/CSSCompoundDataType.h line 42: \"inspired by https://stackoverflow.com/a/76255307\"",
+      "open": "no license text: what the comment points to is a web page (a Stack Overflow answer under CC BY-SA at a version set by its date, or a short link whose target was not read)",
+      "gap": "web-snippets",
+      "notices": [
+        "inspired by https://stackoverflow.com/a/76255307"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactTextInputManager.kt",
+      "name": "Reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9)",
+      "partOf": "React Native",
+      "evidence": "ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactTextInputManager.kt line 450: \"Based on https://tinyurl.com/3vff8lyu https://tinyurl.com/vehggzs9\" (its other \"Based on\" line points to React Native's own pull request 31007)",
+      "open": "no license text: what the comment points to is a web page (a Stack Overflow answer under CC BY-SA at a version set by its date, or a short link whose target was not read)",
+      "gap": "web-snippets",
+      "notices": [
+        "Based on https://github.com/facebook/react-native/pull/31007",
+        "Based on https://tinyurl.com/3vff8lyu https://tinyurl.com/vehggzs9"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/animated/DecayAnimation.kt",
+      "notCopied": "a pointer to React Native's own JavaScript (AnimatedImplementation.js)",
+      "notices": [
+        "copied from the JS version in `AnimatedImplementation.js`."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/bridge/BaseJavaModule.java",
+      "notCopied": "a pointer to React Native's own JavaScript (Libraries/Utilities/MessageQueue.js)",
+      "notices": [
+        "taken from Libraries/Utilities/MessageQueue.js"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/views/text/internal/span/CustomLineHeightSpan.kt",
+      "notCopied": "not a credit: \"derived solely from\" describes how a line box is laid out",
+      "notices": [
+        "When its computed line-height is not normal, its layout bounds are derived solely from"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/views/textinput/ReactEditText.kt",
+      "notCopied": "a pointer to React Native's own ReactTextInputShadowNode.java",
+      "notices": [
+        "mostly copied from ReactTextInputShadowNode.java (the non-Fabric version) and"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/react/fabric/FabricMountingManager.cpp",
+      "notCopied": "a pointer to React Native's own ViewProps.kt",
+      "notices": [
+        "List of layout-only props extracted from ViewProps.kt used to filter out"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactAndroid/src/main/jni/react/jni/MethodInvoker.cpp",
+      "notCopied": "a pointer to folly's convertDynamicIfIntegral (folly is in the list, with its license)",
+      "notices": [
+        "The logic here is taken from convertDynamicIfIntegral, but the"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/jsinspector-modern/RuntimeTargetConsole.cpp",
+      "notCopied": "a pointer to Hermes' own Operations.cpp (Hermes is in the list, with its license)",
+      "notices": [
+        "Based on Operations.cpp:toBoolean in the Hermes VM."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/jsinspector-modern/tracing/PerformanceTracer.h",
+      "notCopied": "a pointer to React Native's own earlier FuseboxTracer prototype",
+      "notices": [
+        "design is copied from earlier FuseboxTracer prototype)."
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/bridging/ArrayBuffer.h",
+      "notCopied": "not a credit: a buffer \"borrowed from\" JavaScript memory",
+      "notices": [
+        "Always backed by a shared_ptr<jsi::MutableBuffer>: either one borrowed from"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/debug/flags.h",
+      "notCopied": "not a credit: a flag \"derived from NDEBUG\"",
+      "notices": [
+        "This flag is normally derived from NDEBUG, but may be set explicitly by"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/core/ComponentDescriptor.h",
+      "notCopied": "not a credit: values \"copied from\" props",
+      "notices": [
+        "Creates a new `Props` of a particular type with all values copied from"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/renderer/mounting/stubs/stubs.cpp",
+      "notCopied": "a pointer to React Native's own Differentiator.cpp",
+      "notices": [
+        "This is a simplified version of the function intentionally copied from"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/react/runtime/ReactInstance.cpp",
+      "notCopied": "a pointer to React Native's own JSIExecutor.cpp",
+      "notices": [
+        "Copied from JSIExecutor.cpp"
+      ]
+    },
+    {
+      "file": "node_modules/react-native/ReactCommon/yoga/yoga/node/LayoutResults.h",
+      "notCopied": "not a credit: a rule \"derived from\" the CSS Flexbox specification (section 4.5)",
+      "notices": [
+        "Per-flex-item floor along the main axis derived from CSS Flexbox §4.5"
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "id": "google-sdk-terms",
+      "what": "Google's 7 push modules (Play services base, basement, cloud messaging, stats and tasks; Firebase iid-interop and measurement-connector)",
+      "why": "Their POMs name only the \"Android Software Development Kit License\" and its web address; no text of it is in the modules, and the terms page is a web page (HTML), which was not fetched.",
+      "close": "a plain-text copy of those terms (from Google, or a copy kept with this list), or acceptance that the name and address are enough.",
+      "members": [
+        "maven:com.google.android.gms:play-services-base",
+        "maven:com.google.android.gms:play-services-basement",
+        "maven:com.google.android.gms:play-services-cloud-messaging",
+        "maven:com.google.android.gms:play-services-stats",
+        "maven:com.google.android.gms:play-services-tasks",
+        "maven:com.google.firebase:firebase-iid-interop",
+        "maven:com.google.firebase:firebase-measurement-connector"
+      ],
+      "accepted": true,
+      "covers": "6abde7636f207760"
+    },
+    {
+      "id": "jitsi-copyright",
+      "what": "org.jitsi:webrtc 155.0.1's own license",
+      "why": "The list shows the plain MIT and Apache texts with no Jitsi copyright line: where Jitsi keeps the build scripts and their license could not be found offline.",
+      "close": "the license file of Jitsi's WebRTC build (its address from Jitsi), or acceptance.",
+      "members": [
+        "maven:org.jitsi:webrtc"
+      ],
+      "accepted": true,
+      "covers": "200ba4f1361859ae"
+    },
+    {
+      "id": "branch-texts",
+      "what": "Texts not from the exact version that ships: TraceKit and whatwg-url (main branches), JSR 305 (FindBugs 3.0.1's statement for the 3.0.2 jar), stacktrace-parser's patterns in React Native's C++ (an older version than the 0.1.11 text), the Unicode License (today's text for Unicode 17.0.0 data), react-native-windows and Rebound in React Native, Dragonbox, fast_float and the TC39 spawn in Hermes (their projects' texts at a branch)",
+      "why": "No exact version can be had without a source file: the files that borrow from these projects name no version (or their copy has no license file), FindBugs has no 3.0.2 tag, and unicode.org gives only its current license text.",
+      "close": "acceptance that these texts stand for the versions used, or an exact version if a project names one.",
+      "accepted": true,
+      "covers": "810c74d68b97ab72",
+      "under": "policy"
+    },
+    {
+      "id": "stack-overflow",
+      "what": "Code after Stack Overflow answers: React Native's UUID function and debug's two browser checks",
+      "why": "There is no license text: Stack Overflow's CC BY-SA version depends on each answer's revision date, which the comments do not give, and the answer pages are web pages.",
+      "close": "the owner's decision (the answer pages are HTML).",
+      "accepted": true,
+      "covers": "ab5ce16ef3727df6"
+    },
+    {
+      "id": "hermes-js",
+      "what": "23 es-shims packages that Hermes flattens into its iterator helpers (es-abstract, get-intrinsic, side-channel and others)",
+      "why": "Hermes puts them in one file with one MIT header and names a version for none of them (but one es-abstract file), so their own license files, with their own copyright lines, cannot be fetched at the versions used.",
+      "close": "a version for each from Hermes (or the package authors), then their license files at those versions; or acceptance that Hermes' header stands for them.",
+      "accepted": true,
+      "covers": "03b0291e090e1a9f",
+      "under": "policy"
+    },
+    {
+      "id": "android-copies",
+      "what": "Code React Native copied from Android (AOSP's ViewGroup and DynamicDrawableSpan, androidx Compose's canvas utils) and from Google's TalkBack",
+      "why": "Each is named with the Apache-2.0 text and its own comment, but the copies carry no copyright line of their origin, and the origin files are source files on other sites, which may not be read.",
+      "close": "reading the four origin files' headers (source files on other sites), or acceptance.",
+      "accepted": true,
+      "covers": "fd82c20cd2cc853b",
+      "under": "policy"
+    },
+    {
+      "id": "web-snippets",
+      "what": "Code in React Native based on web pages: a C++ template inspired by a Stack Overflow answer (a/76255307), and reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9)",
+      "why": "There is no license text: a Stack Overflow answer's CC BY-SA version depends on its date, and what the short links point to was not read (web pages).",
+      "close": "the owner's decision, or reading what the links point to."
+    }
+  ],
+  "apkFiles": [
+    {
+      "files": "classes*.dex",
+      "set": "code",
+      "for": "the app's code and the listed modules' (each dex package maps to a listed module or the app)"
+    },
+    {
+      "files": "lib/*/*.so",
+      "set": "libraries",
+      "for": "ours: each is checked by name against notices/android.json \"libs\" and this manifest's \"libs\""
+    },
+    {
+      "files": "AndroidManifest.xml",
+      "set": "resources",
+      "for": "the app's manifest, merged with the listed modules'"
+    },
+    {
+      "files": "resources.arsc",
+      "set": "resources",
+      "for": "the app's and the listed modules' resources"
+    },
+    {
+      "files": "res/**",
+      "set": "resources",
+      "for": "the app's and the listed modules' resources (a font, a sound or a license file there needs a row of its own)"
+    },
+    {
+      "files": "assets/index.android.bundle",
+      "set": "assets",
+      "for": "ours: the app's JavaScript (its npm packages are listed)"
+    },
+    {
+      "files": "assets/dexopt/baseline.prof",
+      "set": "assets",
+      "for": "maven:androidx.profileinstaller:profileinstaller"
+    },
+    {
+      "files": "assets/dexopt/baseline.profm",
+      "set": "assets",
+      "for": "maven:androidx.profileinstaller:profileinstaller"
+    },
+    {
+      "files": "META-INF/*.version",
+      "set": "metadata",
+      "for": "the listed AndroidX and Kotlin modules' version files"
+    },
+    {
+      "files": "META-INF/services/kotlinx.coroutines.CoroutineExceptionHandler",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android"
+    },
+    {
+      "files": "META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android"
+    },
+    {
+      "files": "play-services-base.properties",
+      "set": "metadata",
+      "for": "maven:com.google.android.gms:play-services-base"
+    },
+    {
+      "files": "play-services-basement.properties",
+      "set": "metadata",
+      "for": "maven:com.google.android.gms:play-services-basement"
+    },
+    {
+      "files": "play-services-cloud-messaging.properties",
+      "set": "metadata",
+      "for": "maven:com.google.android.gms:play-services-cloud-messaging"
+    },
+    {
+      "files": "play-services-stats.properties",
+      "set": "metadata",
+      "for": "maven:com.google.android.gms:play-services-stats"
+    },
+    {
+      "files": "play-services-tasks.properties",
+      "set": "metadata",
+      "for": "maven:com.google.android.gms:play-services-tasks"
+    },
+    {
+      "files": "firebase-iid-interop.properties",
+      "set": "metadata",
+      "for": "maven:com.google.firebase:firebase-iid-interop"
+    },
+    {
+      "files": "firebase-measurement-connector.properties",
+      "set": "metadata",
+      "for": "maven:com.google.firebase:firebase-measurement-connector"
+    },
+    {
+      "files": "client_analytics.proto",
+      "set": "metadata",
+      "for": "maven:com.google.android.datatransport:transport-runtime"
+    },
+    {
+      "files": "messaging_event.proto",
+      "set": "metadata",
+      "for": "maven:com.google.firebase:firebase-messaging"
+    },
+    {
+      "files": "messaging_event_extension.proto",
+      "set": "metadata",
+      "for": "maven:com.google.firebase:firebase-messaging"
+    },
+    {
+      "files": "res/raw/firebase_common_keep.xml",
+      "set": "raw",
+      "for": "maven:com.google.firebase:firebase-common"
+    },
+    {
+      "files": "res/raw/keep.xml",
+      "set": "raw",
+      "for": "ours: React Native's bundling keeps the app's own image resources (its icons) with it"
+    },
+    {
+      "files": "META-INF/com/android/build/gradle/app-metadata.properties",
+      "set": "metadata",
+      "for": "ours: the Android build's own metadata"
+    },
+    {
+      "files": "META-INF/version-control-info.textproto",
+      "set": "metadata",
+      "for": "ours: the commit a release is built from (the Android build adds it to release builds)"
+    },
+    {
+      "files": "META-INF/MANIFEST.MF",
+      "set": "metadata",
+      "for": "ours: a v1 signature, when the release has one"
+    },
+    {
+      "files": "META-INF/*.SF",
+      "set": "metadata",
+      "for": "ours: a v1 signature, when the release has one"
+    },
+    {
+      "files": "META-INF/*.RSA",
+      "set": "metadata",
+      "for": "ours: a v1 signature, when the release has one"
+    },
+    {
+      "files": "META-INF/*.EC",
+      "set": "metadata",
+      "for": "ours: a v1 signature, when the release has one"
+    },
+    {
+      "files": "META-INF/androidx/annotation/annotation/LICENSE.txt",
+      "set": "notices",
+      "for": "maven:androidx.annotation:annotation-jvm"
+    },
+    {
+      "files": "kotlin/annotation/annotation.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/collections/collections.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/concurrent/atomics/atomics.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/coroutines/coroutines.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/internal/internal.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/kotlin.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/ranges/ranges.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "kotlin/reflect/reflect.kotlin_builtins",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlin:kotlin-stdlib"
+    },
+    {
+      "files": "DebugProbesKt.bin",
+      "set": "metadata",
+      "for": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm"
+    },
+    {
+      "files": "okhttp3/internal/publicsuffix/publicsuffixes.gz",
+      "set": "metadata",
+      "for": "maven:com.squareup.okhttp3:okhttp"
+    },
+    {
+      "files": "okhttp3/internal/publicsuffix/NOTICE",
+      "set": "notices",
+      "for": "maven:com.squareup.okhttp3:okhttp"
+    }
+  ],
+  "notes": [
+    {
+      "about": "root certificates in libjingle_peerconnection_so.so",
+      "text": "118 root CA certificates (DER, self-signed, 115 distinct subjects, from COMODO ECC Certification Authority to Telia RSA TLS Root CA v3; the newest issued in 2024) that WebRTC builds in for its TLS connections (rtc_base/openssl_adapter.cc). They are data, not code. WebRTC's rtc_base/ssl_roots.h at v155.0.1 says it was generated on 2026-10-21 by tools_webrtc/sslroots/generate_sslroots.py from https://curl.se/ca/cacert.pem (sha256 796f1389...); its header carries WebRTC's own BSD-style license line and no license line for the certificate data. The list does not name them as a component."
+    },
+    {
+      "about": "libappmodules.so",
+      "text": "the app's own native library holds the code generated for @react-native-community/netinfo 12.0.1 (NativeRNCNetInfoSpecJSI) and react-native-safe-area-context's C++ (RNCSafeArea*), both listed as npm packages; React Native's default app setup (react-native's CMake project) builds it."
+    }
+  ],
   "sources": {
     "bolts-tasks/LICENSE": {
       "url": "https://raw.githubusercontent.com/BoltsFramework/Bolts-Android/1.4.0/LICENSE",
@@ -876,17 +2044,57 @@
       "sha256": "3771c3a91bc856f48304c6ac6be2bc07fc6c4826c2f6cdf9a5acc63e7982dcbe",
       "fetched": "2026-12-29"
     },
+    "fbjni/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebookincubator/fbjni/v0.7.0/LICENSE",
+      "ref": "v0.7.0",
+      "sha256": "f62d190c08e2b300b45780f0b3cabcacc78d0e373f7a0de79d31f82b084d35ea",
+      "fetched": "2026-12-29"
+    },
+    "folly-spookyhash/SpookyHashV2.h-header.txt": {
+      "url": "local: com.facebook.react:react-android 0.88.1, react-android-0.88.1-release.aar (Gradle cache, sha256 74db2cd99de245e5...), prefab/modules/reactnative/include/folly/hash/SpookyHashV2.h lines 2-14 and 17-20",
+      "ref": "react-android 0.88.1",
+      "sha256": "77f0ae8075059ed7334b8a2f6d44956ea3876a12309fac3b9762bf7e75b3d00a",
+      "fetched": "2026-12-29",
+      "refNote": "the notice at the head of the folly header React Native ships in its AAR (Meta's Apache notice, then \"By Bob Jenkins, public domain\"), comment marks taken off"
+    },
     "fresco-natives/LICENSE": {
       "url": "https://raw.githubusercontent.com/facebook/fresco/v3.7.0/LICENSE",
       "ref": "v3.7.0",
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
       "fetched": "2026-12-29"
     },
+    "hermes-dtoa/dtoa.c-header.txt": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/external/dtoa/dtoa.c",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "8222bef21419a8734583669c5d94ebe557f8f6309c8c53fcc0bb49953bbc790b",
+      "fetched": "2026-12-29",
+      "refNote": "the license header of this source file (lines 3-16), comment marks taken off; the rest of the file is code and is not committed"
+    },
+    "hermes-iterator-helpers/05-IteratorHelperDependencies-header.txt": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/lib/InternalJavaScript/05-IteratorHelperDependencies.js",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "bc92c91d61b6f56f556990517d30e0bc280ff62d8db72617955da5e421f41b24",
+      "fetched": "2026-12-29",
+      "refNote": "the license header of this source file (lines 3-23), comment marks taken off; the rest of the file is code and is not committed"
+    },
     "hermes-llvh/LICENSE.txt": {
       "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/external/llvh/LICENSE.txt",
       "ref": "hermes-v260318099.0.5",
       "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
       "fetched": "2026-12-29"
+    },
+    "hermes-regex/LICENSE.TXT": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/include/hermes/Regex/LICENSE.TXT",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "c1938c0e9e90639d1e8f5a7f6bebaab83a3642e0ee44295a4c69934686d0bda8",
+      "fetched": "2026-12-29"
+    },
+    "hermes-sumprecise/20-MathPrototypeSumPrecise-header.txt": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/lib/InternalJavaScript/20-MathPrototypeSumPrecise.js",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "1a29234c7c347003d440c7ebed4f420fd8ec535aa6a5aa10853a05e6149a5bb7",
+      "fetched": "2026-12-29",
+      "refNote": "the license header of this source file (lines 3-30 and 33-41), comment marks taken off; the rest of the file is code and is not committed"
     },
     "hermes/LICENSE": {
       "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/LICENSE",
@@ -924,6 +2132,84 @@
       "sha256": "4b7b9f8c03bb8d60270dfd12684e70ab21e4abfd27e73905cd1a7c4cae6f5cdb",
       "fetched": "2026-12-29"
     },
+    "lic-babel/LICENSE": {
+      "url": "https://raw.githubusercontent.com/babel/babel/dcfa42b933299644c4e78168cb4678ecbfae67ed/LICENSE",
+      "ref": "dcfa42b933299644c4e78168cb4678ecbfae67ed",
+      "sha256": "117da2af0d4ce0fe1c8e19b5cff9dcd806adf973d328d27b11d4448c4ff24f76",
+      "fetched": "2026-12-29"
+    },
+    "lic-cpython/LICENSE": {
+      "url": "https://raw.githubusercontent.com/python/cpython/48dfd74a9db9d4aa9c6f23b4a67b461e5d977173/LICENSE",
+      "ref": "48dfd74a9db9d4aa9c6f23b4a67b461e5d977173",
+      "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+      "fetched": "2026-12-29"
+    },
+    "lic-dragonbox/LICENSE-Apache2-LLVM": {
+      "url": "https://raw.githubusercontent.com/jk-jeon/dragonbox/master/LICENSE-Apache2-LLVM",
+      "ref": "master",
+      "sha256": "9e45e856bedccee9f67254082ca11851d954de2fed7448c4bed19ad9aab99a91",
+      "fetched": "2026-12-29"
+    },
+    "lic-dragonbox/LICENSE-Boost": {
+      "url": "https://raw.githubusercontent.com/jk-jeon/dragonbox/master/LICENSE-Boost",
+      "ref": "master",
+      "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "fetched": "2026-12-29"
+    },
+    "lic-es-abstract/LICENSE": {
+      "url": "https://raw.githubusercontent.com/es-shims/es-abstract/ba4a616318c6a9854d17f771dcae718d90b8939e/LICENSE",
+      "ref": "ba4a616318c6a9854d17f771dcae718d90b8939e",
+      "sha256": "210549bd75abec340599f291e5ecd95b9acd0d8a713543838ab42f6f462b16bc",
+      "fetched": "2026-12-29"
+    },
+    "lic-es-iterator-helpers/LICENSE": {
+      "url": "https://raw.githubusercontent.com/es-shims/iterator-helpers/fbd6ffee76f28c0aa1f99180d6971caa6a36f39c/LICENSE",
+      "ref": "fbd6ffee76f28c0aa1f99180d6971caa6a36f39c",
+      "sha256": "1a3aeb1f1398bd697d57c3c585faadf59d825aca6e3162cd7eeb72ff76eb2466",
+      "fetched": "2026-12-29"
+    },
+    "lic-flatbuffers/LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/google/flatbuffers/v1.12.0/LICENSE.txt",
+      "ref": "v1.12.0",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "fetched": "2026-12-29"
+    },
+    "lic-lodash/LICENSE": {
+      "url": "https://raw.githubusercontent.com/lodash/lodash/4.17.15/LICENSE",
+      "ref": "4.17.15",
+      "sha256": "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc",
+      "fetched": "2026-12-29"
+    },
+    "lic-promise/LICENSE": {
+      "url": "https://raw.githubusercontent.com/then/promise/8.3.0/LICENSE",
+      "ref": "8.3.0",
+      "sha256": "5e733eb92ed0c571da3f27c5da203e0a9f975b4f96e7692c9fa3660ca54820ec",
+      "fetched": "2026-12-29"
+    },
+    "lic-react-native-windows/LICENSE": {
+      "url": "https://raw.githubusercontent.com/microsoft/react-native-windows/main/LICENSE",
+      "ref": "main",
+      "sha256": "ae18d974eb97bbd8549e7f5229db7b48830e20232b0551fbb605a284293b7074",
+      "fetched": "2026-12-29"
+    },
+    "lic-rebound/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebookarchive/rebound/master/LICENSE",
+      "ref": "master",
+      "sha256": "77a7c422c2a5e24ea91b36ae17b22fb8107bbacf577be9999caccff2daf77063",
+      "fetched": "2026-12-29"
+    },
+    "lic-tc39-async-await/LICENSE": {
+      "url": "https://raw.githubusercontent.com/tc39/proposal-async-await/master/LICENSE",
+      "ref": "master",
+      "sha256": "cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14",
+      "fetched": "2026-12-29"
+    },
+    "lic-unicode/license.txt": {
+      "url": "https://www.unicode.org/license.txt",
+      "ref": "current",
+      "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+      "fetched": "2026-12-29"
+    },
     "llvm-compiler-rt-r25/LICENSE.TXT": {
       "url": "https://android.googlesource.com/toolchain/llvm-project/+/4c603efb0cca074e9238af8b4106c30add4418f6/compiler-rt/LICENSE.TXT?format=TEXT",
       "ref": "4c603efb0cca074e9238af8b4106c30add4418f6",
@@ -953,6 +2239,13 @@
       "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
       "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
       "fetched": "2026-12-29"
+    },
+    "llvm-ryu/ryu.h-header.txt": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/libcxx/src/include/ryu/ryu.h?format=TEXT",
+      "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
+      "sha256": "cdac28f9909cdb3022b830fdf946971b18a21247222ec4285dd43f48bf0227e2",
+      "fetched": "2026-12-29",
+      "refNote": "the license header of this source file (lines 4-6 and 10-38), comment marks taken off; the rest of the file is code and is not committed"
     },
     "mdi-js/LICENSE": {
       "url": "https://raw.githubusercontent.com/Templarian/MaterialDesign-JS/v7.4.47/LICENSE",
@@ -1038,46 +2331,10 @@
       "sha256": "0fc497129c5c69ff6f22da6933c7e4aaef082fde8437fd57680c2780100772a4",
       "fetched": "2026-12-29"
     },
-    "spdx-dtoa/dtoa.txt": {
-      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.25.0/text/dtoa.txt",
-      "ref": "v3.25.0",
-      "sha256": "8222bef21419a8734583669c5d94ebe557f8f6309c8c53fcc0bb49953bbc790b",
-      "fetched": "2026-12-29"
-    },
     "tracekit/LICENSE": {
       "url": "https://raw.githubusercontent.com/csnover/TraceKit/master/LICENSE",
       "ref": "master",
       "sha256": "fe2b7a00aefd0f36e725ded80a6017be8581a6289285c8df7d6bb6aa02bb4555",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-abseil-cpp/LICENSE": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/abseil-cpp/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-boringssl/LICENSE": {
-      "url": "https://boringssl.googlesource.com/boringssl/+/refs/heads/main/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-boringssl/fiat-LICENSE": {
-      "url": "https://boringssl.googlesource.com/boringssl/+/refs/heads/main/third_party/fiat/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-dav1d/COPYING": {
-      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/refs/heads/master/COPYING?format=TEXT",
-      "ref": "master",
-      "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-dav1d/PATENTS": {
-      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/refs/heads/master/doc/PATENTS?format=TEXT",
-      "ref": "master",
-      "sha256": "335eca574598bf4ca181b12f708d6669e5a5e78c8e1513e5b35fa1f03901484b",
       "fetched": "2026-12-29"
     },
     "webrtc-fft/LICENSE": {
@@ -1116,18 +2373,6 @@
       "sha256": "e0d7a24ab30fb0fd49165e0f30c1171be418cec109997e2152f3b3daf1bba589",
       "fetched": "2026-12-29"
     },
-    "webrtc-jni_zero/LICENSE": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/jni_zero/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "57faf03e216d5628169a779df31a842347e55c8e6567e1107b6cb8fb90175b59",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-jni_zero/README.chromium": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/jni_zero/README.chromium?format=TEXT",
-      "ref": "main",
-      "sha256": "ce77235b508cceb4b5dfcd1903cf28262f902f5a2312fe8248658aec049873b7",
-      "fetched": "2026-12-29"
-    },
     "webrtc-libaom-fastfeat/LICENSE": {
       "url": "https://aomedia.googlesource.com/aom/+/b7926e61f1/third_party/fastfeat/LICENSE?format=TEXT",
       "ref": "b7926e61f1",
@@ -1152,30 +2397,6 @@
       "sha256": "661fb8e504744e95587b556b94a58343448300606a41bea8c7a9b97125696e61",
       "fetched": "2026-12-29"
     },
-    "webrtc-libcxx/LICENSE.TXT": {
-      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx/+/refs/heads/main/LICENSE.TXT?format=TEXT",
-      "ref": "main",
-      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-libcxxabi/LICENSE.TXT": {
-      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi/+/refs/heads/main/LICENSE.TXT?format=TEXT",
-      "ref": "main",
-      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-libsrtp/LICENSE": {
-      "url": "https://chromium.googlesource.com/chromium/deps/libsrtp/+/refs/heads/main/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "8e19d42a1eec9561f3f347253ddf2e385c55f392f025bb0fd41b88dbf38db5ae",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-libunwind/LICENSE.TXT": {
-      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind/+/refs/heads/main/LICENSE.TXT?format=TEXT",
-      "ref": "main",
-      "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
-      "fetched": "2026-12-29"
-    },
     "webrtc-libvpx/AUTHORS": {
       "url": "https://chromium.googlesource.com/webm/libvpx/+/d2413e2ca/AUTHORS?format=TEXT",
       "ref": "d2413e2ca",
@@ -1194,18 +2415,6 @@
       "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
       "fetched": "2026-12-29"
     },
-    "webrtc-libyuv/LICENSE": {
-      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/LICENSE?format=TEXT",
-      "ref": "main",
-      "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
-      "fetched": "2026-12-29"
-    },
-    "webrtc-libyuv/PATENTS": {
-      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/PATENTS?format=TEXT",
-      "ref": "main",
-      "sha256": "4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495",
-      "fetched": "2026-12-29"
-    },
     "webrtc-ooura/LICENSE": {
       "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/common_audio/third_party/ooura/LICENSE",
       "ref": "v155.0.1",
@@ -1218,33 +2427,111 @@
       "sha256": "80392fe13803dcea137e4c7fb5f3f6d78f66c12269c89b046c660b12d5061538",
       "fetched": "2026-12-29"
     },
-    "webrtc-opus/COPYING": {
-      "url": "https://chromium.googlesource.com/chromium/deps/opus/+/refs/heads/main/COPYING?format=TEXT",
-      "ref": "main",
-      "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682",
+    "webrtc-pin-abseil-cpp/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/abseil-cpp/LICENSE?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747",
       "fetched": "2026-12-29"
     },
-    "webrtc-pffft/LICENSE": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/pffft/LICENSE?format=TEXT",
-      "ref": "main",
+    "webrtc-pin-boringssl/LICENSE": {
+      "url": "https://boringssl.googlesource.com/boringssl/+/ebd832c3924065de594ffda62b376aeb2e4f61a9/LICENSE?format=TEXT",
+      "ref": "ebd832c3924065de594ffda62b376aeb2e4f61a9",
+      "sha256": "827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-boringssl/fiat-LICENSE": {
+      "url": "https://boringssl.googlesource.com/boringssl/+/ebd832c3924065de594ffda62b376aeb2e4f61a9/third_party/fiat/LICENSE?format=TEXT",
+      "ref": "ebd832c3924065de594ffda62b376aeb2e4f61a9",
+      "sha256": "9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-dav1d/COPYING": {
+      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/a34e0685b9111b9eb1d7835ea7bea5b425dced73/COPYING?format=TEXT",
+      "ref": "a34e0685b9111b9eb1d7835ea7bea5b425dced73",
+      "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-dav1d/PATENTS": {
+      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/a34e0685b9111b9eb1d7835ea7bea5b425dced73/doc/PATENTS?format=TEXT",
+      "ref": "a34e0685b9111b9eb1d7835ea7bea5b425dced73",
+      "sha256": "335eca574598bf4ca181b12f708d6669e5a5e78c8e1513e5b35fa1f03901484b",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-jni_zero/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/jni_zero/LICENSE?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
+      "sha256": "57faf03e216d5628169a779df31a842347e55c8e6567e1107b6cb8fb90175b59",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-jni_zero/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/jni_zero/README.chromium?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
+      "sha256": "ce77235b508cceb4b5dfcd1903cf28262f902f5a2312fe8248658aec049873b7",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libcxx/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx/+/97b436da4c33663581d394f4ee0a5977fc38c2f4/LICENSE.TXT?format=TEXT",
+      "ref": "97b436da4c33663581d394f4ee0a5977fc38c2f4",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libcxxabi/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi/+/14024f8f89421ba73a3d28c9b8f9fbd745d92dff/LICENSE.TXT?format=TEXT",
+      "ref": "14024f8f89421ba73a3d28c9b8f9fbd745d92dff",
+      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libsrtp/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/deps/libsrtp/+/cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e/LICENSE?format=TEXT",
+      "ref": "cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e",
+      "sha256": "8e19d42a1eec9561f3f347253ddf2e385c55f392f025bb0fd41b88dbf38db5ae",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libunwind/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind/+/24a407d5353ad38f948f107c7d6bc2bcbb4bca24/LICENSE.TXT?format=TEXT",
+      "ref": "24a407d5353ad38f948f107c7d6bc2bcbb4bca24",
+      "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libyuv/LICENSE": {
+      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/2dd4257364d39c38d79465c4ddc4b93137fe729b/LICENSE?format=TEXT",
+      "ref": "2dd4257364d39c38d79465c4ddc4b93137fe729b",
+      "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-libyuv/PATENTS": {
+      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/2dd4257364d39c38d79465c4ddc4b93137fe729b/PATENTS?format=TEXT",
+      "ref": "2dd4257364d39c38d79465c4ddc4b93137fe729b",
+      "sha256": "4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-opus/COPYING": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/opus/src/COPYING?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
+      "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pin-pffft/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/pffft/LICENSE?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
       "sha256": "a46200592eb193853527250da098e6bb0c75424e7a2c7db8da526c4f301c3d88",
       "fetched": "2026-12-29"
     },
-    "webrtc-pffft/README.chromium": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/pffft/README.chromium?format=TEXT",
-      "ref": "main",
-      "sha256": "6ca4064de15c9e0f36e64bf34eeadb53327e7d06f78bea488b7e231313b5d3c4",
+    "webrtc-pin-pffft/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/pffft/README.chromium?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
+      "sha256": "6d53a57a94467b529def637e84fe00969f088394749a95ccf77d7dcc6e0bb5e7",
       "fetched": "2026-12-29"
     },
-    "webrtc-rnnoise/COPYING": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/rnnoise/COPYING?format=TEXT",
-      "ref": "main",
+    "webrtc-pin-rnnoise/COPYING": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/rnnoise/COPYING?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
       "sha256": "e2f59ff41d9d03adc3dcf3deff170f8c8cf4a6eb4a9b174762a7656d23200ffa",
       "fetched": "2026-12-29"
     },
-    "webrtc-rnnoise/README.chromium": {
-      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/rnnoise/README.chromium?format=TEXT",
-      "ref": "main",
+    "webrtc-pin-rnnoise/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/74ec8c2ee533c9eb78e660876c6fa12d47626176/rnnoise/README.chromium?format=TEXT",
+      "ref": "74ec8c2ee533c9eb78e660876c6fa12d47626176",
       "sha256": "396a75a64c73e0348967bc08460b19fab2829b04368088f8cd61dfed47d4d7eb",
       "fetched": "2026-12-29"
     },

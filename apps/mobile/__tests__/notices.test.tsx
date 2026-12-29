@@ -32,8 +32,8 @@ const withScript = (body: string) =>
   spawnSync(process.execPath, ['--input-type=module', '-e', `import * as m from ${JSON.stringify(pathToFileURL(SCRIPT).href)}\n${body}`], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 })
 
 /**
- * What the list names for a person to look at, each with why (the review's report names each one, with the copyleft and patent texts
- * its notices carry), what is still open, and the code inside each library. A new one, or one changed, fails a test.
+ * What the list names for a person to look at, each with why, what is still open, and the code inside each library. A new one, or one
+ * changed, fails a test.
  */
 const LOOK = [
   'com.google.android.gms:play-services-base 18.9.0 (maven): Android Software Development Kit License (the POM names it; no text of it is in the artifact)',
@@ -47,10 +47,12 @@ const LOOK = [
   'fft (Mark Olesen, mixed-radix FFT) (part of WebRTC): dtoa',
   'G.711 A-law/u-law (SpanDSP) (part of WebRTC): LicenseRef-Public-Domain-SpanDSP',
   'G.722 (SpanDSP, CMU) (part of WebRTC): LicenseRef-Public-Domain-SpanDSP',
+  "Math.sumPrecise polyfill (Kevin Gibbons; portions from Python's math.fsum) (part of Hermes): BSD-3-Clause AND PSF-2.0",
   'Ooura FFT (fft4g, fft_size_128/256) (part of WebRTC): LicenseRef-takuya-ooura',
   'PFFFT (part of WebRTC): LicenseRef-pffft',
   'Public Suffix List (part of OkHttp): MPL-2.0',
   'spl_sqrt_floor (Wilco Dijkstra) (part of WebRTC): SPL-SQRT-FLOOR',
+  'SpookyHashV2 (Bob Jenkins) as in folly v2024.11.18.00 (part of folly): Apache-2.0 AND LicenseRef-Public-Domain',
   'com.google.android.gms:play-services-base 18.9.0 (maven): Android Software Development Kit License; its notice texts also carry GPL, Classpath Exception, LGPL, MPL, NPL, EPL, Creative Commons text',
   'com.google.android.gms:play-services-basement 18.9.0 (maven): Android Software Development Kit License; its notice texts also carry GPL, Classpath Exception, LGPL, MPL, NPL, EPL, Creative Commons text',
   'com.google.android.gms:play-services-cloud-messaging 17.4.0 (maven): Android Software Development Kit License; its notice texts also carry GPL, Classpath Exception, EPL text',
@@ -61,17 +63,100 @@ const LOOK = [
   'libaom (AV1 encoder) 3.15.0-23-gb7926e61f1 (part of WebRTC): BSD-2-Clause; its notice texts also carry a patent grant text',
   'libvpx (VP8/VP9) v1.17.0-57-gd2413e2ca (part of WebRTC): BSD-3-Clause; its notice texts also carry a patent grant text',
   'libyuv (part of WebRTC): BSD-3-Clause; its notice texts also carry a patent grant text',
+  "Math.sumPrecise polyfill (Kevin Gibbons; portions from Python's math.fsum) (part of Hermes): BSD-3-Clause AND PSF-2.0; its notice texts also carry GPL text",
   'WebRTC M155 (jitsi/webrtc v155.0.1) (part of org.jitsi:webrtc): BSD-3-Clause; its notice texts also carry a patent grant text',
 ]
-const OPEN = ['A UUID function from a Stack Overflow answer (questions/105034) (part of React Native)', 'Two browser checks after Stack Overflow answers (a/16459606, a/398120) (part of debug)']
+const OPEN = [
+  'A C++ template inspired by a Stack Overflow answer (a/76255307) (part of React Native)',
+  'A UUID function from a Stack Overflow answer (questions/105034) (part of React Native)',
+  "androidx Compose's canvas utils (copied) (part of React Native)",
+  "AOSP DynamicDrawableSpan's getSize (copied) (part of React Native)",
+  "AOSP ViewGroup's touch transform (taken) (part of React Native)",
+  'es-shims packages the iterator helpers use (es-abstract, math-intrinsics, call-bind-apply-helpers, get-proto, es-object-atoms, call-bound, define-data-property, define-properties, dunder-proto, function-bind, functions-have-names, get-intrinsic, has-property-descriptors, hasown, internal-slot, is-callable, is-string, isarray, set-function-name, side-channel, side-channel-list, side-channel-map, side-channel-weakmap) (part of Hermes)',
+  'Reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9) (part of React Native)',
+  "TalkBack's role descriptions (ported) (part of React Native)",
+  'Two browser checks after Stack Overflow answers (a/16459606, a/398120) (part of debug)',
+]
 const EMBEDDED: Record<string, string[]> = {
   'maven:androidx.datastore:datastore-core-android': ['LLVM compiler-rt builtins'],
+  'maven:androidx.emoji2:emoji2': ['FlatBuffers 1.12.0 (Java runtime, repackaged)'],
   'maven:com.facebook.fresco:nativeimagetranscoder': ['libjpeg-turbo'],
-  'maven:com.facebook.hermes:hermes-android': ["Boost.Context assembly (renamed 'hoost')", 'dtoa (David M. Gay, netlib)', "llvh (Hermes' fork of LLVM Support)"],
-  'maven:com.facebook.react:react-android': ['Boost (header-only: intrusive, iterator, range, algorithm/string)', 'LLVM compiler-rt builtins', 'LLVM libc++', 'LLVM libc++abi', 'LLVM libunwind', 'double-conversion', 'fast_float', 'folly', 'glog'],
+  'maven:com.facebook.hermes:hermes-android': ["Babel's async generator helpers (wrapAsyncGenerator, awaitAsyncGenerator, asyncGeneratorDelegate)", "Boost.Context assembly (renamed 'hoost')", 'Dragonbox (Junekey Jeon)', 'Iterator helpers (es-shims/iterator-helpers)', "Math.sumPrecise polyfill (Kevin Gibbons; portions from Python's math.fsum)", "Regex engine code derived from LLVM libc++'s <regex>", 'Unicode Character Database 17.0.0 (data tables)', 'dtoa (David M. Gay, netlib)', 'es-shims packages the iterator helpers use (es-abstract, math-intrinsics, call-bind-apply-helpers, get-proto, es-object-atoms, call-bound, define-data-property, define-properties, dunder-proto, function-bind, functions-have-names, get-intrinsic, has-property-descriptors, hasown, internal-slot, is-callable, is-string, isarray, set-function-name, side-channel, side-channel-list, side-channel-map, side-channel-weakmap)', "fast_float (Hermes' own copy)", "llvh (Hermes' fork of LLVM Support)", 'lodash 4.17.15 (a property-path pattern, adapted)', 'spawn (from the TC39 async-await proposal)', 'then/promise'],
+  'maven:com.facebook.react:react-android': ['Boost (header-only: intrusive, iterator, range, algorithm/string)', 'LLVM compiler-rt builtins', 'LLVM libc++', 'LLVM libc++abi', 'LLVM libunwind', "Ryu (Ulf Adams; Microsoft's to_chars)", 'SpookyHashV2 (Bob Jenkins)', 'double-conversion', 'fast_float', 'folly', 'glog', 'stacktrace-parser (its patterns, ported to C++)'],
   'maven:com.squareup.okhttp3:okhttp': ['Public Suffix List'],
   'maven:org.jitsi:webrtc': ['Abseil (abseil-cpp)', 'BoringSSL (incl. fiat-crypto)', 'G.711 A-law/u-law (SpanDSP)', 'G.722 (SpanDSP, CMU)', 'JNI Zero (jni_zero)', 'LLVM libc++ (Chromium build, std::__Cr)', 'LLVM libc++abi', 'LLVM libunwind', 'Ooura FFT (fft4g, fft_size_128/256)', 'Opus', 'PFFFT', 'RNNoise (RNN VAD weights and tansig table)', 'WebRTC', 'dav1d (AV1 decoder)', 'fft (Mark Olesen, mixed-radix FFT)', 'libaom (AV1 encoder)', 'libaom third_party/fastfeat (FAST corner detector)', 'libaom third_party/vector', 'libsrtp', 'libvpx (VP8/VP9)', 'libyuv', 'spl_sqrt_floor (Wilco Dijkstra)'],
   'npm-build:@babel/helpers': ["Babel's helper functions"],
+}
+const GAPS = ['google-sdk-terms', 'jitsi-copyright', 'branch-texts', 'stack-overflow', 'hermes-js', 'android-copies', 'web-snippets']
+/** The accepted groups: three on their own, and those under the listing policy. */
+const ACCEPTED = ['google-sdk-terms', 'jitsi-copyright', 'branch-texts', 'stack-overflow', 'hermes-js', 'android-copies']
+/**
+ * The third copy of the pin (make-notices.mjs PINNED_ACCEPTED and PINNED_OPEN): each accepted group's covers, whether it is under the
+ * listing policy, its exact members, and the open groups. It changes only when a group is accepted or closed for real, or the digest is made
+ * stricter with the members unchanged, in a commit that says so.
+ */
+const PIN: { accepted: Record<string, { covers: string; under?: string; members: string[] }>; open: string[] } = {
+  accepted: {
+    'android-copies': {
+      covers: 'fd82c20cd2cc853b',
+      under: 'policy',
+      members: [
+        "embedded:AOSP DynamicDrawableSpan's getSize (copied)",
+        "embedded:AOSP ViewGroup's touch transform (taken)",
+        "embedded:TalkBack's role descriptions (ported)",
+        "embedded:androidx Compose's canvas utils (copied)",
+      ],
+    },
+    'branch-texts': {
+      covers: '810c74d68b97ab72',
+      under: 'policy',
+      members: [
+        'embedded:Dragonbox (Junekey Jeon)',
+        'embedded:Rebound (spring animation, copied from its Android implementation)',
+        'embedded:TraceKit',
+        'embedded:Unicode Character Database 17.0.0 (data tables)@17.0.0',
+        "embedded:fast_float (Hermes' own copy)",
+        'embedded:react-native-windows (animated drivers and nodes, adapted)',
+        'embedded:spawn (from the TC39 async-await proposal)',
+        'embedded:stacktrace-parser (its patterns, ported to C++)',
+        'embedded:whatwg-url',
+        'maven:com.google.code.findbugs:jsr305@3.0.2',
+      ],
+    },
+    'google-sdk-terms': {
+      covers: '6abde7636f207760',
+      members: [
+        'maven:com.google.android.gms:play-services-base@18.9.0',
+        'maven:com.google.android.gms:play-services-basement@18.9.0',
+        'maven:com.google.android.gms:play-services-cloud-messaging@17.4.0',
+        'maven:com.google.android.gms:play-services-stats@17.0.2',
+        'maven:com.google.android.gms:play-services-tasks@18.4.0',
+        'maven:com.google.firebase:firebase-iid-interop@17.1.0',
+        'maven:com.google.firebase:firebase-measurement-connector@19.0.0',
+      ],
+    },
+    'hermes-js': {
+      covers: '03b0291e090e1a9f',
+      under: 'policy',
+      members: [
+        'embedded:es-shims packages the iterator helpers use (es-abstract, math-intrinsics, call-bind-apply-helpers, get-proto, es-object-atoms, call-bound, define-data-property, define-properties, dunder-proto, function-bind, functions-have-names, get-intrinsic, has-property-descriptors, hasown, internal-slot, is-callable, is-string, isarray, set-function-name, side-channel, side-channel-list, side-channel-map, side-channel-weakmap)',
+      ],
+    },
+    'jitsi-copyright': {
+      covers: '200ba4f1361859ae',
+      members: [
+        'maven:org.jitsi:webrtc@155.0.1',
+      ],
+    },
+    'stack-overflow': {
+      covers: 'ab5ce16ef3727df6',
+      members: [
+        'embedded:A UUID function from a Stack Overflow answer (questions/105034)',
+        'embedded:Two browser checks after Stack Overflow answers (a/16459606, a/398120)',
+      ],
+    },
+  },
+  open: ['web-snippets'],
 }
 
 describe('the notices data is what the app ships', () => {
@@ -102,8 +187,11 @@ describe('the notices data is what the app ships', () => {
     expect(raw).not.toMatch(/\/home\/|\/Users\/|\/tmp\/|[A-Z]:\\\\|\b20\d\d-\d\d-\d\dT/u)
     // Nothing without a license, but the open items the manifest names (each one with why; OPEN below pins them).
     const without = DATA.components.filter((c) => c.license === 'NOT FOUND' || c.from === 'NOT FOUND' || c.texts.length === 0)
-    expect(without.map((c) => c.name)).toEqual(OPEN.map((o) => o.split(' (part of')[0]?.split(' as vendored')[0]))
-    for (const c of without) expect((c as Notice & { open?: string }).open).toEqual(expect.stringMatching(/\S/u))
+    expect(without.length).toBeGreaterThan(0)
+    for (const c of without) expect((c as Notice & { open?: string }).open).toEqual(expect.stringMatching(/\S/u)) // each one open, with why
+    const open = DATA.components.filter((c) => (c as Notice & { open?: string }).open !== undefined)
+    expect(open.length).toBe(OPEN.length)
+    for (const c of open) expect((c as Notice & { gap?: string }).gap).toEqual(expect.stringMatching(/\S/u)) // and each in a gap group
     for (const c of DATA.components) for (const k of c.texts) expect(DATA.texts[k]).toEqual(expect.stringMatching(/\S/u))
     expect(Object.keys(DATA.texts).sort()).toEqual(Object.keys(DATA.texts)) // sorted, and none unused:
     expect(new Set(DATA.components.flatMap((c) => c.texts))).toEqual(new Set(Object.keys(DATA.texts)))
@@ -301,6 +389,7 @@ describe('the code-inside manifest', () => {
     hosts: Record<string, string>
     libs: Record<string, string>
     embedded: { name: string; partOf: string; host: string; files: string[]; open?: string }[]
+    gaps: { id: string; accepted?: boolean; covers?: string; under?: string }[]
     sources: Record<string, { url: string; ref: string; sha256: string; fetched: string }>
   }
   test('every native library of the APK is accounted for, each text is the file fetched (its sha256), and each source says where from', () => {
@@ -328,16 +417,32 @@ describe('the code-inside manifest', () => {
 const sources = m.bundleSources()
 const android0 = fs.readFileSync(m.ANDROID_JSON, 'utf8')
 const out = []
+const pins = JSON.stringify([m.PINNED_ACCEPTED, m.PINNED_OPEN])
 for (const change of ${JSON.stringify(changes)}) {
-  const manifest = m.readManifest()
+  let manifest = m.readManifest()
   const android = JSON.parse(android0)
-  new Function('manifest', 'android', change)(manifest, android)
-  const list = m.build(sources, android, manifest)
-  out.push({ drift: list.drift, problems: list.problems, refused: list.refused })
+  let list
+  if (change === 'SIGN_ALL') {
+    // Every group not accepted yet marked accepted in the right form, covering what each holds now: the pin does not hold them.
+    const state = m.build(sources, JSON.parse(android0), m.readManifest()).gapState
+    for (const g of manifest.m.gaps) if (g.accepted === undefined) Object.assign(g, { accepted: true, covers: state.find((x) => x.id === g.id).digest })
+  } else if (change.startsWith('RECOMPUTE:')) {
+    // The change, then every accepted group's covers made to match it again with the script's own function (review 4's plant B).
+    new Function('manifest', 'android', 'm', change.slice(10))(manifest, android, m)
+    const state = m.build(sources, android, JSON.parse(JSON.stringify(manifest))).gapState
+    for (const g of manifest.m.gaps) if (g.accepted !== undefined) g.covers = state.find((x) => x.id === g.id).digest
+  } else new Function('manifest', 'android', 'm', change)(manifest, android, m)
+  list = m.build(sources, android, manifest)
+  // A change to the pin itself (m.PINNED_*) lasts for its own case only.
+  const [p0, p1] = JSON.parse(pins)
+  for (const k of Object.keys(m.PINNED_ACCEPTED)) delete m.PINNED_ACCEPTED[k]
+  Object.assign(m.PINNED_ACCEPTED, p0)
+  m.PINNED_OPEN.splice(0, m.PINNED_OPEN.length, ...p1)
+  out.push({ drift: list.drift, problems: list.problems, refused: list.refused, accepted: list.gapState.filter((g) => g.accepted).map((g) => g.id) })
 }
 process.stdout.write(JSON.stringify(out))`)
     if (r.status !== 0) throw new Error(r.stderr)
-    return JSON.parse(r.stdout) as { drift: string[]; problems: string[]; refused: string[] }[]
+    return JSON.parse(r.stdout) as { drift: string[]; problems: string[]; refused: string[]; accepted: string[] }[]
   }
 
   test('drift is a problem: a library nobody looked into, a moved version, a text that is not the one fetched, an unnamed copied file', () => {
@@ -364,16 +469,101 @@ process.stdout.write(JSON.stringify(out))`)
       // A second notice in a file the manifest names (its recorded lines no longer match), and a named file's package without a version.
       ['manifest.m.js.find((j) => j.file.endsWith("bezier.js")).notices.push("Portions Copyright (c) 2019 Planted Other Corp")', 'the notices in react-native/Libraries/Animated/bezier.js are not the ones notices/upstream/manifest.json was made for'],
       ['delete manifest.m.hosts["npm:stacktrace-parser"]', 'stacktrace-parser/dist/stack-trace-parser.cjs.js: its package npm:stacktrace-parser has no version in the manifest\'s hosts'],
-      // "allowed" must be a person's words: false, null, an empty string or 0 lift nothing.
-      ...['false', 'null', '""', '0'].map((v): [string, string] => [`manifest.m.js.find((j) => j.open !== undefined).allowed = ${v}`, '"allowed" of react-native/Libraries/Blob/BlobManager.js must say who allowed it, when and why']),
+      // Review 3, H1: an Android source file with another author's notice must be named.
+      ['manifest.m.androidSources = manifest.m.androidSources.filter((j) => !j.file.endsWith("Camera1Helper.java"))', 'the Android source file node_modules/react-native-webrtc/android/src/main/java/org/webrtc/Camera1Helper.java credits someone else'],
+      // Review 3, L2: a key the script does not read is an error: "open" on each kind of entry that cannot be open, the old "allowed",
+      // anything unknown.
+      ['manifest.m.vendored[0].open = "x"', 'vendored "react-native-webrtc/src/vendor/event-target-shim" has "open", which this script does not read there'],
+      ['manifest.m.replace[0].open = "x"', 'replace "maven:com.facebook.fresco:*" has "open", which this script does not read there'],
+      ['manifest.m.js.find((j) => j.sameAs !== undefined).open = "x"', 'js "react-native/src/private/webapis/dom/abort-api/AbortSignal.js" has "open", which this script does not read there'],
+      ['manifest.m.js.find((j) => j.notShipped !== undefined).open = "x"', 'js "react-native/src/private/webapis/geometry/DOMRect.js" has "open", which this script does not read there'],
+      ['manifest.m.androidSources.find((j) => j.sameAs !== undefined).open = "x"', 'androidSources "node_modules/react-native-webrtc/android/src/main/java/org/webrtc/Camera2Helper.java" has "open", which this script does not read there'],
+      ['manifest.m.js.find((j) => j.open !== undefined).allowed = "a test"', 'has "allowed", which this script does not read there'],
+      ['manifest.m.extra = 1', 'the manifest has "extra", which this script does not read there'],
+      // An open item outside a gap group, and a gap member that is not in the list.
+      ['const e = manifest.m.embedded.find((x) => x.name === "Opus"); e.open = "x"; delete e.gap', 'Opus: an open item must be in a gap group'],
+      ['manifest.m.gaps[0].members = [...(manifest.m.gaps[0].members ?? []), "maven:com.example:none"]', 'its member maven:com.example:none is not in the list'],
+      // Review 3: an acceptance holds only for what its group held when it was accepted (the adversary's MOVE and COPY plants, a member
+      // added, an entry newly marked, the words edited): each voids it.
+      ['for (const e of [...manifest.m.embedded, ...manifest.m.js, ...manifest.m.replace]) if (e.gap !== undefined && !["google-sdk-terms", "jitsi-copyright", "stack-overflow"].includes(e.gap)) { if (e.open !== undefined) e.gap = "stack-overflow"; else delete e.gap }; manifest.m.gaps = manifest.m.gaps.filter((g) => g.accepted !== undefined)', 'gap stack-overflow changed after it was accepted'],
+      ['const s = manifest.m.gaps.find((g) => g.id === "jitsi-copyright"); for (const g of manifest.m.gaps) if (g.accepted === undefined) Object.assign(g, { accepted: true, covers: s.covers })', 'gap web-snippets changed after it was accepted'],
+      ['manifest.m.gaps.find((g) => g.id === "google-sdk-terms").members.push("maven:com.google.firebase:firebase-messaging")', 'gap google-sdk-terms changed after it was accepted'],
+      ['manifest.m.embedded.find((e) => e.name === "Opus").gap = "jitsi-copyright"', 'gap jitsi-copyright changed after it was accepted'],
+      ['manifest.m.gaps.find((g) => g.id === "stack-overflow").why += " (edited)"', 'gap stack-overflow changed after it was accepted'],
+      // "notShipped" cannot hide code: not in androidSources (it ships compiled), and not on a file that credits code taken from elsewhere.
+      ['manifest.m.androidSources.find((j) => j.file.endsWith("Camera1Helper.java")).notShipped = "x"', 'Camera1Helper.java" has "notShipped", which this script does not read there'],
+      ['const j = manifest.m.js.find((x) => x.open !== undefined); for (const k of ["name", "partOf", "license", "open", "gap", "files", "addStandard", "refNote", "evidence", "version"]) delete j[k]; j.notShipped = "x"', 'credits code taken from elsewhere, which ships: it cannot be "notShipped"'],
+      // Review 4: plant A (open entries unmarked and the open groups deleted), plant B (an open item moved under an accepted group and the
+      // covers recomputed with the script's own function), plant C (a third answer's line under the accepted group, with and without the
+      // covers recomputed): each fails in make-notices itself.
+      ['for (const e of [...manifest.m.embedded, ...manifest.m.js, ...manifest.m.androidSources, ...manifest.m.replace]) if (e.gap !== undefined && !["google-sdk-terms", "jitsi-copyright", "stack-overflow"].includes(e.gap)) { delete e.gap; delete e.open }; manifest.m.gaps = manifest.m.gaps.filter((g) => g.accepted !== undefined)', 'the open groups (none) are not the ones pinned in make-notices.mjs'],
+      ['RECOMPUTE:manifest.m.embedded.find((e) => e.name.startsWith("es-shims packages")).gap = "stack-overflow"', 'gap stack-overflow holds 3 member(s), not the 2 pinned when it was accepted'],
+      ['manifest.m.js.find((j) => j.file.endsWith("debug/src/browser.js")).notices.push("Is opera? http://stackoverflow.com/a/9851769")', 'gap stack-overflow changed after it was accepted'],
+      ['RECOMPUTE:manifest.m.js.find((j) => j.file.endsWith("debug/src/browser.js")).notices.push("Is opera? http://stackoverflow.com/a/9851769")', 'gap stack-overflow: its covers is'],
+      // The pin differs from the manifest: an accepted group's member added, its covers changed, an open group deleted (a new acceptance: the
+      // last case below).
+      ['m.PINNED_ACCEPTED["google-sdk-terms"].members.push("maven:com.example:extra@1")', 'gap google-sdk-terms holds 7 member(s), not the 8 pinned when it was accepted'],
+      ['m.PINNED_ACCEPTED["jitsi-copyright"].covers = "0000000000000000"', 'gap jitsi-copyright: its covers is'],
+      ['m.PINNED_OPEN.splice(m.PINNED_OPEN.indexOf("web-snippets"), 1)', 'the open groups (web-snippets) are not the ones pinned in make-notices.mjs (none)'],
+      // The listing policy holds only items under a known, permissive license: not one with no license (web-snippets), not a license made
+      // non-permissive, not a policy of another name; and the policy mark taken off a group the pin holds under it.
+      ['Object.assign(manifest.m.gaps.find((g) => g.id === "web-snippets"), { accepted: true, covers: "0123456789abcdef", under: "policy" })', 'is not covered by the listing policy'],
+      ['manifest.m.js.find((j) => j.name === "TraceKit").license = "GPL-3.0-only"', 'TraceKit (GPL-3.0-only) is not covered by the listing policy'],
+      ['manifest.m.gaps.find((g) => g.id === "hermes-js").under = "any-policy"', 'must be "accepted": true with "covers"'],
+      ['delete manifest.m.gaps.find((g) => g.id === "hermes-js").under', 'gap hermes-js: it is under no policy, the pin in make-notices.mjs says policy'],
+      // Review 4, H1: a file of React Native's own sources with a credit the manifest does not name (react-native-windows), and a judgment
+      // of "no copy" taken away; "notCopied" cannot be put on a line that names another holder.
+      ['const first = manifest.m.androidSources.find((j) => j.file.endsWith("drivers/AnimationDriver.cpp")).file; manifest.m.androidSources = manifest.m.androidSources.filter((j) => j.file !== first && j.sameAs !== first)', 'the Android source file node_modules/react-native/ReactCommon/react/renderer/animated/drivers/AnimationDriver.cpp credits someone else'],
+      ['manifest.m.androidSources = manifest.m.androidSources.filter((j) => !j.file.endsWith("react/debug/flags.h"))', 'the Android source file node_modules/react-native/ReactCommon/react/debug/flags.h credits someone else'],
+      ['const j = manifest.m.androidSources.find((x) => x.file.endsWith("jni-hack/real/jni.h")); for (const k of ["name", "partOf", "license", "addStandard", "evidence"]) delete j[k]; j.notCopied = "a pointer to the project\'s own file"', 'cannot be "notCopied"'],
+      // The adversary of review 4's fix: an open item made "the same as" an accepted member (a second entry for its file, or in place, in the
+      // Android sources and in the bundle); one entry a thing; a field the page shows (part of, a replace's why, the builds, an APK file
+      // tied to a member) changed under an accepted group; "notShipped" on a file whose line is another holder's
+      // copyright; a gap called "constructor" (refused by the pin, not by a crash).
+      ['const j = manifest.m.androidSources.find((x) => x.file.endsWith("css/CSSCompoundDataType.h")); manifest.m.androidSources.push({ file: j.file, sameAs: manifest.m.androidSources.find((x) => x.file.endsWith("drivers/AnimationDriver.cpp")).file, notices: j.notices })', 'names the Android source file node_modules/react-native/ReactCommon/react/renderer/css/CSSCompoundDataType.h twice'],
+      ['const i = manifest.m.androidSources.findIndex((x) => x.file.endsWith("css/CSSCompoundDataType.h")); const j = manifest.m.androidSources[i]; manifest.m.androidSources[i] = { file: j.file, sameAs: manifest.m.androidSources.find((x) => x.file.endsWith("drivers/AnimationDriver.cpp")).file, notices: j.notices }', 'but it says what that file does not (inspired by https://stackoverflow.com/a/76255307)'],
+      ['const i = manifest.m.androidSources.findIndex((x) => x.file.endsWith("css/CSSCompoundDataType.h")); const j = manifest.m.androidSources[i]; manifest.m.androidSources[i] = { file: j.file, sameAs: manifest.m.androidSources.find((x) => x.file.endsWith("drivers/AnimationDriver.cpp")).file, notices: j.notices }', 'gap branch-texts changed after it was accepted'],
+      ['const i = manifest.m.js.findIndex((x) => x.file.endsWith("Blob/URL.js")); const j = manifest.m.js[i]; manifest.m.js[i] = { file: j.file, sameAs: manifest.m.js.find((x) => x.file.endsWith("BlobManager.js")).file, notices: j.notices }', 'is "the same as" react-native/Libraries/Blob/BlobManager.js, but it says what that file does not'],
+      ['manifest.m.embedded.push({ ...manifest.m.embedded.find((e) => e.name === "Opus") })', 'names the embedded component Opus (in maven:org.jitsi:webrtc'],
+      ['manifest.m.js.find((j) => j.file.endsWith("BlobManager.js")).partOf = "React Native, elsewhere"', 'gap stack-overflow changed after it was accepted'],
+      ['manifest.m.replace.find((r) => r.for === "maven:com.google.code.findbugs:jsr305").why += " (edited)"', 'gap branch-texts changed after it was accepted'],
+      ['android.artifacts.find((a) => a.id === "com.google.android.gms:play-services-base").builds = ["nopush", "push"]', 'gap google-sdk-terms changed after it was accepted'],
+      ['manifest.m.apkFiles.push({ files: "assets/planted.bin", set: "assets", for: "maven:org.jitsi:webrtc" })', 'gap jitsi-copyright changed after it was accepted'],
+      ['const j = manifest.m.js.find((x) => x.file.endsWith("bezier.js")); for (const k of ["name", "version", "partOf", "license", "files", "addStandard", "refNote", "evidence"]) delete j[k]; j.notShipped = "a comment the bundle does not keep"', 'names another holder or a Stack Overflow answer: it cannot be "notShipped"'],
+      ['const j = manifest.m.js.find((x) => x.notShipped !== undefined); j.notShipped = "x"', '"notShipped" must say why, in words'],
+      ['manifest.m.gaps.push({ id: "constructor", what: "a planted group", why: "a planted group", close: "never", accepted: true, covers: "0123456789abcdef" })', 'the accepted groups (android-copies, branch-texts, constructor,'],
+      // An acceptance is "accepted": true with "covers", and "under": "policy" only where it applies: a bare string, true as a string, no
+      // covers, a covers that is no digest, another field (a name, a date, a reason) are refused.
+      ...['accepted: "yes", covers: "0123456789abcdef"', 'accepted: "true", covers: "0123456789abcdef"', 'accepted: true', 'accepted: true, covers: "not a digest"',
+        'accepted: true, covers: "0123456789abcdef", by: "y"', 'accepted: true, covers: "0123456789abcdef", when: "2026-01-01"', 'accepted: true, covers: "0123456789abcdef", who: "someone"',
+        'accepted: false, covers: "0123456789abcdef"', 'covers: "0123456789abcdef", under: "policy"',
+      ].map((v): [string, string] => [`Object.assign(manifest.m.gaps.find((g) => g.id === "web-snippets"), { ${v} })`, 'gap web-snippets']),
     ]
-    const out = drifts(['', ...cases.map(([change]) => change), 'for (const j of manifest.m.js) if (j.open !== undefined) j.allowed = "a test"'])
-    expect(out[0]).toEqual({ drift: [], problems: [], refused: OPEN })
+    const out = drifts(['', ...cases.map(([change]) => change),
+      // A module whose only text is its POM's license name and address, in no gap group: refused by --release on its own.
+      'const g = manifest.m.gaps.find((x) => x.id === "google-sdk-terms"); g.members = g.members.filter((x) => x !== "maven:com.google.android.gms:play-services-stats")',
+      // An acceptance in the right form takes its group off the refused list, but it is not in the pin.
+      'SIGN_ALL'])
+    expect(out[0]).toMatchObject({ drift: [], problems: [] })
+    expect(out[0]?.accepted).toEqual(ACCEPTED)
+    expect(out[0]?.refused.length).toBe(GAPS.length - ACCEPTED.length)
     cases.forEach(([, message], i) => expect(out[i + 1]?.drift.join('\n')).toContain(message))
-    for (const o of out.slice(-5, -1)) expect(o.refused).toEqual(OPEN) // a wrong "allowed" lifts nothing
-    // Open items a person allowed are no longer refused (and are still listed as open).
-    expect(out.at(-1)).toEqual({ drift: [], problems: [], refused: [] })
-  }, 180_000)
+    for (const o of out.slice(-11, -2)) expect(o.refused).toContainEqual(expect.stringContaining('Code in React Native based on web pages')) // a wrong mark lifts nothing
+    expect(out.at(-2)?.refused).toContainEqual(expect.stringContaining('com.google.android.gms:play-services-stats 17.0.2 (maven): its POM names the license and no text of it ships, and no gap group says so'))
+    expect(out.at(-1)).toMatchObject({ problems: [], refused: [] })
+    expect(out.at(-1)?.accepted).toEqual(GAPS)
+    expect(out.at(-1)?.drift.join('\n')).toContain('are not the ones pinned in make-notices.mjs (android-copies, branch-texts, google-sdk-terms, hermes-js, jitsi-copyright, stack-overflow)')
+  }, 240_000)
+
+  test('the pin in make-notices.mjs is this one (the accepted groups, their covers, policy marks and members, and the open groups)', () => {
+    const r = withScript(`process.stdout.write(JSON.stringify({ accepted: m.PINNED_ACCEPTED, open: m.PINNED_OPEN }))`)
+    expect(JSON.parse(r.stdout)).toEqual(PIN)
+    // The manifest marks each accepted group with "accepted": true, its covers, and "under": "policy" where the listing policy applies;
+    // nothing else.
+    const marks = Object.fromEntries(MANIFEST.gaps.filter((g) => g.accepted !== undefined).map(({ id, accepted, covers, under }) => [id, { accepted, covers, under }]))
+    expect(marks).toEqual(Object.fromEntries(Object.entries(PIN.accepted).map(([id, p]) => [id, { accepted: true, covers: p.covers, under: p.under }])))
+    for (const g of MANIFEST.gaps) expect(Object.keys(g).filter((k) => !['id', 'what', 'why', 'close', 'members', 'accepted', 'covers', 'under'].includes(k))).toEqual([])
+  })
 
   test('the code inside each library is what was reported (a part dropped from the manifest fails here)', () => {
     const byHost: Record<string, string[]> = {}
@@ -522,11 +712,15 @@ describe('the copied-code scan', () => {
         'p5.js': '/*\n * Copyright (c) 2020 Own Person. Portions Copyright 2010 Other Corp.\n */\nvar a=1;\n',
         'p6.js': 'var x = 1\n'.repeat(120) + 'function f() {\n  // This borrows heavily from TraceKit (https://example.invalid)\n  return 1\n}\n',
         'own.js': '/*\n * Copyright (c) 2020 Own Person\n * SPDX-License-Identifier: MIT\n * @license pkg\n */\nvar deepClone = (c) => c; // (c) here is code\nfunction f(c) { return g(c) }\n',
+        // Review 3's adversary: other spellings, a foreign holder before an own one, a public-domain statement.
+        'p7.js': '// COPYRIGHT: 2010 Someone Else\nvar a=1;\n',
+        'p8.js': '/* Copyright 2010 Evil Corp, after work by Own Person */\nvar a=1;\n',
+        'p9.js': '/*\n * Placed in the public domain by Someone Else.\n */\nvar a=1;\n',
       }
       for (const [f, t] of Object.entries(files)) writeFileSync(join(pkg, f), t)
       const r = withScript(`process.stdout.write(JSON.stringify(m.foreignHeaders(${JSON.stringify(Object.keys(files).map((f) => join(pkg, f)))})))`)
       const flagged = JSON.parse(r.stdout) as [string, string[], number][]
-      expect(flagged.map(([f]) => f)).toEqual(['pkg/p1.js', 'pkg/p2.js', 'pkg/p3.js', 'pkg/p4.js', 'pkg/p5.js', 'pkg/p6.js'])
+      expect(flagged.map(([f]) => f)).toEqual(['pkg/p1.js', 'pkg/p2.js', 'pkg/p3.js', 'pkg/p4.js', 'pkg/p5.js', 'pkg/p6.js', 'pkg/p7.js', 'pkg/p8.js', 'pkg/p9.js'])
       expect(flagged.find(([f]) => f === 'pkg/p6.js')?.[2]).toBe(121) // past the first 80 lines too
       // A vendored copy keeps its own license file in its folder (the third pass: event-target-shim in react-native-webrtc); a code file
       // named like one (notice.js) is not a license file.
@@ -562,14 +756,90 @@ describe('paragraphs', () => {
 
 // ---- a release refuses an open item until a person allows it (second review, finding 2) -----------------------------------------------------
 describe('--release', () => {
-  test('an open item nobody allowed fails the release check, and only that check', () => {
-    const list = { components: [], problems: [], look: [], drift: [], open: ['thing (part of x): why'], refused: ['thing (part of x)'] }
+  test('a gap group not accepted fails the release check, and only that check; "in step" is printed only when all passes', () => {
+    const list = { components: [], problems: [], look: [], drift: [], open: [], gaps: ['g: a thing. Not true yet. Closes with: x'], refused: ['a thing. Not true yet. Closes with: x'] }
     const r = withScript(`const list = ${JSON.stringify(list)}
 process.stdout.write(JSON.stringify([m.report(list, [], { check: true, refresh: false, release: true }), m.report(list, [], { check: true, refresh: false }), m.report({ ...list, refused: [] }, [], { check: true, refresh: false, release: true })]))`)
     expect(JSON.parse(r.stdout.split('\n').at(-1) ?? '')).toEqual([1, 0, 0])
-    expect(r.stderr).toContain('a release is refused while 1 open item(s) have no "allowed"')
+    expect(r.stderr).toContain('A release is refused: the page says "Each component is listed with its license", and that is not yet true for 1 thing(s)')
+    expect(r.stderr).toContain('refused   a thing. Not true yet. Closes with: x')
+    // Review 3, L4: a failing run does not say "in step" (two of the three runs pass).
+    expect(r.stdout.split('\n').filter((l) => l.includes('in step'))).toHaveLength(2)
     // What build-release-apk.sh runs.
     expect(readFileSync(join(ROOT, 'scripts/build-release-apk.sh'), 'utf8')).toContain('make-notices.mjs" --check --android --release --apk "$1"')
+  })
+
+  test('an acceptance is "accepted": true with a digest as "covers", and "under": "policy" only where the listing policy applies', () => {
+    const ok = { accepted: true, covers: '0123456789abcdef' }
+    const r = withScript(`const ok = ${JSON.stringify(ok)}
+process.stdout.write(JSON.stringify([
+  m.acceptedProblem(ok),
+  m.acceptedProblem({ ...ok, under: 'policy' }),
+  m.acceptedProblem({ ...ok, accepted: 'true' }),
+  m.acceptedProblem({ ...ok, accepted: false }),
+  m.acceptedProblem({ ...ok, covers: 'ABCDEF0123456789' }),
+  m.acceptedProblem({ ...ok, covers: undefined }),
+  m.acceptedProblem({ ...ok, under: 'any-policy' }),
+  m.acceptedProblem(null),
+]))`)
+    const [good, policy, ...bad] = JSON.parse(r.stdout) as (string | null)[]
+    expect(good).toBeNull()
+    expect(policy).toBeNull()
+    for (const b of bad) expect(b).toContain('must be "accepted": true with "covers"')
+  })
+})
+
+// ---- the APK itself (review 3, L1 and M1) ------------------------------------------------------------------------------------------------------
+describe('the APK', () => {
+  test('every file of it is in a known set: a font, a sound, a license file, a stray library or asset is refused; the shipped ones pass', () => {
+    const r = withScript(`const fs = await import('node:fs')
+const m0 = m.readManifest().m
+const list = JSON.parse(fs.readFileSync(m.OUT, 'utf8'))
+const shipped = m.zipEntries(fs.readFileSync(${JSON.stringify(join(ROOT, 'android/app/build/outputs/apk/debug/app-debug.apk'))})).map((e) => e.name)
+const planted = ['assets/fonts/Planted.ttf', 'res/font/planted.otf', 'res/raw/ring.ogg', 'LICENSE', 'META-INF/NOTICE.txt', 'res/raw/third_party_licenses.txt', 'assets/data.json', 'lib/libtop.so', 'native/libx.so', 'stray.bin', 'res/raw/plant.txt', 'res/raw/oss_licenses.html', 'res/drawable/x.otc', 'res/raw/clip.webm', 'res/../assets/fonts/x.dat']
+process.stdout.write(JSON.stringify({ shipped: m.apkFileProblems(shipped, m0, list.components), planted: m.apkFileProblems(planted, m0, list.components) }))`)
+    const out = JSON.parse(r.stdout) as { shipped: string[]; planted: string[] }
+    expect(out.shipped).toEqual([])
+    expect(out.planted).toEqual([
+      'the APK holds assets/fonts/Planted.ttf (fonts), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/font/planted.otf (fonts), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/raw/ring.ogg (sounds), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds LICENSE (notices), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds META-INF/NOTICE.txt (notices), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/raw/third_party_licenses.txt (notices), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds assets/data.json (assets), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds lib/libtop.so (libraries), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds native/libx.so (libraries), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds stray.bin, which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/raw/plant.txt (raw), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/raw/oss_licenses.html (notices), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/drawable/x.otc (fonts), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds res/raw/clip.webm (sounds), which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours',
+      'the APK holds "res/../assets/fonts/x.dat", a path that leaves its folder: refused',
+    ])
+  })
+
+  test('the list inside an APK must be the one this tree makes: notices.json\'s digest must be in the APK\'s bundle', () => {
+    const DIGEST = (JSON.parse(readFileSync(join(ROOT, 'src/notices/notices.json'), 'utf8')) as { digest: string }).digest
+    expect(DIGEST).toMatch(/^[0-9a-f]{64}$/u)
+    const apk = (bundle: string) => {
+      // A stored ZIP of one entry, as the ZIP reader's tests make them.
+      const data = Buffer.from(bundle)
+      const n = Buffer.from('assets/index.android.bundle')
+      const crc = zlibCrc32(data)
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26)
+      const c = Buffer.alloc(46)
+      c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(n.length, 28)
+      const end = Buffer.alloc(22)
+      end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(46 + n.length, 12); end.writeUInt32LE(30 + n.length + data.length, 16)
+      return Buffer.concat([local, n, data, c, n, end]).toString('base64')
+    }
+    const r = withScript(`process.stdout.write(JSON.stringify([
+  m.apkListProblem(Buffer.from(${JSON.stringify(apk(`x"digest":"${DIGEST}"y`))}, 'base64'), ${JSON.stringify(DIGEST)}, 'new.apk') ?? null,
+  m.apkListProblem(Buffer.from(${JSON.stringify(apk(`x"digest":"${'0'.repeat(64)}"y`))}, 'base64'), ${JSON.stringify(DIGEST)}, 'old.apk') ?? null,
+]))`)
+    expect(JSON.parse(r.stdout)).toEqual([null, expect.stringContaining('the open-source list inside old.apk is not the one this tree makes')])
   })
 })
 

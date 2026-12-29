@@ -8,7 +8,8 @@
 //                                                     first ask Gradle again and read the APK, and write notices/android.json too
 //   node scripts/make-notices.mjs --check --android [--apk <apk>]    the same comparison, for both files
 //   node scripts/make-notices.mjs --check --android --release --apk <apk>
-//                                                     what build-release-apk.sh runs: also refuses while an open item has no "allowed"
+//                                                     what build-release-apk.sh runs: the APK's own list must be this tree's, and
+//                                                     every gap group (what the page's sentence is not yet true for) closed or accepted
 //
 // What ships, and where each line of the list comes from:
 //   1. The JavaScript bundle. Metro bundles the app as the release build does (react-native bundle, android, --dev false) into a
@@ -29,16 +30,18 @@
 //   3. The icons: Material Design Icons, whose paths src/ui/icons.ts and scripts/photon-app-icons.mjs carry (their headers name the
 //      version and the license). make-icons.mjs draws every icon picture the APK holds from those two files.
 //   4. The code inside: notices/upstream/manifest.json names, from evidence, the other projects compiled into each native library
-//      (WebRTC's BoringSSL, Opus, ...; React Native's folly, boost, ...) and copied into bundled JavaScript files, with their own license
-//      texts, fetched once by a person and committed beside it (notices/upstream/FETCHING.md); a project's own LICENSE also stands in for
-//      a standard text where the metadata had no copyright line. It is checked for drift: a .so of the APK it does not account for, a
-//      library at another version than the one it was made for, a text that is not the file fetched, a bundled file with another
-//      author's notice it does not name (every comment of a bundled file is read for copyrights, license names and credits such as
-//      "borrows heavily from"). An item it marks "open" (no license text could be had) is listed and named loudly, not dropped, and a
-//      release refuses it until a person writes "allowed" beside it. notices/android.json records the sha256 of what it was made from
-//      (ANDROID_INPUTS) and a digest of itself: --check fails when an input changed or the file was edited by accident (the digest is no
-//      seal: what keeps the file honest is that build-release-apk.sh runs --check --android --release on its own APK and refuses on any
-//      failure).
+//      (WebRTC's BoringSSL, Opus, ...; React Native's folly, boost, ...; JavaScript compiled into Hermes), copied into bundled JavaScript
+//      files and into the Android and native sources of what ships, and vendored in a package's folder, with their own license texts,
+//      fetched once by a person and committed beside it (notices/upstream/FETCHING.md); a project's own LICENSE also stands in for a
+//      standard text where the metadata had no copyright line. It is checked for drift: a .so it does not account for, a library at
+//      another version than the one it was made for, a text that is not the file fetched, a file with another author's notice or credit
+//      it does not name (every comment of the bundle's files and of the Android sources is read), an APK file no "apkFiles" row accounts
+//      for, a key it does not read. An item it marks "open" (no license text could be had) is listed and named loudly, never dropped.
+//      What the page's sentence is not yet true for is in gap groups; --release refuses each until it is closed or accepted
+//      ("accepted": true with its "covers", FETCHING.md). notices/android.json records the sha256 of what it was made from (ANDROID_INPUTS) and a digest of itself:
+//      --check fails when an input changed or the file was edited by accident (the digest is no seal: what keeps the file honest is that
+//      build-release-apk.sh runs --check --android --release on its own APK and refuses on any failure). src/notices/notices.json ends
+//      with a digest of itself, which --release finds in the APK's bundle, so the list inside the APK is the one this tree makes.
 // A component with no license found is never dropped: it is written into the list with the license "NOT FOUND", the script says so
 // loudly, and it exits 1 (so --check, and the test, fail).
 // It also names, without failing, every license that is not a plain permissive one (PERMISSIVE below) and every component whose only
@@ -141,7 +144,7 @@ const fileOrder = (a, b) => {
   return k(a) - k(b) || (a < b ? -1 : a > b ? 1 : 0)
 }
 /** Licenses that ask only for their notice (no source, no same-license rule). Anything else is named for a person to look at. */
-export const PERMISSIVE = new Set(['MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'Zlib', 'CC0-1.0', 'Unlicense', 'BlueOak-1.0.0', 'BSL-1.0', 'NCSA', 'IJG'])
+export const PERMISSIVE = new Set(['MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'Zlib', 'CC0-1.0', 'Unlicense', 'BlueOak-1.0.0', 'BSL-1.0', 'NCSA', 'IJG', 'Unicode-3.0'])
 /** Exceptions that only widen a permissive license (LLVM's lets compiled code carry no notice). */
 const PERMISSIVE_EXCEPTIONS = new Set(['LLVM-exception'])
 /** True when every id of an SPDX expression (AND, OR, WITH, parentheses) is permissive. */
@@ -598,18 +601,19 @@ export function iconComponent(std) {
  * Comment lines that hold a notice: a copyright ("Copyright", "(c)" or "©" before a year or a name), a license named ("@license", an
  * SPDX id, "licensed under", "Released under", "| MIT", "BSD-3-Clause License"), as minified and hand-written files carry them.
  */
-const NOTICE = /Copyright\s*(?:\(c\)|\(C\)|©)\s*\S|Copyright\s+(?:\d{4}|[A-Z][\w-]*[a-z])|\((?:c|C)\)\s*(?:\d{4}|[A-Z])|©\s*\S|@copyright\b|@license\b|@preserve\b|SPDX-License-Identifier|[Ll]icensed\s+under\b|-licensed\b|[Rr]eleased\s+under\b|\|\s*(?:MIT|ISC|BSD|Apache|MPL)\b|\b(?:MIT|ISC|BSD(?:-[234]-Clause)?|Apache(?:-2\.0)?|MPL(?:-2\.0)?|L?GPL(?:-[23]\.0)?)\s+[Ll]icen[cs]e\b/u
+const NOTICE = /Copyright\s*(?:\(c\)|\(C\)|©)\s*\S|Copyright\s+(?:\d{4}|[A-Z][\w-]*[a-z])|\b[Cc][Oo][Pp][Yy][Rr][Ii][Gg][Hh][Tt]\b\s*:?\s*(?:\(c\)|©)?\s*\d{4}|GNU\s+(?:Lesser\s+|Library\s+|Affero\s+)?General\s+Public\s+License|\b[Pp]ublic\s+[Dd]omain\b|\((?:c|C)\)\s*(?:\d{4}|[A-Z])|©\s*\S|@copyright\b|@license\b|@preserve\b|SPDX-License-Identifier|[Ll]icensed\s+under\b|-licensed\b|[Rr]eleased\s+under\b|\|\s*(?:MIT|ISC|BSD|Apache|MPL)\b|\b(?:MIT|ISC|BSD(?:-[234]-Clause)?|Apache(?:-2\.0)?|MPL(?:-2\.0)?|L?GPL(?:-[23]\.0)?)\s+[Ll]icen[cs]e\b/u
 /**
  * Comment lines that credit code taken from elsewhere: borrowed, ported, adapted, copied, a subset of, based on someone's, posted at, and
  * a link to a Stack Overflow answer or a gist (code shared there comes under the site's own license).
  */
-const CREDIT = /\bborrow(?:s|ed|ing)?\s+(?:\w+\s+)?from\b|\b(?:ported|adapted|copied|taken|forked|lifted|extracted)\s+(?:\w+\s+)?from\s+(?:https?:|\S+\s+by\b|[A-Z@'"])|\bderived\s+from\s+(?:https?:|[A-Z])|\b[Ss]ubset\s+from\b|\b[Bb]ased\s+(?:on|upon)\s+.*\bby\s+[A-Z]|\b[Bb]ased\s+(?:on|upon)\s+(?:https?:|[\w.-]+\.(?:js|c|cc|cpp|h|py)\b)|\bposted\s+(?:at|on|to)\b(?:\s*$|\s+(?:https?:|\S+\.\w))|\bfrom\s+this\s+[\w-]+\s+gist\b|\bcourtesy\s+of\b|\bstackoverflow\.com\/(?:a|q|questions)\/\d|\bgist\.github\.com\//u
+const CREDIT = /\b[Bb]orrow(?:s|ed|ing)?\s+(?:\w+\s+)?from\s+(?:https?:|[A-Z@'"`])|\b(?:[Pp]orted|[Aa]dapted|[Cc]opied|[Tt]aken|[Ff]orked|[Ll]ifted)\s+(?:\w+\s+)?from\s+(?:https?:|\S+\s+by\b|[A-Za-z@'"`{\[])|\b[Ee]xtracted\s+(?:\w+\s+)?from\s+(?:https?:|\S+\s+by\b|[A-Z])|\b(?:[Pp]orted|[Aa]dapted|[Cc]opied|[Tt]aken|[Bb]orrowed|[Dd]erived)\s+(?:\w+\s+)?from\s*:?\s*$|\b[Dd]erived\s+from\s+(?:https?:|[A-Z])|\b[Oo]riginal\s+source\s*:|\b[Tt]his\s+(?:code|file|class|function|implementation)\s+(?:is|was)\s+(?:from|taken|copied|borrowed|ported|adapted)\b|\b[Ss]ubset\s+from\b|\b[Bb]ased\s+(?:on|upon)\s+.*\bby\s+[A-Z]|\b[Bb]ased\s+(?:on|upon)\s+(?:https?:|[\w.-]+\.(?:js|c|cc|cpp|h|py)\b)|\bposted\s+(?:at|on|to)\b(?:\s*$|\s+(?:https?:|\S+\.\w))|\bfrom\s+this\s+[\w-]+\s+gist\b|\bcourtesy\s+of\b|\bstackoverflow\.com\/(?:a|q|questions)\/\d|\bgist\.github\.com\/|\bfile\s+is\s+a\s+copy\s+of\b/u
 /**
  * The comment lines of a file: [line index, the comment's words on it]. Not read: a comment that starts after code on its line, and a
  * second comment that starts on a line after the first one closed (a parser would read them; on the release bundle these notices were
  * made for, a parser found no notice or credit in such a place).
  */
-export function commentLines(text) {
+export function commentLines(text, xml = false) {
+  if (xml) return xmlCommentLines(text)
   const out = []
   let inBlock = false
   text.replace(/\r\n?/gu, '\n').split('\n').forEach((l, i) => {
@@ -631,15 +635,47 @@ export function commentLines(text) {
   })
   return out.map(([i, l]) => [i, words(l.replace(/^\s*(?:\/\/+|\/\*+!?|\*+)\s?/u, ''))])
 }
+/** The lines inside XML comments (<!-- ... -->): [line index, the comment's words on it]. */
+function xmlCommentLines(text) {
+  const out = []
+  let inside = false
+  text.replace(/\r\n?/gu, '\n').split('\n').forEach((l, i) => {
+    let rest = l
+    let words_ = ''
+    for (;;) {
+      if (inside) {
+        const end = rest.indexOf('-->')
+        words_ += ` ${end < 0 ? rest : rest.slice(0, end)}`
+        if (end < 0) break
+        inside = false
+        rest = rest.slice(end + 3)
+      } else {
+        const start = rest.indexOf('<!--')
+        if (start < 0) break
+        inside = true
+        rest = rest.slice(start + 4)
+      }
+    }
+    if (words_.trim() !== '') out.push([i, words(words_)])
+  })
+  return out
+}
 /** The copyright statements of a line, each from its mark ("Copyright", "(c)", "©") to the next: "Portions Copyright X" is a second one. */
 export function copyrights(line) {
-  const w = line.replace(/Copyright\s*(?:\(c\)|\(C\)|©)/gu, 'Copyright').replace(/(?:\(c\)|\(C\)|©)\s*Copyright/gu, 'Copyright')
-  const at = [...w.matchAll(/\bCopyright\b|@copyright\b|\((?:c|C)\)(?=\s*(?:\d|[A-Z]))|©/gu)].map((m) => m.index)
+  const w = line.replace(/copyright\s*(?:\(c\)|©)/giu, 'Copyright').replace(/(?:\(c\)|©)\s*copyright/giu, 'Copyright')
+  const at = [...w.matchAll(/\b(?:@?copyright)\b|\((?:c|C)\)(?=\s*(?:\d|[A-Z]))|©/giu)].map((m) => m.index)
   return at.map((i, n) => w.slice(i, at[n + 1] ?? w.length))
 }
-/** The comment around line i of a file (a run of line comments, or the block comment that holds it), as text. */
-export function commentBlockAt(text, i) {
+/** The comment around line i of a file (a run of line comments, or the block comment that holds it; an XML comment), as text. */
+export function commentBlockAt(text, i, xml = false) {
   const lines = text.replace(/\r\n?/gu, '\n').split('\n')
+  if (xml) {
+    let from = i
+    let to = i
+    while (from > 0 && !lines[from].includes('<!--')) from--
+    while (to < lines.length - 1 && !lines[to].includes('-->')) to++
+    return tidy(lines.slice(from, to + 1).join('\n').replace(/^[\s\S]*?<!--|-->[\s\S]*$/gu, '').split('\n').map((l) => l.replace(/^\s+/u, '')).join('\n'))
+  }
   const isLine = (l) => /^\s*\/\//u.test(l ?? '')
   let from = i
   let to = i
@@ -679,29 +715,100 @@ function ownHolders(dir, extra = []) {
  * its own gets its repository's).
  */
 export function foreignHeaders(sources, extraTexts = () => []) {
+  return scanForeign(sources.map((s) => resolve(ROOT, s)).filter((abs) => abs.lastIndexOf(`${sep}node_modules${sep}`) >= 0), extraTexts, underNodeModules)
+}
+/**
+ * The scan itself, over any files: [name, the flagged lines, the first one's index]. A file in node_modules is judged against its package's
+ * own holders; a file of the app (android/app/src) has none, so any copyright in it is flagged.
+ */
+function scanForeign(files, extraTexts, nameOf) {
   const out = []
   const holders = new Map()
-  for (const s of sources) {
-    const abs = resolve(ROOT, s)
+  for (const abs of files) {
+    if (!existsSync(abs)) fail(`${nameOf(abs)} is not on disk`)
     const i = abs.lastIndexOf(`${sep}node_modules${sep}`)
-    if (i < 0 || !existsSync(abs)) continue
-    const rest = abs.slice(i + 14).split(sep)
-    const pkgDir = abs.slice(0, i + 14) + (rest[0].startsWith('@') ? `${rest[0]}${sep}${rest[1]}` : rest[0])
-    if (!holders.has(pkgDir)) holders.set(pkgDir, ownHolders(pkgDir, extraTexts(JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).name)))
-    const own = holders.get(pkgDir)
-    const isOwn = (x) => own.some((h) => x.includes(h))
+    let own = []
+    if (i >= 0) {
+      const rest = abs.slice(i + 14).split(sep)
+      const pkgDir = abs.slice(0, i + 14) + (rest[0].startsWith('@') ? `${rest[0]}${sep}${rest[1]}` : rest[0])
+      if (!holders.has(pkgDir)) holders.set(pkgDir, ownHolders(pkgDir, extraTexts(JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).name)))
+      own = holders.get(pkgDir)
+    }
+    // A copyright statement is the package's own when it names an own holder right after its mark and years ("Copyright 2010 Other
+    // Corp, after work by <own holder>" is not); a license named without a copyright is when its comment names an own holder.
+    const ownStatement = (c) => {
+      const rest = words(c).replace(/^(?:@?copyright\b\s*:?\s*)?(?:\(c\)|©)?\s*(?:[\d\s,–-]+(?:present)?[\s,]*)?/iu, '')
+      return own.some((h) => rest.startsWith(h))
+    }
+    const inOwnBlock = (x) => own.some((h) => x.includes(h))
+    const xml = /\.xml$/iu.test(abs)
+    const raw = /(?:^|[/\\])res[/\\]raw[/\\]/u.test(abs)
     const text = readFileSync(abs, 'utf8')
-    const at = commentLines(text).filter(([n, l]) => {
+    // A raw resource ships as it is: every line of it is read, not only comments.
+    const lines = raw ? text.replace(/\r\n?/gu, '\n').split('\n').map((l, n) => [n, words(l)]).filter(([, l]) => l !== '') : commentLines(text, xml)
+    const at = lines.filter(([n, l]) => {
       if (CREDIT.test(l)) return true
       // "licensed under the MIT license found in the LICENSE file in the root directory" points at the package's own license.
       if (!NOTICE.test(l) || /found in the\b|LICENSE file in the root/iu.test(l)) return false
       const marks = copyrights(l)
-      if (marks.length > 0) return marks.some((c) => !isOwn(c))
-      return !isOwn(words(commentBlockAt(text, n)))
+      if (marks.length > 0) return marks.some((c) => !ownStatement(c))
+      return raw || !inOwnBlock(words(commentBlockAt(text, n, xml)))
     })
-    if (at.length > 0) out.push([underNodeModules(abs), at.map(([, l]) => l), at[0][0]])
+    if (at.length > 0) out.push([nameOf(abs), at.map(([, l]) => l), at[0][0]])
   }
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+/**
+ * Source files that go into the APK's code and resources: Java, Kotlin, AIDL, C, C++, assembly, Objective-C and XML, and every file of a
+ * res/raw folder (it ships as it is). Not read: a Gradle project's build outputs (build, .gradle, .cxx beside a build.gradle), nested
+ * node_modules, and at a package's root the folders of other platforms, examples and tests.
+ */
+const SOURCE_FILE = /\.(?:java|kt|kts|aidl|c|cc|cpp|cxx|h|hh|hpp|hxx|ipp|inc|s|m|mm|xml)$/iu
+const BUILD_DIRS = new Set(['build', '.gradle', '.cxx', '.externalNativeBuild'])
+// Never in an Android APK, at any depth: tests and other platforms' code.
+const NOT_SHIPPED_DIRS = new Set(['test', 'tests', '__tests__', 'androidTest', 'ios', 'macos', 'apple', 'windows', 'visionos'])
+const PACKAGE_SKIP = new Set(['ios', 'macos', 'windows', 'visionos', 'example', 'examples', '__tests__', '__mocks__', 'docs'])
+function sourceFiles(dir, packageRoot = false) {
+  const out = []
+  if (!existsSync(dir)) return out
+  const project = existsSync(join(dir, 'build.gradle')) || existsSync(join(dir, 'build.gradle.kts')) || existsSync(join(dir, 'CMakeLists.txt'))
+  const raw = /(?:^|[/\\])res[/\\]raw$/u.test(dir)
+  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (e.isDirectory()) {
+      if (e.name === 'node_modules' || NOT_SHIPPED_DIRS.has(e.name) || ((project || packageRoot) && BUILD_DIRS.has(e.name)) || (packageRoot && PACKAGE_SKIP.has(e.name))) continue
+      out.push(...sourceFiles(join(dir, e.name)))
+    } else if (e.isFile() && (SOURCE_FILE.test(e.name) || (raw && !readFileSync(join(dir, e.name)).includes(0)))) out.push(join(dir, e.name))
+  }
+  return out
+}
+/**
+ * The Android and native sources of what ships, read for other authors' notices like the bundle's files: each autolinked package's
+ * android folder (android.json "projects"), the CMake project of each library the app's own build makes ("built": React Native's
+ * default app setup for libappmodules), and the app's own android/app/src (its test folder aside). Named by their path under
+ * apps/mobile.
+ */
+export function androidSourceHeaders(android, extraTexts = () => []) {
+  // Whole packages: a package's CMake project can compile folders beside android/ (safe-area-context's common/cpp).
+  const packages = new Set()
+  const dirs = new Set()
+  for (const { npm } of android.projects ?? []) packages.add(join(ROOT, 'node_modules', ...npm.split('/')))
+  for (const { lib, npm } of android.built ?? []) {
+    if (npm === NOT_FOUND) continue
+    if (npm === 'react-native' && lib === 'libappmodules.so') dirs.add(join(ROOT, 'node_modules/react-native/ReactAndroid/cmake-utils/default-app-setup'))
+    else packages.add(join(ROOT, 'node_modules', ...npm.split('/')))
+  }
+  // React Native's own sources build the prebuilt react-android module that ships (its libraries and classes): read them too.
+  if ((android.artifacts ?? []).some((x) => x.id === 'com.facebook.react:react-android')) {
+    for (const d of ['ReactCommon', 'ReactAndroid/src/main']) dirs.add(join(ROOT, 'node_modules/react-native', ...d.split('/')))
+  }
+  const app = join(ROOT, 'android/app/src')
+  const files = [
+    ...[...packages].sort().flatMap((d) => sourceFiles(d, true)),
+    ...[...dirs].sort().flatMap((d) => sourceFiles(d)),
+    ...(existsSync(app) ? readdirSync(app).filter((d) => d !== 'test' && d !== 'androidTest').sort().flatMap((d) => sourceFiles(join(app, d))) : []),
+  ]
+  return scanForeign(files, extraTexts, (abs) => relative(ROOT, abs).split(sep).join('/'))
 }
 
 /**
@@ -774,9 +881,153 @@ function carries(host, lib, android) {
   return false
 }
 
+/** What each kind of manifest entry may say. A key the script does not read there is an error: nothing in the manifest is quietly ignored. */
+const MANIFEST_KEYS = {
+  top: ['note', 'hosts', 'libs', 'embedded', 'replace', 'js', 'vendored', 'androidSources', 'gaps', 'apkFiles', 'notes', 'sources'],
+  embedded: ['name', 'version', 'partOf', 'host', 'libs', 'license', 'files', 'evidence', 'refNote', 'confidence', 'open', 'gap'],
+  replace: ['for', 'version', 'files', 'license', 'why', 'note', 'keepStandard', 'refNote', 'gap'],
+  file: ['file', 'name', 'version', 'partOf', 'license', 'files', 'addStandard', 'open', 'gap', 'notices', 'refNote', 'evidence'],
+  fileNotShipped: ['file', 'notShipped', 'notices'],
+  fileNotCopied: ['file', 'notCopied', 'notices'],
+  fileSameAs: ['file', 'sameAs', 'notices'],
+  vendored: ['dir', 'name', 'version', 'partOf', 'license', 'evidence', 'refNote', 'gap'],
+  gaps: ['id', 'what', 'why', 'close', 'members', 'accepted', 'covers', 'under'],
+  apkFiles: ['files', 'set', 'for'],
+  notes: ['about', 'text'],
+  sources: ['url', 'ref', 'sha256', 'fetched', 'refNote'],
+}
+export function manifestKeyProblems(m) {
+  const out = []
+  const check = (what, e, keys) => {
+    if (e === null || typeof e !== 'object' || Array.isArray(e)) {
+      out.push(`notices/upstream/manifest.json: ${what} is not an object`)
+      return
+    }
+    for (const k of Object.keys(e)) if (!keys.includes(k)) out.push(`notices/upstream/manifest.json: ${what} has "${k}", which this script does not read there`)
+  }
+  check('the manifest', m, MANIFEST_KEYS.top)
+  for (const e of m.embedded ?? []) check(`embedded "${e?.name}"`, e, MANIFEST_KEYS.embedded)
+  for (const e of m.replace ?? []) check(`replace "${e?.for}"`, e, MANIFEST_KEYS.replace)
+  for (const section of ['js', 'androidSources']) {
+    // androidSources: their code ships compiled, so a comment there is never "not shipped".
+    for (const e of m[section] ?? []) check(`${section} "${e?.file}"`, e, e?.notShipped !== undefined && section === 'js' ? MANIFEST_KEYS.fileNotShipped : e?.notCopied !== undefined ? MANIFEST_KEYS.fileNotCopied : e?.sameAs !== undefined ? MANIFEST_KEYS.fileSameAs : MANIFEST_KEYS.file)
+  }
+  for (const e of m.vendored ?? []) check(`vendored "${e?.dir}"`, e, MANIFEST_KEYS.vendored)
+  for (const e of m.gaps ?? []) check(`gap "${e?.id}"`, e, MANIFEST_KEYS.gaps)
+  for (const e of m.apkFiles ?? []) check(`apkFiles "${e?.files}"`, e, MANIFEST_KEYS.apkFiles)
+  for (const e of m.notes ?? []) check(`note "${e?.about}"`, e, MANIFEST_KEYS.notes)
+  for (const [p, e] of Object.entries(m.sources ?? {})) check(`source "${p}"`, e, MANIFEST_KEYS.sources)
+  return out
+}
+
+/**
+ * How a gap group is accepted: "accepted": true, "covers" the group's digest when it was accepted (groupDigest), and "under": "policy"
+ * where the listing policy applies (notices/upstream/FETCHING.md). No other field. The script cannot tell who marked a group: the digest,
+ * the pin below (PINNED_ACCEPTED, PINNED_OPEN), the same pin in the test and the review of every change to them are what hold it.
+ */
+export function acceptedProblem(g) {
+  const ok = g !== null && typeof g === 'object' && g.accepted === true && typeof g.covers === 'string' && /^[0-9a-f]{16}$/u.test(g.covers) && (g.under === undefined || g.under === POLICY)
+  return ok ? undefined : `must be "accepted": true with "covers": <the group's digest>, and "under": "${POLICY}" only where the listing policy applies`
+}
+/**
+ * A component as a member of a group: everything the page shows of it (every field, in order, its texts by their words: a change to a
+ * standard text in notices/licenses changes it too), its manifest entry (file, notice lines, and every file named "the same as" it), and
+ * the APK files an "apkFiles" row ties to it.
+ */
+export const memberLabel = (c) => `${c.kind}:${c.name}${c.version === '' ? '' : `@${c.version}`}`
+const memberContent = (c, words, apkRows) => ({
+  label: memberLabel(c),
+  shown: Object.keys(c).sort().map((k) => [k, k === 'texts' ? c.texts.map((t) => sha(words(t))) : c[k]]),
+  entry: c[ENTRY] ?? null,
+  apk: apkRows.filter((r) => r?.for === `${c.kind}:${c.name}`).map((r) => `${r.set} ${r.files}`).sort(),
+})
+/** What a gap group holds, as one short digest: its id, what, why and close, its members, and every component in it with what it holds. */
+export function groupDigest(g, components, words, apkRows) {
+  const inside = components.filter((c) => c.gap === g.id).map((c) => memberContent(c, words, apkRows)).sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))
+  return sha(JSON.stringify({ id: g.id, what: g.what, why: g.why, close: g.close, members: [...(g.members ?? [])].sort(), inside }))
+}
+const ENTRY = Symbol('manifest entry')
+/**
+ * The listing policy (notices/upstream/FETCHING.md): a small imperfection in how an item under a permissive license is listed (a text from
+ * a nearby version, a missing copyright line, one shared header for several packages' own files) is accepted. A group marked
+ * "under": POLICY may hold only components whose license is known and on PERMISSIVE; anything else needs the owner's decision.
+ */
+export const POLICY = 'policy'
+
+/**
+ * THE PIN. Which groups are accepted, and which are open: the manifest must agree with it, or --check and --release refuse. An acceptance
+ * in the manifest is only text anyone can type; this pin is a second place, in the script, that a reviewer reads (the test holds a third
+ * copy). It changes only when a group is accepted or closed for real (its gap is gone because the text now is right), in a commit whose
+ * message says which group changed; or when the digest itself is made stricter, every group's members unchanged, in a commit that says
+ * so. Never to make a release pass. Each accepted group: its covers (groupDigest), whether it is under the policy, and its exact members
+ * (memberLabel).
+ */
+export const PINNED_ACCEPTED = {
+  'android-copies': {
+    covers: 'fd82c20cd2cc853b',
+    under: POLICY,
+    members: [
+      'embedded:AOSP DynamicDrawableSpan\'s getSize (copied)',
+      'embedded:AOSP ViewGroup\'s touch transform (taken)',
+      'embedded:TalkBack\'s role descriptions (ported)',
+      'embedded:androidx Compose\'s canvas utils (copied)',
+    ],
+  },
+  'branch-texts': {
+    covers: '810c74d68b97ab72',
+    under: POLICY,
+    members: [
+      'embedded:Dragonbox (Junekey Jeon)',
+      'embedded:Rebound (spring animation, copied from its Android implementation)',
+      'embedded:TraceKit',
+      'embedded:Unicode Character Database 17.0.0 (data tables)@17.0.0',
+      'embedded:fast_float (Hermes\' own copy)',
+      'embedded:react-native-windows (animated drivers and nodes, adapted)',
+      'embedded:spawn (from the TC39 async-await proposal)',
+      'embedded:stacktrace-parser (its patterns, ported to C++)',
+      'embedded:whatwg-url',
+      'maven:com.google.code.findbugs:jsr305@3.0.2',
+    ],
+  },
+  'google-sdk-terms': {
+    covers: '6abde7636f207760',
+    members: [
+      'maven:com.google.android.gms:play-services-base@18.9.0',
+      'maven:com.google.android.gms:play-services-basement@18.9.0',
+      'maven:com.google.android.gms:play-services-cloud-messaging@17.4.0',
+      'maven:com.google.android.gms:play-services-stats@17.0.2',
+      'maven:com.google.android.gms:play-services-tasks@18.4.0',
+      'maven:com.google.firebase:firebase-iid-interop@17.1.0',
+      'maven:com.google.firebase:firebase-measurement-connector@19.0.0',
+    ],
+  },
+  'hermes-js': {
+    covers: '03b0291e090e1a9f',
+    under: POLICY,
+    members: [
+      'embedded:es-shims packages the iterator helpers use (es-abstract, math-intrinsics, call-bind-apply-helpers, get-proto, es-object-atoms, call-bound, define-data-property, define-properties, dunder-proto, function-bind, functions-have-names, get-intrinsic, has-property-descriptors, hasown, internal-slot, is-callable, is-string, isarray, set-function-name, side-channel, side-channel-list, side-channel-map, side-channel-weakmap)',
+    ],
+  },
+  'jitsi-copyright': {
+    covers: '200ba4f1361859ae',
+    members: [
+      'maven:org.jitsi:webrtc@155.0.1',
+    ],
+  },
+  'stack-overflow': {
+    covers: 'ab5ce16ef3727df6',
+    members: [
+      'embedded:A UUID function from a Stack Overflow answer (questions/105034)',
+      'embedded:Two browser checks after Stack Overflow answers (a/16459606, a/398120)',
+    ],
+  },
+}
+export const PINNED_OPEN = ['web-snippets']
+
 /** The manifest applied to the list: real license files in place of a standard text, the code inside libraries and files, and its checks. */
 export function applyManifest(components, texts, android, sources, manifest) {
   const { m, texts: upstream, problems } = manifest
+  problems.push(...manifestKeyProblems(m))
   const std = standardTexts()
   // Keyed by content: the same words fetched for two projects (LLVM's license, Meta's MIT) are kept once.
   const key = (path) => `upstream:${sha(upstream[path] ?? '')}`
@@ -799,13 +1050,27 @@ export function applyManifest(components, texts, android, sources, manifest) {
     texts[key(path)] = upstream[path]
     return key(path)
   }
-  // "allowed" lifts a release's refusal of an open item: only a person's words (who, when, why), never true, 0 or an empty string.
-  const allow = (c, e, what) => {
-    if (e.allowed === undefined) return
-    if (typeof e.allowed === 'string' && e.allowed.trim() !== '') c.allowed = e.allowed
-    else problems.push(`notices/upstream/manifest.json: "allowed" of ${what} must say who allowed it, when and why`)
+  // An entry's gap group (what the sentence is not yet true for) goes onto its component.
+  const mark = (c, e) => {
+    if (e.gap !== undefined) c.gap = String(e.gap)
+    // What the entry holds goes into its group's digest (not into the list: a symbol key is not written out).
+    c[ENTRY] = { file: e.file ?? e.dir ?? null, notices: e.notices ?? null, same: [] }
   }
-  // The package of a bundled file the manifest names must have the version it was looked at in hosts, so a new version is looked at again.
+  // One entry a thing: a second entry for the same file, folder, embedded name or replaced module would hide the first.
+  const twice = (what, list, keyOf) => {
+    const seen = new Set()
+    for (const e of list ?? []) {
+      const k = keyOf(e)
+      if (seen.has(k)) problems.push(`notices/upstream/manifest.json names ${what} ${k} twice: one entry each`)
+      seen.add(k)
+    }
+  }
+  twice('the embedded component', m.embedded, (e) => `${e?.name} (in ${e?.host}${e?.version === undefined ? '' : `, ${e.version}`})`)
+  twice('the replaced text of', m.replace, (e) => `${e?.for} ${e?.version}`)
+  twice('the vendored folder', m.vendored, (e) => e?.dir)
+  twice('the bundled file', m.js, (e) => e?.file)
+  twice('the Android source file', m.androidSources, (e) => e?.file)
+  // The package of a file the manifest names must have the version it was looked at in hosts, so a new version is looked at again.
   const pkgOf = (file) => {
     const at = file.lastIndexOf('node_modules/')
     const parts = (at < 0 ? file : file.slice(at + 13)).split('/')
@@ -848,6 +1113,7 @@ export function applyManifest(components, texts, android, sources, manifest) {
         if (r.why !== undefined) c.note = r.why
       }
       delete c.pomOnly
+      mark(c, r)
     }
   }
   // Code from other projects inside a library or a package, each a component of its own, "part of" what holds it.
@@ -858,10 +1124,9 @@ export function applyManifest(components, texts, android, sources, manifest) {
     const keys = (e.files ?? []).map(textOf).filter((k) => k !== undefined)
     const c = { name: e.name, version: e.version ?? '', license: e.license ?? NOT_FOUND, kind: 'embedded', from: keys.length > 0 ? 'notices/upstream' : NOT_FOUND, partOf: e.partOf, texts: keys }
     if (e.libs !== undefined && e.libs.length > 0) c.libs = [...e.libs].sort()
-    // An item a person looked at and could not close: listed (never dropped) and named loudly. A release refuses it (--release) until a
-    // person allows it in the manifest ("allowed": who, when and why).
+    // An item a person looked at and could not close: listed (never dropped), named loudly, and in a gap group a release refuses.
     if (e.open !== undefined) c.open = String(e.open)
-    allow(c, e, e.name)
+    mark(c, e)
     components.push(c)
   }
   // A vendored copy of another project, with its own license file in its folder: each such folder is in the manifest (vendored).
@@ -875,45 +1140,189 @@ export function applyManifest(components, texts, android, sources, manifest) {
     }
     if ((m.hosts ?? {})[`npm:${pkgOf(dir)}`] === undefined) problems.push(`${dir}: its package npm:${pkgOf(dir)} has no version in the manifest's hosts`)
     const keys = nested.get(dir).map((f) => textOf(`npm:${dir}/${f}`)).filter((k) => k !== undefined)
-    components.push({ name: v.name, version: v.version ?? '', license: v.license ?? NOT_FOUND, kind: 'embedded', from: `${dir}/${nested.get(dir).join(', ')}`, partOf: v.partOf, texts: keys })
-  }
-  // Files of npm packages that carry another author's notice: each one is in the manifest (as a component, or as a comment that does not ship).
-  const extraTexts = (name) => (m.replace ?? []).filter((r) => r.for === `npm:${name}` || (r.for.endsWith('*') && `npm:${name}`.startsWith(r.for.slice(0, -1)))).flatMap((r) => r.files.map((f) => upstream[f] ?? ''))
-  const flagged = new Map(foreignHeaders(sources, extraTexts).map(([f, lines, at]) => [f, { lines, at }]))
-  const listed = new Map((m.js ?? []).map((j) => [j.file, j]))
-  for (const [file, f] of flagged) if (!listed.has(file)) problems.push(`the bundled file ${file} credits someone else (${f.lines[0]}), and notices/upstream/manifest.json does not say what it is`)
-  for (const [file, j] of listed) {
-    if (!flagged.has(file)) {
-      problems.push(`notices/upstream/manifest.json names ${file}, which the bundle no longer holds with another author's notice`)
-      continue
-    }
-    // The manifest records the lines it was made for: a notice or credit added to a file it names is looked at too.
-    if (JSON.stringify(j.notices ?? []) !== JSON.stringify(flagged.get(file).lines)) problems.push(`the notices in ${file} are not the ones notices/upstream/manifest.json was made for: look at the file again (FETCHING.md)`)
-    if ((m.hosts ?? {})[`npm:${pkgOf(file)}`] === undefined) problems.push(`${file}: its package npm:${pkgOf(file)} has no version in the manifest's hosts`)
-    // A comment that does not ship, or a second file of a component already named (sameAs).
-    if (j.notShipped !== undefined || j.sameAs !== undefined) {
-      const same = j.sameAs === undefined ? undefined : listed.get(j.sameAs)
-      if (j.sameAs !== undefined && (same === undefined || j.sameAs === file || same.name === undefined)) problems.push(`notices/upstream/manifest.json: ${file} is the same as ${j.sameAs}, which is not a component it names`)
-      continue
-    }
-    // The text is the file's own comment that holds the other author's notice, then (files) the license file of the project it credits,
-    // fetched, and (addStandard) the standard text it names.
-    const abs = join(ROOT, 'node_modules', ...file.split('/'))
-    const own = commentBlockAt(readFileSync(abs, 'utf8'), flagged.get(file).at)
-    const k = `js:${file}:${sha(own)}`
-    texts[k] = own
-    const fetched = (j.files ?? []).map(textOf).filter((x) => x !== undefined)
-    const added = j.addStandard === undefined ? [] : [j.addStandard]
-    for (const id of added) {
-      if (std[id] === undefined) problems.push(`notices/upstream/manifest.json: ${file} adds the standard text ${id}, which notices/licenses does not have`)
-      else texts[id] = std[id]
-    }
-    const c = { name: j.name, version: j.version ?? '', license: j.license ?? NOT_FOUND, kind: 'embedded', from: [`${file} (its own comment)`, ...(fetched.length > 0 ? [`notices/upstream/${j.files.join(', notices/upstream/')}`] : []), ...(added.length > 0 ? ['standard text'] : [])].join(' + '), partOf: j.partOf, texts: [k, ...fetched, ...added] }
-    if (j.open !== undefined) c.open = String(j.open)
-    allow(c, j, file)
+    const c = { name: v.name, version: v.version ?? '', license: v.license ?? NOT_FOUND, kind: 'embedded', from: `${dir}/${nested.get(dir).join(', ')}`, partOf: v.partOf, texts: keys }
+    mark(c, v)
     components.push(c)
   }
-  return problems
+  // Files that carry another author's notice: the bundle's JavaScript (js) and the Android and native sources of what ships
+  // (androidSources). Each one is in the manifest: as a component, as a comment that does not ship, or as a second file of one.
+  const extraTexts = (name) => (m.replace ?? []).filter((r) => r.for === `npm:${name}` || (r.for.endsWith('*') && `npm:${name}`.startsWith(r.for.slice(0, -1)))).flatMap((r) => r.files.map((f) => upstream[f] ?? ''))
+  const named = (section, where, flagged, absOf, hostPkg) => {
+    const listed = new Map((m[section] ?? []).map((j) => [j.file, j]))
+    const made = new Map()
+    const sameAs = []
+    for (const [file, f] of flagged) if (!listed.has(file)) problems.push(`the ${where} file ${file} credits someone else (${f.lines[0]}), and notices/upstream/manifest.json does not say what it is`)
+    for (const [file, j] of listed) {
+      if (!flagged.has(file)) {
+        problems.push(`notices/upstream/manifest.json names ${file}, which no longer holds another author's notice there`)
+        continue
+      }
+      // The manifest records the lines it was made for: a notice or credit added to a file it names is looked at too.
+      if (JSON.stringify(j.notices ?? []) !== JSON.stringify(flagged.get(file).lines)) problems.push(`the notices in ${file} are not the ones notices/upstream/manifest.json was made for: look at the file again (FETCHING.md)`)
+      const pkg = hostPkg(file)
+      if (pkg !== undefined && (m.hosts ?? {})[`npm:${pkg}`] === undefined) problems.push(`${file}: its package npm:${pkg} has no version in the manifest's hosts`)
+      // A comment that does not ship, or a second file of a component already named (sameAs). A credit says code was taken: that code
+      // ships, so a file with one is never "not shipped".
+      if (j.notShipped !== undefined && flagged.get(file).lines.some((l) => CREDIT.test(l))) problems.push(`notices/upstream/manifest.json: ${file} credits code taken from elsewhere, which ships: it cannot be "notShipped"`)
+      // Nor one whose line names another holder's copyright or a Stack Overflow answer or a gist: the file's code is theirs, and it ships.
+      if (j.notShipped !== undefined && flagged.get(file).lines.some((l) => copyrights(l).length > 0 || /stackoverflow\.com|gist\.github\.com/u.test(l))) problems.push(`notices/upstream/manifest.json: ${file} names another holder or a Stack Overflow answer: it cannot be "notShipped"`)
+      if (j.notShipped !== undefined && (typeof j.notShipped !== 'string' || (j.notShipped.match(/\p{L}/gu)?.length ?? 0) < 10)) problems.push(`notices/upstream/manifest.json: ${file}: "notShipped" must say why, in words`)
+      // "notCopied": a person's reading that a flagged line is no copy of someone else's code (a pointer to the project's own file, or words
+      // that only look like a credit). Never for a line that names another holder's copyright or links a Stack Overflow answer or a gist.
+      if (j.notCopied !== undefined && flagged.get(file).lines.some((l) => copyrights(l).length > 0 || /stackoverflow\.com|gist\.github\.com|[Ll]icen[cs]e/u.test(l))) problems.push(`notices/upstream/manifest.json: ${file} names another holder, a license or a Stack Overflow answer: it cannot be "notCopied"`)
+      if (j.notCopied !== undefined && (typeof j.notCopied !== 'string' || (j.notCopied.match(/\p{L}/gu)?.length ?? 0) < 10)) problems.push(`notices/upstream/manifest.json: ${file}: "notCopied" must say why, in words`)
+      if (j.notShipped !== undefined || j.sameAs !== undefined || j.notCopied !== undefined) {
+        const same = j.sameAs === undefined ? undefined : listed.get(j.sameAs)
+        if (j.sameAs !== undefined && (same === undefined || j.sameAs === file || same.name === undefined)) problems.push(`notices/upstream/manifest.json: ${file} is the same as ${j.sameAs}, which is not a component it names`)
+        else if (j.sameAs !== undefined) {
+          // "The same as" says no more than that file does: each line is one of its lines, or a copyright line of a holder its lines name.
+          const norm = (s) => s.replace(/[-,.+:;()]/gu, ' ').replace(/\s+/gu, ' ').trim()
+          const theirs = norm((same.notices ?? []).join(' '))
+          const holder = (seg) => norm(seg.replace(/^(?:@?copyright\b|\((?:c|C)\)|©)/iu, '').replace(/\b(?:19|20)\d\d\b/gu, ' '))
+          const more = flagged.get(file).lines.filter((l) => !(same.notices ?? []).includes(l) && !(copyrights(l).length > 0 && copyrights(l).every((s) => holder(s) !== '' && theirs.includes(holder(s)))))
+          if (more.length > 0) problems.push(`notices/upstream/manifest.json: ${file} is "the same as" ${j.sameAs}, but it says what that file does not (${more[0]}): it needs an entry of its own`)
+          sameAs.push([file, j])
+        }
+        continue
+      }
+      // The text is the file's own comment that holds the other author's notice, then (files) the license file of the project it credits,
+      // fetched, and (addStandard) the standard text it names.
+      const own = commentBlockAt(readFileSync(absOf(file), 'utf8'), flagged.get(file).at, /\.xml$/iu.test(file))
+      const k = `${section === 'js' ? 'js' : 'src'}:${file}:${sha(own)}`
+      texts[k] = own
+      const fetched = (j.files ?? []).map(textOf).filter((x) => x !== undefined)
+      const added = j.addStandard === undefined ? [] : [j.addStandard]
+      for (const id of added) {
+        if (std[id] === undefined) problems.push(`notices/upstream/manifest.json: ${file} adds the standard text ${id}, which notices/licenses does not have`)
+        else texts[id] = std[id]
+      }
+      const c = { name: j.name, version: j.version ?? '', license: j.license ?? NOT_FOUND, kind: 'embedded', from: [`${file} (its own comment)`, ...(fetched.length > 0 ? [`notices/upstream/${j.files.join(', notices/upstream/')}`] : []), ...(added.length > 0 ? ['standard text'] : [])].join(' + '), partOf: j.partOf, texts: [k, ...fetched, ...added] }
+      if (j.open !== undefined) c.open = String(j.open)
+      mark(c, j)
+      components.push(c)
+      made.set(file, c)
+    }
+    // Each file named "the same as" a component goes into that component's entry, so into its group's digest.
+    for (const [file, j] of sameAs) made.get(j.sameAs)?.[ENTRY].same.push({ file, notices: j.notices ?? null })
+    for (const c of made.values()) c[ENTRY].same.sort((a, b) => (a.file < b.file ? -1 : 1))
+  }
+  named('js', 'bundled', new Map(foreignHeaders(sources, extraTexts).map(([f, lines, at]) => [f, { lines, at }])), (f) => join(ROOT, 'node_modules', ...f.split('/')), pkgOf)
+  named('androidSources', 'Android source', new Map(androidSourceHeaders(android, extraTexts).map(([f, lines, at]) => [f, { lines, at }])), (f) => join(ROOT, ...f.split('/')), (f) => (f.includes('node_modules/') ? pkgOf(f) : undefined))
+  // Gap groups: what the page's sentence is not yet true for, each closed or accepted (FETCHING.md). An entry joins its group with "gap",
+  // a module the manifest has no entry for with the group's "members" ("maven:<id>").
+  const gaps = []
+  const ids = new Set()
+  for (const g of m.gaps ?? []) {
+    const missing = ['id', 'what', 'why', 'close'].filter((k) => typeof g[k] !== 'string' || g[k].trim() === '')
+    if (missing.length > 0) {
+      problems.push(`notices/upstream/manifest.json: gap ${JSON.stringify(g.id)} needs ${missing.join(', ')}`)
+      continue
+    }
+    if (ids.has(g.id)) problems.push(`notices/upstream/manifest.json: two gaps are called ${g.id}`)
+    ids.add(g.id)
+    for (const member of g.members ?? []) {
+      const hit = components.filter((c) => `${c.kind}:${c.name}` === member)
+      if (hit.length === 0) problems.push(`gap ${g.id}: its member ${member} is not in the list`)
+      for (const c of hit) {
+        if (c.gap !== undefined && c.gap !== g.id) problems.push(`${member} is in two gaps (${c.gap}, ${g.id})`)
+        c.gap = g.id
+      }
+    }
+    gaps.push({ g, id: g.id, what: g.what, why: g.why, close: g.close, accepted: false })
+  }
+  // Acceptances, once every component knows its group: each holds only for the content it was accepted for.
+  const words = (k) => texts[k] ?? std[k] ?? `missing text ${k}`
+  const marked = (g) => g.accepted !== undefined || g.covers !== undefined || g.under !== undefined
+  for (const x of gaps) {
+    x.digest = groupDigest(x.g, components, words, m.apkFiles ?? [])
+    if (!marked(x.g)) continue
+    const why = acceptedProblem(x.g)
+    // Under the listing policy: only components under a known, permissive license.
+    const outside = x.g.under === POLICY ? components.filter((c) => c.gap === x.id && (c.license === NOT_FOUND || !permissive(c.license))) : []
+    for (const c of outside) problems.push(`gap ${x.id}: ${c.name} (${c.license}) is not covered by the listing policy (a known, permissive license whose only duty is the notice): it needs the owner's decision`)
+    if (outside.length > 0) continue
+    if (why !== undefined) problems.push(`notices/upstream/manifest.json: gap ${x.id} ${why}`)
+    else if (x.g.covers !== x.digest) problems.push(`gap ${x.id} changed after it was accepted (its digest is ${x.digest} now, its covers ${x.g.covers}): it must be looked at and accepted again`)
+    else {
+      x.accepted = true
+      x.under = x.g.under
+    }
+  }
+  // The pin: the manifest's accepted groups, their covers, policy marks and members, and its open groups must be what PINNED_ACCEPTED and
+  // PINNED_OPEN say.
+  const pinned = Object.keys(PINNED_ACCEPTED).sort()
+  const acceptedHere = gaps.filter((x) => marked(x.g)).map((x) => x.id).sort()
+  if (JSON.stringify(acceptedHere) !== JSON.stringify(pinned)) problems.push(`the accepted groups (${acceptedHere.join(', ') || 'none'}) are not the ones pinned in make-notices.mjs (${pinned.join(', ') || 'none'}): the pin changes only in a commit that says which group was accepted`)
+  for (const x of gaps.filter((y) => marked(y.g) && Object.hasOwn(PINNED_ACCEPTED, y.id))) {
+    const pin = PINNED_ACCEPTED[x.id]
+    const members = components.filter((c) => c.gap === x.id).map(memberLabel).sort()
+    if (x.g.covers !== pin.covers) problems.push(`gap ${x.id}: its covers is ${x.g.covers}, the pin in make-notices.mjs ${pin.covers}`)
+    if ((x.g.under ?? null) !== (pin.under ?? null)) problems.push(`gap ${x.id}: it is under ${x.g.under ?? 'no policy'}, the pin in make-notices.mjs says ${pin.under ?? 'no policy'}`)
+    if (JSON.stringify(members) !== JSON.stringify([...pin.members].sort())) problems.push(`gap ${x.id} holds ${members.length} member(s), not the ${pin.members.length} pinned when it was accepted: ${members.filter((l) => !pin.members.includes(l)).concat(pin.members.filter((l) => !members.includes(l)).map((l) => `missing ${l}`)).join('; ')}`)
+  }
+  const openHere = gaps.filter((x) => !marked(x.g)).map((x) => x.id).sort()
+  if (JSON.stringify(openHere) !== JSON.stringify([...PINNED_OPEN].sort())) problems.push(`the open groups (${openHere.join(', ') || 'none'}) are not the ones pinned in make-notices.mjs (${[...PINNED_OPEN].sort().join(', ') || 'none'}): an open group goes only when it is closed for real or accepted, in a commit that says how`)
+  for (const x of gaps) delete x.g
+  for (const c of components) if (c.gap !== undefined && !ids.has(c.gap)) problems.push(`${c.name}: its gap ${c.gap} is not in the manifest's gaps`)
+  for (const g of gaps) if (!components.some((c) => c.gap === g.id)) problems.push(`gap ${g.id} covers nothing in the list`)
+  for (const c of components) if (c.open !== undefined && c.gap === undefined) problems.push(`${c.name}: an open item must be in a gap group (what it is, why it is not yet true, what would close it)`)
+  return { drift: problems, gaps }
+}
+
+// ---- the APK itself --------------------------------------------------------------------------------------------------------------------------
+/** The sets an APK file can be in. Fonts, sounds, license files, native libraries and assets need a row of their own set in "apkFiles". */
+export const APK_SETS = ['code', 'libraries', 'resources', 'raw', 'assets', 'metadata', 'notices', 'fonts', 'sounds']
+const globRegExp = (g) => new RegExp(`^${g.split(/(\*\*|\*)/u).map((p) => (p === '**' ? '.*' : p === '*' ? '[^/]*' : p.replace(/[.+?^${}()|[\]\\]/gu, '\\$&'))).join('')}$`, 'u')
+function apkSetOf(name) {
+  if (/\.(?:ttf|otf|ttc|otc|woff2?|eot|pfb|pfa|fnt|fon)$/iu.test(name) || /^res\/font[^/]*\//u.test(name)) return 'fonts'
+  if (/\.(?:mp3|ogg|oga|opus|wav|aif|aiff|caf|m4a|aac|flac|amr|awb|wma|mid|midi|xmf|mxmf|rtttl|rtx|ota|imy|mka|mkv|mp4|m4v|webm|3gp|3g2)$/iu.test(name)) return 'sounds'
+  if (/\.so(?:\.\d+)*$/iu.test(name)) return 'libraries'
+  if (/(?:^|\/)[^/]*(?:licen[cs]e|notice|copying|copyright|third[-_ ]?party|authors|patents|open[-_ ]?source|oss[-_]|attribution|acknowledg)[^/]*$/iu.test(name)) return 'notices'
+  if (/(?:^|\/)(?:apache[-_ ]?2|mit|bsd|gpl|lgpl|mpl)(?:[-_.][^/]*)?$/iu.test(name)) return 'notices'
+  if (name.startsWith('assets/')) return 'assets'
+  // A raw resource ships as it is (res/raw, and a resource whose shortened name hides its folder is in its own set too).
+  if (/^res\/raw[^/]*\//u.test(name)) return 'raw'
+  return undefined
+}
+/**
+ * Every file of the APK must be in a known set (notices/upstream/manifest.json "apkFiles"): code, resources and metadata by pattern, and
+ * fonts, sounds, license files, native libraries and assets each by a row of its own set, tied to a component of the list ("maven:<id>",
+ * "npm:<name>") or marked as ours ("ours: why").
+ */
+export function apkFileProblems(names, m, components) {
+  const out = []
+  const rows = []
+  for (const r of m.apkFiles ?? []) {
+    if (typeof r.files !== 'string' || !APK_SETS.includes(r.set) || typeof r.for !== 'string' || r.for.trim() === '') {
+      out.push(`notices/upstream/manifest.json: the apkFiles row ${JSON.stringify(r.files)} needs files, a set (${APK_SETS.join(', ')}) and what it is for`)
+      continue
+    }
+    const component = /^(?:maven|npm|icons|embedded):/u.exec(r.for)
+    if (component !== null && !components.some((c) => `${c.kind}:${c.name}` === r.for)) out.push(`notices/upstream/manifest.json: the apkFiles row ${r.files} is for ${r.for}, which is not in the list`)
+    if (component === null && !r.for.startsWith('ours:') && ['libraries', 'raw', 'assets', 'notices', 'fonts', 'sounds'].includes(r.set)) out.push(`notices/upstream/manifest.json: the apkFiles row ${r.files} (${r.set}) must be for a component of the list or "ours: ..."`)
+    rows.push({ ...r, re: globRegExp(r.files) })
+  }
+  for (const name of names) {
+    if (name.endsWith('/')) continue
+    if (name.startsWith('/') || name.includes('\\') || name.split('/').some((p) => p === '..' || p === '.')) {
+      out.push(`the APK holds ${JSON.stringify(name)}, a path that leaves its folder: refused`)
+      continue
+    }
+    const set = apkSetOf(name)
+    if (!rows.some((r) => r.re.test(name) && (set === undefined || r.set === set))) out.push(`the APK holds ${name}${set === undefined ? '' : ` (${set})`}, which notices/upstream/manifest.json "apkFiles" does not tie to a component or mark as ours`)
+  }
+  return out
+}
+/**
+ * The list inside an APK is this tree's: notices.json carries a digest of itself, and the APK's JavaScript bundle (plain or Hermes
+ * bytecode, which keeps string literals as they are) must hold the digest of the list this tree makes. It shows the APK was made from a
+ * tree whose list had this digest; it is no seal against a list edited by hand with the digest kept. Such an edit is caught where the
+ * release is built: --check compares the committed notices.json with what this script writes.
+ */
+export function apkListProblem(apkBuf, digest, what) {
+  const entry = zipEntries(apkBuf, what).find((e) => e.name === 'assets/index.android.bundle')
+  if (entry === undefined) return `${what} has no assets/index.android.bundle, so its open-source list cannot be read`
+  return zipRead(apkBuf, entry).includes(Buffer.from(digest, 'ascii')) ? undefined : `the open-source list inside ${what} is not the one this tree makes (its bundle does not hold the digest ${digest.slice(0, 16)}...): build the APK from this tree`
 }
 
 // ---- the list -------------------------------------------------------------------------------------------------------------------------------
@@ -955,12 +1364,18 @@ export function build(sources, android, manifest = readManifest()) {
   // Every native library in the APK belongs to a component.
   const owned = new Set(components.flatMap((c) => c.libs ?? []))
   for (const lib of shippedLibs(android)) if (!owned.has(lib) && !components.some((c) => c.name === lib)) components.push({ name: lib, version: '', license: NOT_FOUND, kind: 'native', from: NOT_FOUND, texts: [] })
-  const drift = applyManifest(components, texts, android, sources, manifest)
+  const { drift, gaps } = applyManifest(components, texts, android, sources, manifest)
   components.sort(byName)
   const label = (c) => `${c.name}${c.version === '' ? '' : ` ${c.version}`} (${c.partOf === undefined ? c.kind : `part of ${c.partOf}`})`
   const problems = components.filter((c) => c.open === undefined && (c.license === NOT_FOUND || c.from === NOT_FOUND || c.texts.length === 0)).map(label)
-  const open = components.filter((c) => c.open !== undefined).map((c) => `${label(c)}: ${c.open}${c.allowed === undefined ? '' : ` (allowed: ${c.allowed})`}`)
-  const refused = components.filter((c) => c.open !== undefined && c.allowed === undefined).map(label)
+  const open = components.filter((c) => c.open !== undefined).map((c) => `${label(c)}: ${c.open}`)
+  // What the page's sentence is not yet true for, one line per group; a release refuses each group not accepted, and every
+  // component whose only text is its POM's name and address unless a group holds it.
+  const gapLines = gaps.map((g) => `${g.id}: ${g.what}. ${g.why} Closes with: ${g.close}${g.accepted ? ` Accepted${g.under === POLICY ? ' under the listing policy' : ''}.` : ''}`)
+  const refused = [
+    ...gaps.filter((g) => !g.accepted).map((g) => `${g.what}. ${g.why} Closes with: ${g.close}`),
+    ...components.filter((c) => c.pomOnly === true && c.gap === undefined).map((c) => `${label(c)}: its POM names the license and no text of it ships, and no gap group says so`),
+  ]
   // Found, but for a person to look at: a license that is not a plain permissive one, or one whose only text is the POM's name and address.
   const look = components.filter((c) => c.license !== NOT_FOUND && (!permissive(c.license) || c.pomOnly === true)).map((c) => `${label(c)}: ${c.license}${c.pomOnly === true ? ' (the POM names it; no text of it is in the artifact)' : ''}`)
   // A notice text that carries other licenses' texts (Google's third_party_licenses.txt lists the code its module bundles, tools included):
@@ -970,8 +1385,8 @@ export function build(sources, android, manifest = readManifest()) {
     if (c.license === NOT_FOUND) continue
     // Not the component's own license text (an MPL-2.0 component's own text names MPL, of course): only what its other texts carry.
     const all = c.texts.filter((k) => !Object.prototype.hasOwnProperty.call(std, k)).map((k) => texts[k] ?? '').filter((t) => !/^\s*Mozilla Public License Version 2\.0/u.test(t)).join('\n')
-    const named = STRONG.filter(([n, re]) => re.test(all) && !c.license.includes(n)).map(([n]) => n)
-    if (named.length > 0) look.push(`${label(c)}: ${c.license}; its notice texts also carry ${named.join(', ')} text`)
+    const strong = STRONG.filter(([n, re]) => re.test(all) && !c.license.includes(n)).map(([n]) => n)
+    if (strong.length > 0) look.push(`${label(c)}: ${c.license}; its notice texts also carry ${strong.join(', ')} text`)
   }
   // The same words under two keys (a package's LICENSE equal to a fetched one) are kept once, under the first key.
   const canonical = new Map()
@@ -979,14 +1394,16 @@ export function build(sources, android, manifest = readManifest()) {
   for (const c of components) c.texts = [...new Set(c.texts.map((k) => canonical.get(texts[k]) ?? k))]
   const used = new Set(components.flatMap((c) => c.texts))
   const kept = Object.fromEntries(Object.keys(texts).filter((k) => used.has(k)).sort().map((k) => [k, texts[k]]))
-  return { components, texts: kept, problems, look, drift, open, refused }
+  return { components, texts: kept, problems, look, drift, open, gaps: gapLines, gapState: gaps.map((g) => ({ id: g.id, accepted: g.accepted, digest: g.digest })), refused }
 }
 
+/** src/notices/notices.json as text. Its last field is a digest of the rest, which the release check finds in the APK's bundle (apkListProblem). */
 export function render(list) {
   const note = 'GENERATED by scripts/make-notices.mjs from what the app ships (the JS bundle, notices/android.json, the icons). Do not edit: run node scripts/make-notices.mjs.'
   const comps = list.components.map((c) => `    ${JSON.stringify(c)}`).join(',\n')
   const texts = Object.entries(list.texts).map(([k, v]) => `    ${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(',\n')
-  return `{\n  "note": ${JSON.stringify(note)},\n  "components": [\n${comps}\n  ],\n  "texts": {\n${texts}\n  }\n}\n`
+  const body = `{\n  "note": ${JSON.stringify(note)},\n  "components": [\n${comps}\n  ],\n  "texts": {\n${texts}\n  }`
+  return `${body},\n  "digest": ${JSON.stringify(createHash('sha256').update(body).digest('hex'))}\n}\n`
 }
 
 const read = (f) => {
@@ -999,7 +1416,8 @@ const read = (f) => {
 
 /**
  * What the script says about a list, and its exit code: 1 when a file is out of step, a shipped component has no license found or the
- * manifest does not match; with --release (build-release-apk.sh), also while an open item has no person's "allowed" in the manifest.
+ * manifest (or the APK) does not match; with --release (build-release-apk.sh), also while the page's sentence is not yet true for a gap
+ * group not accepted, or for a POM-only component no group holds.
  */
 export function report(list, stale, { check, refresh, release = false }) {
   const counts = {}
@@ -1008,6 +1426,10 @@ export function report(list, stale, { check, refresh, release = false }) {
   if ((list.look ?? []).length > 0) {
     console.error(`\n--- ${list.look.length} component(s) for a person to look at (listed, not judged):`)
     for (const l of list.look) console.error(`---   ${l}`)
+  }
+  if ((list.gaps ?? []).length > 0) {
+    console.error(`\n--- ${list.gaps.length} group(s) the page's sentence is not yet true for (a release refuses each until it is closed or accepted):`)
+    for (const g of list.gaps) console.error(`gap   ${g}`)
   }
   if (list.problems.length > 0) {
     console.error(`\n!!! NO LICENSE FOUND for ${list.problems.length} shipped component(s). They are in the list as "${NOT_FOUND}"; find their license:`)
@@ -1022,17 +1444,21 @@ export function report(list, stale, { check, refresh, release = false }) {
     for (const d of list.drift) console.error(`!!!   ${d}`)
   }
   const refused = release ? (list.refused ?? []) : []
-  if (refused.length > 0) console.error(`\n!!! a release is refused while ${refused.length} open item(s) have no "allowed" from a person in notices/upstream/manifest.json: ${refused.join('; ')}`)
+  if (refused.length > 0) {
+    console.error(`\n!!! A release is refused: the page says "Each component is listed with its license", and that is not yet true for ${refused.length} thing(s). Close each, or accept its group as notices/upstream/FETCHING.md says:`)
+    for (const r of refused) console.error(`refused   ${r}`)
+  }
   if (stale.length > 0) console.error(`out of step with what the app ships: ${stale.join(', ')}. Run: node scripts/make-notices.mjs${refresh ? ' --android' : ''}`)
-  else if (check) console.log('the notices are in step with what the app ships')
-  return stale.length > 0 || list.problems.length > 0 || (list.drift ?? []).length > 0 || refused.length > 0 ? 1 : 0
+  const code = stale.length > 0 || list.problems.length > 0 || (list.drift ?? []).length > 0 || refused.length > 0 ? 1 : 0
+  if (check && code === 0) console.log('the notices are in step with what the app ships')
+  return code
 }
 
 const VALUED = ['--apk', '--out', '--manifest']
 export function main(argv) {
   const check = argv.includes('--check')
   const refresh = argv.includes('--android')
-  // --release: what build-release-apk.sh runs. An open item (no license text could be had) then refuses the release until a person allows it.
+  // --release: what build-release-apk.sh runs. The APK's own list must be this tree's, and every gap group must be closed or accepted.
   const release = argv.includes('--release')
   const value = (name, otherwise) => (argv.includes(name) ? resolve(argv[argv.indexOf(name) + 1] ?? '') : otherwise)
   const apk = value('--apk', join(ROOT, 'android/app/build/outputs/apk/debug/app-debug.apk'))
@@ -1041,6 +1467,10 @@ export function main(argv) {
   const unknown = argv.filter((a, i) => a.startsWith('--') && !['--check', '--android', '--release', ...VALUED].includes(a) && !VALUED.includes(argv[i - 1] ?? ''))
   if (unknown.length > 0) {
     console.error(`make-notices: unknown option(s) ${unknown.join(' ')}`)
+    return 2
+  }
+  if (release && !refresh) {
+    console.error('make-notices: --release reads the APK: give --android too')
     return 2
   }
   let androidText = read(ANDROID_JSON)
@@ -1058,8 +1488,18 @@ export function main(argv) {
   // Without --android the Android half is taken as android.json has it: only if nothing it was made from has changed, and nobody edited it.
   const androidStale = refresh ? [] : androidProblems(androidText)
   // --manifest: another manifest (the tests and scripts/check-notices-refused.sh plant cases with it).
-  const list = build(bundleSources(), JSON.parse(androidText), readManifest(value('--manifest', MANIFEST)))
+  const manifest = readManifest(value('--manifest', MANIFEST))
+  const list = build(bundleSources(), JSON.parse(androidText), manifest)
   const text = render(list)
+  if (refresh) {
+    // The APK read: every file of it in a known set, and (for a release) its own list the one this tree makes.
+    const buf = readFileSync(apk)
+    list.drift.push(...apkFileProblems(zipEntries(buf, rel(apk)).map((e) => e.name), manifest.m, list.components))
+    if (release) {
+      const p = apkListProblem(buf, JSON.parse(text).digest, rel(apk))
+      if (p !== undefined) list.drift.push(p)
+    }
+  }
   if (check) {
     if (text !== read(out)) stale.push(rel(out))
   } else if (text !== read(out)) {
