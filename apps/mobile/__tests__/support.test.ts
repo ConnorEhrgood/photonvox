@@ -119,25 +119,33 @@ describe('noticeLine', () => {
   })
 })
 
-describe('the theme follows the system', () => {
-  test('dark by default and light when the system says light', () => {
+describe('the theme is dark only', () => {
+  test('dark whatever the system says, with the light values kept behind the one switch', () => {
     const rn = jest.requireActual('react-native') as { useColorScheme: () => string }
     const spy = jest.spyOn(rn, 'useColorScheme')
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { useTheme } = require('../src/ui/theme') as typeof import('../src/ui/theme')
-    const probe = (scheme: string | null): boolean => {
+    const { useTheme, themeFor, SCHEME } = require('../src/ui/theme') as typeof import('../src/ui/theme')
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const tokens = require('../src/ui/tokens') as typeof import('../src/ui/tokens')
+    const probe = (scheme: string | null): { dark: boolean; bg: string } => {
       spy.mockReturnValue(scheme as never)
-      let dark = false
+      let seen = { dark: false, bg: '' }
       const React = require('react') as typeof import('react')
       const { create, act } = require('react-test-renderer') as typeof import('react-test-renderer')
       function P(): null {
-        dark = useTheme().dark
+        const t = useTheme()
+        seen = { dark: t.dark, bg: t.bg }
         return null
       }
       act(() => void create(React.createElement(P)))
-      return dark
+      return seen
     }
-    expect([probe('dark'), probe('light'), probe(null)]).toEqual([true, false, true])
+    const dark = { dark: true, bg: tokens.dark.bg }
+    expect([probe('dark'), probe('light'), probe(null)]).toEqual([dark, dark, dark])
+    expect(SCHEME).toBe('dark')
+    // The light theme is ready for the day a product turns it on (theme.ts, SCHEME).
+    expect(themeFor('light')).toMatchObject({ dark: false, bg: tokens.light.bg, text: tokens.light.text })
+    expect(tokens.light.bg).not.toBe(tokens.dark.bg)
     spy.mockRestore()
   })
 })

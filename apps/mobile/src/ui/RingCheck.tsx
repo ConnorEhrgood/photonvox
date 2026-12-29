@@ -7,6 +7,7 @@ import { useHub, useSnapshot } from '../calling/HubProvider'
 import { isLater, isSilent } from '../calling/ring'
 import type { RingProblem } from '../calling/ring'
 import { Banner, Body, Button } from './kit'
+import { space } from './theme'
 
 export function ringText(p: RingProblem, firebase: boolean): { text: string; button: string } {
   switch (p) {
@@ -45,8 +46,8 @@ export function RingCheck({ all = false }: { all?: boolean }): React.JSX.Element
         return (
           <View key={p} style={styles.box}>
             <Banner tone={isSilent(p) ? 'urgent' : 'warn'}>{text}</Banner>
-            {isLater(p) && !all && <Button kind="quiet" label="Not now" onPress={() => void hub.unusedNotNow()} />}
-            <Button kind="quiet" label={button} onPress={() => void hub.fixRing(p).then((ok) => setFailed(ok ? undefined : p))} />
+            {isLater(p) && !all && <Button kind="secondary" label="Not now" onPress={() => void hub.unusedNotNow()} />}
+            <Button kind="secondary" label={button} onPress={() => void hub.fixRing(p).then((ok) => setFailed(ok ? undefined : p))} />
             {failed === p && <Body sub>That didn't work. Open PhotonVox in the phone's settings, under Apps.</Body>}
           </View>
         )
@@ -55,4 +56,4 @@ export function RingCheck({ all = false }: { all?: boolean }): React.JSX.Element
   )
 }
 
-const styles = StyleSheet.create({ box: { gap: 8 } })
+const styles = StyleSheet.create({ box: { gap: space[2] } })

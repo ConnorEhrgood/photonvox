@@ -2,23 +2,32 @@
 // hold, keypad (DTMF), transfer (blind and attended), park, hang up, the timer and the line label. Several calls: tap one to bring it forward.
 
 import React, { useEffect, useState } from 'react'
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import type { CallView } from '@photonvox/calling'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import type { CallView, StateName } from '@photonvox/calling'
 import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
 import { noticeLine } from '../calling/noticeText'
 import { EMERGENCY_TRY_DIALER, emergencyCallText } from '../emergency/notice'
 import type { AudioRoute } from '../native/contract'
-import { Banner, Body, Button, Card } from '../ui/kit'
-import { useTheme } from '../ui/theme'
+import type { IconName } from '../ui/icons'
+import { Banner, Body, Button, Card, Input, Line } from '../ui/kit'
+import { TOUCH, space, useTheme } from '../ui/theme'
 import { STATE_TEXT, clock, outcomeText } from '../ui/text'
 import { Keypad } from './DialerScreen'
 
 const ROUTE_LABEL: Record<AudioRoute, string> = { earpiece: 'Phone', speaker: 'Speaker', bluetooth: 'Bluetooth' }
+const ROUTE_ICON: Record<AudioRoute, IconName> = { earpiece: 'handset', speaker: 'speaker', bluetooth: 'bluetooth' }
+/** The shape that goes with a call's state word: a call on hold is told by its icon and its word, not by a color alone. */
+const stateIcon = (s: StateName): IconName =>
+  s === 'held' || s === 'holding' ? 'held' : s === 'active' ? 'calls' : s === 'ringing_in' ? 'incoming' : s === 'dialing' || s === 'ringing_out' || s === 'early' ? 'outgoing' : s === 'ending' || s === 'ended' ? 'hangup' : 'phone'
 const ACTIVE = new Set(['active', 'holding', 'held', 'resuming', 'transferring', 'parking'])
 
 export const callLabel = (c: CallView): string => (c.remote.name !== undefined && c.remote.name !== '' ? c.remote.name : c.remote.number)
 
-export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.Element {
+/**
+ * `compact` is for a short phone (AppShell, isCompact), as on the dialer: smaller gaps, and the stacked controls (the call grid, the audio
+ * row) and the keypad's keys at 56 dp instead of 64, so Hang up sits no lower on a small phone than before the controls had icons.
+ */
+export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => void; compact?: boolean }): React.JSX.Element {
   const hub = useHub()
   const snap = useSnapshot()
   const t = useTheme()
@@ -46,99 +55,101 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
   // Its own dialer was tried first and failed, or there is none: then PhotonVox is all this device has.
   const tryDialer = emergency !== undefined && !ACTIVE.has(emergency.state) && emergency.state !== 'ending' && snap.hasPhone && !snap.dialerFailedCalls.includes(emergency.id)
   const line = snap.line !== undefined ? `${snap.line.name !== '' ? snap.line.name : snap.line.user}${snap.line.extension !== '' ? `, ext. ${snap.line.extension}` : ''}` : ''
+  const card = compact ? styles.cardCompact : undefined
+  const cell = [styles.cell, compact ? styles.controlCompact : null]
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.scroll, compact ? styles.scrollCompact : null]} keyboardShouldPersistTaps="handled">
       {urgent.map((u) => (
         <Banner key={u.text} tone="urgent">{u.text}</Banner>
       ))}
       {emergency !== undefined && <Banner tone="urgent">{emergencyCallText(snap.emergencyAddress, snap.dialerFailedCalls.includes(emergency.id))}</Banner>}
       {tryDialer && (
-        <Card>
+        <Card style={card}>
           <Body>{EMERGENCY_TRY_DIALER}</Body>
-          <Button kind="danger" label="Open this phone's dialer" onPress={() => void hub.openPhone(emergency.remote.number).then((o) => setMessage(outcomeText(o)))} />
+          <Button kind="danger" icon="phone" label="Open this phone's dialer" onPress={() => void hub.openPhone(emergency.remote.number).then((o) => setMessage(outcomeText(o)))} />
         </Card>
       )}
       {ringing.map((c) => (
-        <Card key={c.id}>
-          <Text style={[styles.small, { color: t.sub }]}>{calls.length > 1 ? 'Call waiting' : 'Incoming call'}</Text>
+        <Card key={c.id} edge="info" style={card}>
+          <Line icon="incoming" sub iconColor={t.sevInfo} size={14}>{calls.length > 1 ? 'Call waiting' : 'Incoming call'}</Line>
           <Text style={[styles.big, { color: t.text }]}>{callLabel(c)}</Text>
           {c.remote.name !== undefined && c.remote.name !== '' && <Body sub>{c.remote.number}</Body>}
           <View style={styles.row}>
-            <Button kind="danger" label="Decline" style={styles.flex} onPress={() => hub.decline(c.id)} />
-            <Button kind="ok" label="Answer" style={styles.flex} onPress={() => hub.answer(c.id)} />
+            <Button kind="danger" icon="hangup" label="Decline" style={styles.flex} onPress={() => hub.decline(c.id)} />
+            <Button kind="call" icon="phone" label="Answer" style={styles.flex} onPress={() => hub.answer(c.id)} />
           </View>
         </Card>
       ))}
 
       {focus !== undefined && (
-        <Card>
-          {line !== '' && <Text style={[styles.small, { color: t.sub }]}>{`Line: ${line}`}</Text>}
+        <Card style={card}>
+          {line !== '' && <Text style={[styles.small, { color: t.textDim }]}>{`Line: ${line}`}</Text>}
           <Text accessibilityRole="header" style={[styles.big, { color: t.text }]}>{callLabel(focus)}</Text>
           {focus.remote.name !== undefined && focus.remote.name !== '' && <Body sub>{focus.remote.number}</Body>}
-          <Text style={[styles.status, { color: focus.state === 'held' ? t.warn : t.sub }]}>
+          <Line icon={stateIcon(focus.state)} sub={focus.state !== 'held'} iconColor={focus.state === 'held' ? t.sevWarning : undefined} size={18}>
             {STATE_TEXT[focus.state]}
             {ACTIVE.has(focus.state) && snap.times[focus.id]?.answeredAt !== undefined ? `  ${clock(now - (snap.times[focus.id]?.answeredAt ?? now))}` : ''}
             {focus.emergency ? '  (emergency)' : ''}
-          </Text>
+          </Line>
           {snap.tone === 'ringback' && focus.state !== 'active' && focus.direction === 'out' && <Body sub>Ringing the other end.</Body>}
           {snap.notices[focus.id] !== undefined && !noticeLine(snap.notices[focus.id] as never).urgent && <Banner tone="warn">{noticeLine(snap.notices[focus.id] as never).text}</Banner>}
           {message !== '' && <Banner tone="info">{message}</Banner>}
 
           <View style={styles.grid}>
-            <Button label={focus.muted ? 'Unmute' : 'Mute'} kind="quiet" selected={focus.muted} style={styles.cell} onPress={() => hub.setMuted(focus.id, !focus.muted)} />
+            <Button label={focus.muted ? 'Unmute' : 'Mute'} icon={focus.muted ? 'micOff' : 'mic'} stack kind="secondary" selected={focus.muted} style={cell} onPress={() => hub.setMuted(focus.id, !focus.muted)} />
             <Button
               label={focus.state === 'held' ? 'Resume' : 'Hold'}
-              kind="quiet"
-              style={styles.cell}
+              icon={focus.state === 'held' ? 'resume' : 'hold'}
+              stack
+              kind="secondary"
+              style={cell}
               disabled={!(focus.state === 'active' || focus.state === 'held')}
               onPress={() => (focus.state === 'held' ? hub.resume(focus.id) : hub.hold(focus.id))}
             />
-            <Button label="Keypad" kind="quiet" selected={pad} style={styles.cell} onPress={() => setPad((p) => !p)} />
-            {!focus.emergency && <Button label="Transfer" kind="quiet" selected={transfer} style={styles.cell} onPress={() => setTransfer((p) => !p)} />}
+            <Button label="Keypad" icon="numbers" stack kind="secondary" selected={pad} style={cell} onPress={() => setPad((p) => !p)} />
+            {!focus.emergency && <Button label="Transfer" icon="transfer" stack kind="secondary" selected={transfer} style={cell} onPress={() => setTransfer((p) => !p)} />}
             {!focus.emergency && (
               <Button
                 label="Park"
-                kind="quiet"
-                style={styles.cell}
+                icon="park"
+                stack
+                kind="secondary"
+                style={cell}
                 disabled={focus.state !== 'active'}
                 onPress={() => {
                   if (!hub.park(focus.id)) setMessage("The call can't be parked now.")
                 }}
               />
             )}
-            <Button label="Add call" kind="quiet" style={styles.cell} onPress={onAddCall} />
+            <Button label="Add call" icon="addCall" stack kind="secondary" style={cell} onPress={onAddCall} />
           </View>
 
+          {/* The route in use shows a check in place of its icon, as well as the soft accent: not a color alone. */}
           <View style={styles.row} accessibilityLabel="Audio">
             {snap.audio.available.map((r) => (
               <Button
                 key={r}
                 label={ROUTE_LABEL[r]}
-                kind="quiet"
+                icon={snap.audio.current === r ? 'check' : ROUTE_ICON[r]}
+                stack
+                kind="secondary"
                 selected={snap.audio.current === r}
-                style={styles.flex}
+                style={[styles.flex, compact ? styles.controlCompact : null]}
                 onPress={() => void hub.setAudioRoute(r).then((ok) => setMessage(ok ? '' : `${ROUTE_LABEL[r]} isn't available.`))}
               />
             ))}
           </View>
 
-          {pad && <Keypad onKey={(k) => hub.dtmf(focus.id, k)} />}
+          {pad && <Keypad compact={compact} onKey={(k) => hub.dtmf(focus.id, k)} />}
 
           {transfer && !focus.emergency && (
             <View style={styles.panel}>
-              <TextInput
-                accessibilityLabel="Transfer to"
-                style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.bg }]}
-                value={to}
-                onChangeText={setTo}
-                placeholder="Transfer to (extension or number)"
-                placeholderTextColor={t.sub}
-                keyboardType="phone-pad"
-              />
+              <Input accessibilityLabel="Transfer to" value={to} onChangeText={setTo} placeholder="Transfer to (extension or number)" keyboardType="phone-pad" />
               <View style={styles.row}>
                 <Button
                   label="Transfer now"
+                  icon="transfer"
                   style={styles.flex}
                   disabled={to.trim() === ''}
                   onPress={() =>
@@ -150,7 +161,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
                 />
                 <Button
                   label="Ask first"
-                  kind="quiet"
+                  kind="secondary"
                   style={styles.flex}
                   disabled={to.trim() === ''}
                   onPress={() =>
@@ -183,7 +194,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
                 />
                 <Button
                   label="Cancel"
-                  kind="quiet"
+                  kind="secondary"
                   style={styles.flex}
                   onPress={() => {
                     const original = snap.consults[focus.id] as string
@@ -196,17 +207,17 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
             </View>
           )}
 
-          <Button kind="danger" label="Hang up" onPress={() => hub.hangup(focus.id)} />
+          <Button kind="danger" icon="hangup" label="Hang up" onPress={() => hub.hangup(focus.id)} />
         </Card>
       )}
 
       {others.length > 1 && (
-        <Card>
-          <Text style={[styles.small, { color: t.sub }]}>Other calls</Text>
+        <Card style={card}>
+          <Text style={[styles.small, { color: t.textDim }]}>Other calls</Text>
           {others
             .filter((c) => c.id !== focus?.id)
             .map((c) => (
-              <Button key={c.id} kind="quiet" label={`${callLabel(c)}: ${STATE_TEXT[c.state]}`} onPress={() => setPicked(c.id)} />
+              <Button key={c.id} kind="secondary" icon={stateIcon(c.state)} label={`${callLabel(c)}: ${STATE_TEXT[c.state]}`} onPress={() => setPicked(c.id)} />
             ))}
         </Card>
       )}
@@ -215,14 +226,17 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, gap: 14 },
+  scroll: { padding: space[4], gap: space[4] },
+  scrollCompact: { paddingVertical: space[2], gap: space[2] },
+  cardCompact: { gap: space[2] },
   big: { fontSize: 30, fontWeight: '700' },
-  small: { fontSize: 13 },
-  status: { fontSize: 18 },
-  row: { flexDirection: 'row', gap: 10 },
+  small: { fontSize: 14 },
+  row: { flexDirection: 'row', gap: space[2] },
   flex: { flex: 1 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  cell: { width: '31%' },
-  panel: { gap: 10 },
-  input: { borderWidth: 1, borderRadius: 12, padding: 12, fontSize: 18, minHeight: 56 },
+  // Three to a row, from edge to edge of the card, so the grid lines up with the rows under it.
+  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: space[2], justifyContent: 'space-between' },
+  cell: { width: '31.8%', minHeight: 64 },
+  // 56 dp (the touch size) instead of the 64 the icon and the word make with the usual padding, as the tabs have it on a short phone.
+  controlCompact: { minHeight: TOUCH, paddingVertical: space[1] },
+  panel: { gap: space[3] },
 })

@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+// The app's design tokens, made from the repo's copy of the Photon tokens (web/src/tokens.css, vendored from photon-ui). Nobody types a
+// color into the app: this script writes src/ui/tokens.ts, and __tests__/tokens.test.ts fails when the two are out of step.
+//
+//   node scripts/make-tokens.mjs           write src/ui/tokens.ts
+//   node scripts/make-tokens.mjs --check   write nothing; exit 1 when the file is not what this script would write
+//
+// What it reads: every color token (a hex value) of the dark block (:root) and of the light block (:root[data-theme="light"]), the radius
+// tokens (px) and the space tokens (rem; 1 rem is 16 dp on a phone, so --space-4 is 16).
+//
+// --accent-soft is a color-mix: `color-mix(in srgb, var(--accent) 16%, transparent)`. Mixing a color with `transparent` in srgb keeps the
+// color and scales its alpha, so the result is the accent at 16% alpha: #rrggbb plus the alpha byte round(0.16 * 255) = 0x29. React Native
+// reads #rrggbbaa. Any other color-mix form stops this script: a new kind of value needs a person to look.
+//
+// Type, shadow and motion tokens are not taken over: phone type sizes and touch sizes are the app's own (see docs/A3-ANDROID.md, "The look").
+
+import { readFileSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+export const CSS = resolve(here, '../../../web/src/tokens.css')
+export const OUT = resolve(here, '../src/ui/tokens.ts')
+
+const fail = (m) => {
+  throw new Error(`make-tokens: ${m}`)
+}
+
+/** `--accent-strong` becomes `accentStrong`. */
+export const camel = (name) => name.replace(/^--/u, '').replace(/-([a-z0-9])/gu, (_, c) => c.toUpperCase())
+
+/** The declarations of one block: `selector {` up to its closing brace at the start of a line. */
+export function block(css, selector) {
+  const start = css.indexOf(`${selector} {`)
+  if (start < 0) fail(`no "${selector} {" block in tokens.css`)
+  const end = css.indexOf('\n}', start)
+  if (end < 0) fail(`the "${selector}" block has no end`)
+  const body = css.slice(start, end).replace(/\/\*[\s\S]*?\*\//gu, '')
+  return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/gu)].map((m) => [m[1], m[2].trim()]))
+}
+
+/** `#fff` and `#FFFFFF` both become `#ffffff`. */
+export function hex(value, name) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(value)
+  if (m === null) fail(`${name}: "${value}" is not a hex color`)
+  const h = m[1].toLowerCase()
+  return `#${h.length === 3 ? [...h].map((c) => c + c).join('') : h}`
+}
+
+const MIX = /^color-mix\(in srgb,\s*var\((--[\w-]+)\)\s+(\d+(?:\.\d+)?)%,\s*transparent\)$/u
+
+/** One theme's colors: every token whose value is a hex color, and the color-mix ones worked out against this theme. */
+export function colors(vars) {
+  const out = {}
+  for (const [name, value] of Object.entries(vars)) {
+    if (value.startsWith('#')) out[camel(name)] = hex(value, name)
+  }
+  for (const [name, value] of Object.entries(vars)) {
+    if (!value.startsWith('color-mix(')) continue
+    const m = MIX.exec(value)
+    if (m === null) fail(`${name}: this script only knows "color-mix(in srgb, var(--x) N%, transparent)", not "${value}"`)
+    const base = out[camel(m[1])]
+    if (base === undefined) fail(`${name}: ${m[1]} is not a color token`)
+    const alpha = Math.round((Number(m[2]) / 100) * 255)
+    out[camel(name)] = `${base}${alpha.toString(16).padStart(2, '0')}`
+  }
+  return out
+}
+
+const numbers = (vars, prefix, unit, scale) =>
+  Object.fromEntries(
+    Object.entries(vars)
+      .filter(([name]) => name === prefix || name.startsWith(`${prefix}-`))
+      .map(([name, value]) => {
+        if (!value.endsWith(unit) || Number.isNaN(Number(value.slice(0, -unit.length)))) fail(`${name}: "${value}" is not a number of ${unit}`)
+        return [name, Number(value.slice(0, -unit.length)) * scale]
+      }),
+  )
+
+export function read(css) {
+  const root = block(css, ':root')
+  const lightVars = { ...root, ...block(css, ':root[data-theme="light"]') }
+  const radius = Object.fromEntries(Object.entries(numbers(root, '--radius', 'px', 1)).map(([n, v]) => [n === '--radius' ? 'md' : camel(n.replace('--radius-', '--')), v]))
+  const space = Object.fromEntries(Object.entries(numbers(root, '--space', 'rem', 16)).map(([n, v]) => [n.replace('--space-', ''), v]))
+  const dark = colors(root)
+  const light = colors(lightVars)
+  for (const [what, o] of [['color', dark], ['radius', radius], ['space', space]]) if (Object.keys(o).length === 0) fail(`no ${what} tokens found`)
+  return { dark, light, radius, space }
+}
+
+const object = (o, quote) =>
+  Object.entries(o)
+    .map(([k, v]) => `  ${/^([a-z_$][\w$]*|\d+)$/iu.test(k) ? k : `'${k}'`}: ${quote ? `'${v}'` : v},`)
+    .join('\n')
+
+export function render(css) {
+  const t = read(css)
+  return `// GENERATED by scripts/make-tokens.mjs from web/src/tokens.css (the repo's copy of the Photon tokens). Do not edit: change the tokens in
+// photon-ui, sync the copy, and run \`node scripts/make-tokens.mjs\`. __tests__/tokens.test.ts fails when this file is out of step.
+//
+// accentSoft is the CSS's \`color-mix(in srgb, var(--accent) 16%, transparent)\`: the accent with the alpha byte round(0.16 * 255).
+// This is the one file under src/ that may hold a color literal (__tests__/tokens.test.ts scans the rest).
+
+/** The product's colors: dark. */
+export const dark = {
+${object(t.dark, true)}
+} as const
+
+/** The light theme's values. No Photon product turns it on; src/ui/theme.ts holds the one switch. */
+export const light = {
+${object(t.light, true)}
+} as const
+
+/** Corner radius, dp (--radius is md). */
+export const radius = {
+${object(t.radius, false)}
+} as const
+
+/** The 4 dp grid (--space-1 to --space-6; 1 rem is 16 dp). */
+export const space = {
+${object(t.space, false)}
+} as const
+
+export type Tokens = { readonly [K in keyof typeof dark]: string }
+`
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const text = render(readFileSync(CSS, 'utf8'))
+  if (process.argv.includes('--check')) {
+    let now = ''
+    try {
+      now = readFileSync(OUT, 'utf8')
+    } catch {
+      now = ''
+    }
+    if (now !== text) {
+      console.error('src/ui/tokens.ts is out of step with web/src/tokens.css. Run: node scripts/make-tokens.mjs')
+      process.exit(1)
+    }
+    console.log('src/ui/tokens.ts is in step with web/src/tokens.css')
+  } else {
+    writeFileSync(OUT, text)
+    console.log(`wrote ${OUT}`)
+  }
+}

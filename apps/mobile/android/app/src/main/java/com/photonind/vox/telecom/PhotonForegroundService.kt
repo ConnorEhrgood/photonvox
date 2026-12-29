@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.photonind.vox.MainActivity
+import com.photonind.vox.R
 import com.photonind.vox.push.PhotonHeadlessService
 
 /**
@@ -90,7 +91,8 @@ open class PhotonForegroundService : Service() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
     return Notification.Builder(this, CHANNEL)
-      .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+      .setSmallIcon(R.drawable.ic_stat_pv_connected)
+      .setColor(getColor(R.color.photon_brand))
       .setContentTitle(title)
       .setContentText(text)
       .setOngoing(true)

@@ -17,9 +17,16 @@ const section = (name: ModuleName): string => {
   return DOC.slice(start, next === -1 ? undefined : next).replace(/\s+/g, ' ')
 }
 
+/** The doc's line budget. Section 7 states it to the next lane: raise both together. */
+const CAP = 485
+
 describe('docs/A3-ANDROID.md', () => {
-  test('is at most 470 lines', () => {
-    expect(DOC.split('\n').length).toBeLessThanOrEqual(470)
+  test(`is at most ${CAP} lines`, () => {
+    expect(DOC.split('\n').length).toBeLessThanOrEqual(CAP)
+  })
+
+  test('states the budget this test holds it to', () => {
+    expect(DOC.match(/stays at most \d+ lines/gu)).toEqual([`stays at most ${CAP} lines`])
   })
 
   test.each(NAMES)('%s: every method, every event and every Kotlin signature is stated', (name) => {

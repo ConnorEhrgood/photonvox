@@ -1,6 +1,7 @@
 package com.photonind.vox
 
 import android.app.Application
+import androidx.appcompat.app.AppCompatDelegate
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
@@ -26,6 +27,9 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // The app is dark only (res/values/styles.xml). Night mode stays on whatever the phone's setting, so React Native gives the navigation
+    // bar light icons and every system-drawn part (a dialog, a text menu) is dark too.
+    AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
     loadReactNative(this)
   }
 }

@@ -7,6 +7,7 @@ import { useHub, useSnapshot } from '../calling/HubProvider'
 import type { DialOutcome } from '../calling/hub'
 import { emergencyFailedText } from '../emergency/notice'
 import { Banner, Body, Button } from '../ui/kit'
+import { space } from '../ui/theme'
 import { outcomeText } from '../ui/text'
 
 export function EmergencyFailedBanner(): React.JSX.Element | null {
@@ -19,13 +20,20 @@ export function EmergencyFailedBanner(): React.JSX.Element | null {
     <View testID="emergency-failed" style={styles.box}>
       <Banner tone="urgent">{emergencyFailedText(failed.number, hasPhone)}</Banner>
       <View style={styles.row}>
-        {hasPhone && <Button kind="danger" label="Open this phone's dialer" style={styles.flex} onPress={() => void hub.openPhone(failed.number).then(said)} />}
+        {hasPhone && <Button kind="danger" icon="phone" label="Open this phone's dialer" style={styles.wide} onPress={() => void hub.openPhone(failed.number).then(said)} />}
         <Button kind="danger" label={`Call ${failed.number} again`} style={styles.flex} onPress={() => void hub.dial(failed.number).then(said)} />
-        <Button kind="quiet" label="Dismiss" onPress={() => hub.dismissEmergencyFailed()} />
+        <Button kind="secondary" label="Dismiss" onPress={() => hub.dismissEmergencyFailed()} />
       </View>
       {message !== '' && <Body sub>{message}</Body>}
     </View>
   )
 }
 
-const styles = StyleSheet.create({ box: { padding: 16, gap: 8 }, row: { flexDirection: 'row', gap: 10 }, flex: { flex: 1 } })
+// The way out that works without PhotonVox has a line of its own. The row under it wraps: on a narrow phone, or with large type, a button
+// moves to its own line instead of squeezing its words.
+const styles = StyleSheet.create({
+  box: { padding: space[4], gap: space[2] },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: space[2] },
+  wide: { flexBasis: '100%' },
+  flex: { flexGrow: 1, flexBasis: 150 },
+})

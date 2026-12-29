@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import com.photonind.vox.MainActivity
+import com.photonind.vox.R
 
 /**
  * The trace a call leaves when nobody took it here (December audit, APP-12): a quiet notification, one per call, that opens the app. It says "Missed
@@ -37,7 +38,8 @@ class MissedCalls(private val context: Context) {
       nm.notify(
         info.callId, ID,
         Notification.Builder(context, CHANNEL)
-          .setSmallIcon(android.R.drawable.sym_call_missed)
+          .setSmallIcon(R.drawable.ic_stat_pv_missed)
+          .setColor(context.getColor(R.color.photon_brand))
           .setContentTitle(if (certain) "Missed call from $who" else "Call from $who")
           .setContentText(if (certain) (if (number == who || number.isEmpty()) "PhotonVox" else number) else "It is no longer ringing.")
           .setCategory(Notification.CATEGORY_MISSED_CALL)

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.photonind.vox.MainActivity
+import com.photonind.vox.R
 import com.photonind.vox.secure.Pairing
 
 /**
@@ -71,7 +72,7 @@ object StayConnected {
     )
     nm.notify(
       NOTIFICATION_ID,
-      Notification.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_error).setContentTitle("PhotonVox isn't connected")
+      Notification.Builder(ctx, CHANNEL).setSmallIcon(R.drawable.ic_stat_pv_disconnected).setColor(ctx.getColor(R.color.photon_brand)).setContentTitle("PhotonVox isn't connected")
         .setContentText("Open it so that calls ring on this phone.").setAutoCancel(true).setContentIntent(open).build(),
     )
   }

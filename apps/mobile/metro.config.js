@@ -6,6 +6,10 @@ const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 // importing it is a bundling error rather than a crash on the phone.
 const callingSrc = path.resolve(__dirname, '../../packages/calling/src');
 
+// preview/ is the browser look at the screens (docs/A3-ANDROID.md, "The look"): its own package with its own React. Never part of the app's bundle.
+const defaults = getDefaultConfig(__dirname);
+const preview = new RegExp(`^${path.resolve(__dirname, 'preview').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/.*$`);
+
 /**
  * Metro configuration
  * https://reactnative.dev/docs/metro
@@ -15,6 +19,7 @@ const callingSrc = path.resolve(__dirname, '../../packages/calling/src');
 const config = {
   watchFolders: [callingSrc],
   resolver: {
+    blockList: [].concat(defaults.resolver.blockList ?? [], preview),
     // The calling sources sit outside this folder: Babel's helpers (@babel/runtime) are resolved from here.
     nodeModulesPaths: [path.resolve(__dirname, 'node_modules')],
     resolveRequest: (context, moduleName, platform) => {
@@ -26,4 +31,4 @@ const config = {
   },
 };
 
-module.exports = mergeConfig(getDefaultConfig(__dirname), config);
+module.exports = mergeConfig(defaults, config);

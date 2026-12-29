@@ -32,8 +32,8 @@ state with an FCM high-priority data message (decision 22), the gateway's push p
 build all of it inert: `PVPush.getToken()` answers `null`, nothing is emitted, nothing throws. Dropping the file in and rebuilding switches
 it on; no code changes. The gateway and vox-api side is built (lane G, [A3-PUSH.md](A3-PUSH.md)); its message is under PVPush below.
 
-**Not in the demo:** PhotonID sign-in (PKCE, app link), voicemail, history sync, contacts, branding, the 911 location work of A4 part 2, the
-release-build checks, the Play listing.
+**Not in the demo:** PhotonID sign-in (PKCE, app link), voicemail, history sync, contacts, a resale partner's brand in the app (prepared
+only: section 11, "The look"), the 911 location work of A4 part 2, the release-build checks, the Play listing.
 
 ## 2. Layout
 
@@ -43,7 +43,7 @@ apps/mobile/
   tsconfig.json                       strict; paths: '@photonvox/calling' -> ../../packages/calling/src/core/index.ts
   metro.config.js, jest.config.js     the same alias; Metro watches packages/calling/src; '/web' is deliberately not aliased
   App.tsx, index.js                   the app: native bundle -> CallingHub -> screens (lane J, section 11)
-  src/calling, media, pairing, ui     the hub over the engine, the react-native-webrtc adapter, pairing, shared UI
+  src/calling, media, pairing, ui     the hub over the engine, the react-native-webrtc adapter, pairing, shared UI (kit, tokens, icons, brand: section 11)
   src/config.ts                       build defaults (BuildConfig) overridden by developer settings (PVSecureStore)
   src/selftest.ts, src/screens/       the module self test (Settings > Run diagnostics); the screens
   src/native/                         THE CONTRACT: contract.ts, events.ts, registry.ts, fakes.ts, adapters.ts, index.ts
@@ -229,7 +229,7 @@ There is no emulator and no `/dev/kvm` here: nothing runs on a device until Conn
 | Layer | What | Where |
 |---|---|---|
 | Types | `tsc --noEmit`, strict, over the app and the calling core | `npm run typecheck` |
-| Jest | the fakes (`fakes.ts`: every module, with WebCrypto signing), `adapters.ts` (key maker, key store, transport, `routeDeviceState`), config, `App` over the fakes and over `stubNative()` (every module says `not_implemented`, the app still renders), and **contract-drift**: contract.ts against the Kotlin sources (module names, `@ReactMethod` names and `Promise` argument, events, registration) and against this file | `npm test` |
+| Jest | the fakes (`fakes.ts`: every module, with WebCrypto signing), `adapters.ts` (key maker, key store, transport, `routeDeviceState`), config, `App` over the fakes and over `stubNative()` (every module says `not_implemented`, the app still renders), **contract-drift**: contract.ts against the Kotlin sources (module names, `@ReactMethod` names and `Promise` argument, events, registration) and against this file, and **the look** (section 11: tokens in step, no typed color, contrast, every icon beside a word, the brand row) | `npm test` |
 | JVM | Gradle `testDebugUnitTest`: JUnit for the pure logic, Robolectric for the glue, a TLS WebSocket server for PVSocket (section 9), the emergency-label and ringback rules | `android/app/src/test/` |
 | Build | `assembleDebug`: Kotlin compiles, manifests merge, the Metro bundle is built and compiled by Hermes, the APK packs | `make test-mobile` |
 | Not provable here | a call on a phone, Telecom, the Keystore's StrongBox path, pinning against the real gateway, push | GATE A3 on real devices (BUILD-GUIDE A3 "Done when") |
@@ -268,7 +268,7 @@ The code lives in `src/auth/` (PKCE, discovery, the code exchange, the line sear
 
 ## 7. Rules for every lane
 
-This file stays at most 470 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
+This file stays at most 485 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
 `packages/calling`; never log or display a key, signature, token or code; 911 is never delayed, refused or sent over ACTION_CALL (`route()`
 decides, `openDialer` hands off); every new native method goes into contract.ts, the Kotlin stub, `fakes.ts` and this file together.
 
@@ -407,18 +407,32 @@ PVSecureStore (SECURE_KEYS), the device record `device:<tenant>:<user>` (alias),
 Sign out, a gateway `signed_out` (4410) and a lost key wipe: every call ended, Telecom told, session stopped, `deleteKey`, the record, `PVSecureStore.clear()`,
 `PVForeground.stop()`. 4401 is never a wipe ("not recognized", Try again); 4409 offers "Use it here".
 
-**System bars.** The app draws edge to edge (`edgeToEdgeEnabled`, and Android 15+ enforces it). React Native's `SafeAreaView` is a plain View on
-Android, so `react-native-safe-area-context` (below) measures the insets and `AppShell` applies them: the frame pads the status bar and cutout at
-the top and the sides; the tab bar adds the navigation bar's height to its own padding; the screens without a tab bar (call, Pair) pad the bottom
-instead. The screens carry no status-bar padding of their own. Jest checks the padding with injected metrics; how it looks on a 3-button or gesture
-phone is for the phone.
+**System bars.** The app draws edge to edge (`edgeToEdgeEnabled`, and Android 15+ enforces it). React Native's `SafeAreaView` is a plain View on Android, so `react-native-safe-area-context` (below) measures the insets and `AppShell` applies them: the
+frame pads the status bar and cutout at the top and the sides; the tab bar adds the navigation bar's height to its own padding; the screens without a tab bar (call, Pair) pad the bottom instead. The screens carry no status-bar padding of their own;
+on the tabs the status bar's area takes the brand row's surface. Both bars stay transparent with light icons whatever the system's theme (a dark AppCompat theme, night mode forced in `MainApplication`, `enforceNavigationBarContrast` off: no veil
+behind a three-button bar; only on Android 8 and 9 React Native paints the navigation bar a translucent dark itself), and the launch window is `--bg` with the launcher's picture (`launch_screen.xml`; Android 12+: `values-v31`). Jest checks the padding with injected metrics; how all of it looks on a 3-button or gesture phone is for the
+phone.
 
-**Screens** (system light/dark, 56 dp targets): Pair (+ an emergency button that only opens the dialer); Dialer (keypad, number field, parked-call
-picker); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up,
-timer, line label, the engine's notices, urgent ones for emergency calls); Recents (the last 100 calls, call back); People (presence by
-extension: names need a PhotonID token the device does not have); Settings (account, Stay connected, microphone, server fields, version, diagnostics,
-sign out). Paste is the text field's long-press (no clipboard module). **Stay connected** (after an update or restart: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md) section 4): `PVForeground.start/stop`; the client stays up in the
-background (otherwise it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
+**Screens** (dark only, 56 dp targets; "The look" below): Pair (the large Photon heading; + an emergency button that only opens the dialer); four tabs in a bottom bar (an icon over its word, the current one a soft accent pill), each under the same
+brand row: Dialer (keypad, number field, parked-call picker), Recents (the last 100 calls, call back), People (presence by extension: names need a PhotonID token the device does not have) and Settings (account, Stay connected, microphone, server
+fields, version, diagnostics, sign out); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up, timer, line label, the engine's notices, urgent ones for emergency calls)
+and the 911 notice, both without a brand row. Under 712 dp of height inside the bars (`ROOMY_HEIGHT`, `AppShell`) the tabs go compact (smaller gaps, a 56 dp field and keys; never a smaller target or type), so Call needs no scrolling on a 360x640
+phone; the call screen too (smaller gaps, its stacked controls and keys at 56 dp), so Hang up sits no lower there than before the icons. Paste is the text field's long-press (no clipboard module). **Stay connected** (after an update or restart: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md) section 4): `PVForeground.start/stop`; the client stays up in the background (otherwise
+it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
+
+**The look** (2026-12-28): the Photon design guide (photon-ui `DESIGN.md`), dark only: `SCHEME` in `src/ui/theme.ts` is the one switch (the light values stay in the generated tokens; the Android side is `res/values/styles.xml` and `MainApplication`).
+*Tokens:* `node scripts/make-tokens.mjs` writes `src/ui/tokens.ts` from `web/src/tokens.css` (`--accent-soft`, a `color-mix`, becomes the accent at 16% alpha); `tokens.test.ts` fails when the two differ, when a color is typed anywhere else (`src/`,
+Kotlin, `res/`) and when a text or edge pair of the kit (`src/ui/kit.tsx`) is under 4.5:1 or 3:1. Filled buttons are `--accent-strong` or `--danger-strong` under white; Call and Answer are the page's dark on `--sev-ok` (the tokens have no `--on-ok`).
+A status is a word or a shape with its color, never the color alone.
+*Icons:* Material Design Icons, only the paths in use (`src/ui/icons.ts`; license: `apps/mobile/NOTICE`), each beside its word and hidden from the screen reader (`icons.test.tsx`). `scripts/make-icons.mjs` (its header says how to run it) draws every
+picture: the PNGs `<Icon>` tints (React Native has no SVG; no native code added), the notification icons (`ic_stat_pv_*`, their color `--brand`), the launch picture, the launcher icon and the reviewer's sheet `preview/icons-preview.png`. The launcher
+icon is the suite's icon family (photon-ui `DESIGN.md`, "App icons"), drawn from the copy `scripts/photon-app-icons.mjs` (never edited here). To pick up a change there: in a photon-ui checkout
+`node scripts/app-icons.mjs --copy-to <this-repo>/apps/mobile/scripts`, then `node scripts/make-icons.mjs` here, and commit what changed; a test fails while the pictures and what they were drawn from are out of step.
+*Preview:* `apps/mobile/preview` (own `package.json`; `npm ci`, then `node shots.mjs --out=<dir>`; options in the script's header) draws every screen over the fakes in Chromium and writes an `INDEX.txt` with the dialer's measurements. It is a look,
+not a proof of how Android draws: the launcher icon, the launch screen, the bars and the notifications need a phone.
+*A brand inside the app (prepared, not in use):* `src/ui/brand.ts` alone says which mark and name the tabs' brand row shows (`useBrand()`: the Photon ring and "PhotonVox"); `Brand` draws a mark of any ratio, and tests fail if a screen draws the ring,
+the name or the brand yellow itself. It is for a resale partner's brand one day (the partner who sold the service), never a customer's own. Nothing can set one: no setting, no server field, no partner's accent color, and where a brand would come from
+is not decided. The launcher icon, the app's name, the launch screen, the notifications, Pair's heading and every sentence that names the app stay Photon.
 
 **Dependencies added** (versions at least two weeks old): `@testing-library/react-native` 13.3.3 (dev; 14 needs a new renderer package) and
 `@react-native-community/netinfo` 12.0.1 (a native module, autolinked; its absence only slows network-change detection) and

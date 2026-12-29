@@ -1,9 +1,32 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Base application theme. -->
-    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+    <!--
+      The app is dark only, like every Photon product (docs/A3-ANDROID.md, "The look"). So the parent is the dark AppCompat theme, not
+      DayNight, and MainApplication keeps night mode on: React Native picks the navigation bar's icon color from it.
+
+      The colors are the Photon tokens (values/photon_colors.xml, written by scripts/make-icons.mjs). The window is the page color before
+      the first frame, so there is no white flash; the bars' icons are light. React Native draws edge to edge: the status bar is clear,
+      and so is the navigation bar from Android 10. On Android 8 and 9 React Native paints the navigation bar itself: a translucent dark
+      gray because night mode is on (a light one if it were off; WindowUtil.kt, enableEdgeToEdge). The screens paint what is behind the
+      bars (src/AppShell.tsx).
+    -->
+    <style name="AppTheme.Base" parent="Theme.AppCompat.NoActionBar">
         <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
+        <item name="android:colorBackground">@color/photon_background</item>
+        <item name="android:statusBarColor">@color/photon_background</item>
+        <item name="android:navigationBarColor">@color/photon_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
+        <!-- No gray veil over the three-button bar: the tab bar's own surface is behind it, and the buttons stay light. -->
+        <item name="android:enforceNavigationBarContrast" tools:targetApi="q">false</item>
+        <!-- The cursor, the selection handles and a switch that is on. -->
+        <item name="colorPrimary">@color/photon_accent</item>
+        <item name="colorAccent">@color/photon_accent</item>
+    </style>
+
+    <!-- Before Android 12 the launch screen is the window itself: the launch picture on the page color (drawable/launch_screen.xml). -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
     </style>
 
 </resources>

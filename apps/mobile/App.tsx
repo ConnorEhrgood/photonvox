@@ -10,6 +10,7 @@ import { createHub } from './src/calling/createHub'
 import { sharedApp } from './src/calling/shared'
 import type { CallingHub } from './src/calling/hub'
 import type { NativeBundle } from './src/native'
+import { space, useTheme } from './src/ui/theme'
 
 export const APP_NAME = 'PhotonVox'
 
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export default function App({ bundle, hub }: Props): React.JSX.Element {
+  const t = useTheme()
   const made = useMemo<{ bundle: NativeBundle; hub: CallingHub } | { error: string }>(() => {
     try {
       if (bundle === undefined && hub === undefined) return sharedApp() // the runtime's one hub, which a pushed call's headless task shares
@@ -33,9 +35,9 @@ export default function App({ bundle, hub }: Props): React.JSX.Element {
 
   if ('error' in made) {
     return (
-      <View style={styles.error}>
-        <Text style={styles.title}>{APP_NAME}</Text>
-        <Text style={styles.message}>{made.error}</Text>
+      <View style={[styles.error, { backgroundColor: t.bg }]}>
+        <Text style={[styles.title, { color: t.text }]}>{APP_NAME}</Text>
+        <Text style={[styles.message, { color: t.danger }]}>{made.error}</Text>
       </View>
     )
   }
@@ -49,7 +51,7 @@ export default function App({ bundle, hub }: Props): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  error: { flex: 1, backgroundColor: '#0e121b', padding: 24, paddingTop: 72, gap: 12 },
-  title: { fontSize: 32, fontWeight: '700', color: '#e8ecf3' },
-  message: { fontSize: 16, color: '#f87171' },
+  error: { flex: 1, padding: space[5], paddingTop: 72, gap: space[3] },
+  title: { fontSize: 32, fontWeight: '700' },
+  message: { fontSize: 16 },
 })

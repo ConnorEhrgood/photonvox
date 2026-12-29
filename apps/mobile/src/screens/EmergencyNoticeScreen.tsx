@@ -7,6 +7,7 @@ import { ScrollView, StyleSheet } from 'react-native'
 import { useHub, useSnapshot } from '../calling/HubProvider'
 import { EMERGENCY_NOTICE_TITLE, EMERGENCY_NOTICE_VERSION, emergencyNotice, emergencyNow, isDraftNotice } from '../emergency/notice'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
+import { space } from '../ui/theme'
 import { outcomeText } from '../ui/text'
 
 /** The notice's text, for this screen and for Settings, where it can be read again. */
@@ -33,10 +34,10 @@ export function EmergencyNoticeScreen(): React.JSX.Element {
         <EmergencyText />
       </Card>
       <Button label="I have read this" onPress={() => void hub.confirmEmergency()} />
-      <Button kind="danger" label="Call 911 now" onPress={() => void hub.dial('911').then((o) => setMessage(outcomeText(o)))} />
+      <Button kind="danger" icon="phone" label="Call 911 now" onPress={() => void hub.dial('911').then((o) => setMessage(outcomeText(o)))} />
       {message !== '' && <Banner tone="info">{message}</Banner>}
     </ScrollView>
   )
 }
 
-const styles = StyleSheet.create({ scroll: { padding: 16, gap: 16 } })
+const styles = StyleSheet.create({ scroll: { padding: space[4], gap: space[4] } })

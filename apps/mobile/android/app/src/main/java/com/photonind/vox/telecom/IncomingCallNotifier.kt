@@ -6,12 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.app.Person
 import com.photonind.vox.MainActivity
+import com.photonind.vox.R
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -94,7 +94,7 @@ class IncomingCallNotifier(private val context: Context) {
       flags,
     )
     val b = Notification.Builder(context, CHANNEL)
-      .setSmallIcon(android.R.drawable.sym_call_incoming)
+      .setSmallIcon(R.drawable.ic_stat_pv_incoming)
       .setContentTitle(CallDisplay.title(info))
       .setContentText(CallDisplay.text(info))
       .setCategory(Notification.CATEGORY_CALL)
@@ -102,7 +102,7 @@ class IncomingCallNotifier(private val context: Context) {
       .setAutoCancel(false)
       .setWhen(System.currentTimeMillis())
       .setVisibility(Notification.VISIBILITY_PUBLIC)
-      .setColor(Color.rgb(0x1b, 0x6e, 0xf3))
+      .setColor(context.getColor(R.color.photon_brand))
       .setContentIntent(open)
       .setFullScreenIntent(open, true)
       .setTimeoutAfter(TIMEOUT_MS)

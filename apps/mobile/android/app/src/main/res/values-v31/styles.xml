@@ -1,0 +1,13 @@
+<resources>
+
+    <!--
+      From Android 12 the system draws the launch screen itself: the same launch picture on the page color (the launcher icon's drawing,
+      scripts/make-icons.mjs). The window behind the app is then the plain page color. The rest is values/styles.xml.
+    -->
+    <style name="AppTheme" parent="AppTheme.Base">
+        <item name="android:windowBackground">@color/photon_background</item>
+        <item name="android:windowSplashScreenBackground">@color/photon_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+    </style>
+
+</resources>

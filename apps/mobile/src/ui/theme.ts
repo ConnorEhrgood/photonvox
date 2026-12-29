@@ -1,30 +1,43 @@
-// Colors for light and dark, from the system. Large touch targets: every button is at least 56 dp tall.
+// The app's colors and sizes: the Photon tokens (tokens.ts, generated from web/src/tokens.css), never a color typed here.
+//
+// Dark only, like every Photon product: the app does not follow the system's light setting. The light values stay in tokens.ts, and SCHEME
+// below is the one switch. (The Android side says the same in res/values/styles.xml and MainApplication.kt.)
+//
+// Sizes are a phone's, not the web's: touch targets are 56 dp or more, and type sizes are set where the text is.
 
-import { useColorScheme } from 'react-native'
+import { dark, light, radius, space } from './tokens'
+import type { Tokens } from './tokens'
 
-export interface Theme {
+export type Scheme = 'dark' | 'light'
+
+/** THE switch. To offer the light theme one day: make this follow a setting (or useColorScheme) and re-check the Android window colors. */
+export const SCHEME = 'dark' as Scheme
+
+/**
+ * What a screen can paint with: every token but the brand yellow. That one is identity only (the ring, the launcher icon, the launch
+ * screen, the notification color), and inside the app it belongs to brand.ts alone.
+ */
+export interface Theme extends Omit<Tokens, 'brand'> {
   dark: boolean
-  bg: string
-  card: string
-  text: string
-  sub: string
-  line: string
-  accent: string
-  accentText: string
-  danger: string
-  ok: string
-  warn: string
+  /**
+   * Text and icon on a control filled with sevOk ("Answer", "Call"). The tokens have no --on-ok and no strong green; white on sevOk is
+   * about 2:1. The page background on sevOk passes in both themes (9.5:1 dark, 5.4:1 light), so that is what the app uses.
+   */
+  onOk: string
 }
 
-const DARK: Theme = {
-  dark: true, bg: '#0e121b', card: '#161c28', text: '#e8ecf3', sub: '#aab3c2', line: '#2b3445', accent: '#3b82f6', accentText: '#ffffff',
-  danger: '#ef4444', ok: '#4ade80', warn: '#fbbf24',
-}
-const LIGHT: Theme = {
-  dark: false, bg: '#f4f6fa', card: '#ffffff', text: '#101828', sub: '#5b6577', line: '#d5dbe6', accent: '#2563eb', accentText: '#ffffff',
-  danger: '#dc2626', ok: '#15803d', warn: '#b45309',
+export function themeFor(scheme: Scheme): Theme {
+  const { brand: _identityOnly, ...c } = scheme === 'light' ? light : dark
+  return { ...c, dark: scheme !== 'light', onOk: c.bg }
 }
 
-export const useTheme = (): Theme => (useColorScheme() === 'light' ? LIGHT : DARK)
+const THEME = themeFor(SCHEME)
 
+export function useTheme(): Theme {
+  return THEME
+}
+
+/** The smallest touch target, dp. */
 export const TOUCH = 56
+
+export { radius, space }

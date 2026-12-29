@@ -8,11 +8,20 @@ import type { NativeBundle } from '../native/registry'
 import { runSelfTest } from '../selftest'
 import type { SelfTestRow } from '../selftest'
 import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
-import { Banner, Body, Button, Card, H1 } from '../ui/kit'
+import type { IconName } from '../ui/icons'
+import { Badge, Banner, Body, Button, Card, H1, H2, Line } from '../ui/kit'
+import type { Tone } from '../ui/kit'
 import { RingCheck } from '../ui/RingCheck'
-import { useTheme } from '../ui/theme'
+import { space, useTheme } from '../ui/theme'
 import { DevSettings } from './DevSettings'
 import { EmergencyText } from './EmergencyNoticeScreen'
+
+/** How the connection shows beside its words (CallingHub.linkText): connected, on its way, or not. Never the color alone. */
+export function linkBadge(link: string): { tone: Tone; icon: IconName } {
+  if (link === 'ready') return { tone: 'ok', icon: 'ok' }
+  if (link === 'connecting' || link === 'waiting') return { tone: 'info', icon: 'connecting' }
+  return { tone: 'warn', icon: 'disconnected' }
+}
 
 export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: NativeBundle; pending?: string | undefined; onPendingDone?: () => void }): React.JSX.Element {
   const hub = useHub()
@@ -25,6 +34,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
   const [blocked, setBlocked] = useState('')
   const config = snap.config
   const line = snap.line
+  const link = linkBadge(snap.link)
 
   // A sign-out is refused while an emergency call is up: finishing that call comes first.
   const signOut = async (): Promise<void> => {
@@ -61,21 +71,21 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
       {pending !== undefined && (
         <View style={styles.row}>
           {parsedLink?.ok !== false && <Button label="Use the link" style={styles.flex} onPress={() => void signOut()} />}
-          <Button label="Ignore" kind="quiet" style={styles.flex} onPress={() => onPendingDone?.()} />
+          <Button label="Ignore" kind="secondary" style={styles.flex} onPress={() => onPendingDone?.()} />
         </View>
       )}
       {snap.banner !== undefined && <Banner tone="warn">{snap.banner.text}</Banner>}
-      {(snap.link === 'not_recognized' || snap.link === 'replaced') && <Button label={snap.link === 'replaced' ? 'Use it here' : 'Try again'} onPress={() => hub.reconnect()} />}
+      {(snap.link === 'not_recognized' || snap.link === 'replaced') && <Button kind={pending === undefined ? 'primary' : 'secondary'} label={snap.link === 'replaced' ? 'Use it here' : 'Try again'} onPress={() => hub.reconnect()} />}
 
-      <Card>
-        <Text style={[styles.h2, { color: t.text }]}>Account</Text>
+      <Card edge={link.tone}>
+        <H2>Account</H2>
         <Body>{line === undefined ? '' : `${line.name !== '' ? line.name : line.user}${line.extension !== '' ? `, extension ${line.extension}` : ''}`}</Body>
-        <Body sub>{CallingHub.linkText(snap.link)}</Body>
+        <Badge testID="link-state" label={CallingHub.linkText(snap.link)} tone={link.tone} icon={link.icon} />
       </Card>
 
       {snap.ringProblems.length > 0 && (
         <Card>
-          <Text style={[styles.h2, { color: t.text }]}>Can this phone ring?</Text>
+          <H2>Can this phone ring?</H2>
           <RingCheck all />
         </Card>
       )}
@@ -83,31 +93,37 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
       <Card>
         <View style={styles.row}>
           <View style={styles.flex}>
-            <Text style={[styles.h2, { color: t.text }]}>Stay connected</Text>
+            <H2>Stay connected</H2>
             <Body sub>Keeps PhotonVox running in the background, so calls ring while you use other apps or the screen is off. Uses more battery. After the phone restarts, open PhotonVox once.</Body>
           </View>
-          <Switch accessibilityLabel="Stay connected" value={snap.stayConnected} onValueChange={(v) => void stay(v)} />
+          <Switch
+            accessibilityLabel="Stay connected"
+            value={snap.stayConnected}
+            onValueChange={(v) => void stay(v)}
+            trackColor={{ false: t.borderStrong, true: t.accentStrong }}
+            thumbColor={t.text}
+          />
         </View>
         {error !== '' && <Banner tone="warn">{error}</Banner>}
         {snap.micDenied && (
           <>
             <Banner tone="warn">The microphone is off for PhotonVox, so calls can't carry your voice.</Banner>
-            <Button label="Allow the microphone" onPress={() => void hub.requestMicrophone()} />
+            <Button kind="secondary" icon="mic" label="Allow the microphone" onPress={() => void hub.requestMicrophone()} />
           </>
         )}
       </Card>
 
       <Card>
-        <Text style={[styles.h2, { color: t.text }]}>911 on this phone</Text>
+        <H2>911 on this phone</H2>
         <EmergencyText />
       </Card>
 
       <Card>
-        <Text style={[styles.h2, { color: t.text }]}>About</Text>
+        <H2>About</H2>
         <Body>{`Version ${config?.versionName ?? '...'} (${config?.versionCode ?? '...'}), ${config?.debug === true ? 'debug' : 'release'} build`}</Body>
         {config !== undefined && config.commit !== '' && <Body sub>{`Commit ${config.commit}`}</Body>}
         <Body sub>{`Server: ${config?.apiOrigin !== undefined && config.apiOrigin !== '' ? config.apiOrigin : 'not set'}`}</Body>
-        {!dev && config?.debug === true && <Button label="Developer settings" kind="quiet" onPress={() => setDev(true)} />}
+        {!dev && config?.debug === true && <Button label="Developer settings" kind="secondary" onPress={() => setDev(true)} />}
         {dev && config?.debug === true && (
           <DevSettings
             config={config}
@@ -117,23 +133,25 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
             onClose={() => setDev(false)}
           />
         )}
-        <Button label="Run diagnostics" kind="quiet" onPress={() => void runSelfTest(bundle.native).then(setRows)} />
+        <Button label="Run diagnostics" kind="secondary" onPress={() => void runSelfTest(bundle.native).then(setRows)} />
         {rows?.map((r) => (
-          <View key={r.module}>
-            <Text style={{ color: t.text, fontWeight: '600' }}>{r.module}</Text>
-            <Text style={{ color: r.outcome === 'ok' ? t.ok : t.warn }}>{r.detail}</Text>
+          <View key={r.module} style={styles.result}>
+            <Text style={[styles.module, { color: t.text }]}>{r.module}</Text>
+            <Line icon={r.outcome === 'ok' ? 'ok' : 'warning'} iconColor={r.outcome === 'ok' ? t.sevOk : t.sevWarning} sub={r.outcome === 'ok'} size={14}>
+              {r.detail}
+            </Line>
           </View>
         ))}
       </Card>
 
       <Card>
         {blocked !== '' && <Banner tone="urgent">{blocked}</Banner>}
-        {!confirm && <Button kind="danger" label="Sign out" onPress={() => setConfirm(true)} />}
+        {!confirm && <Button kind="danger" icon="signout" label="Sign out" onPress={() => setConfirm(true)} />}
         {confirm && (
           <>
             <Body>Signing out erases this phone's key and settings. To use PhotonVox again, pair it with a new code.</Body>
             <View style={styles.row}>
-              <Button kind="quiet" label="Cancel" style={styles.flex} onPress={() => setConfirm(false)} />
+              <Button kind="secondary" label="Cancel" style={styles.flex} onPress={() => setConfirm(false)} />
               <Button kind="danger" label={snap.busy ? 'Signing out...' : 'Sign out and erase'} disabled={snap.busy} style={styles.flex} onPress={() => void signOut()} />
             </View>
           </>
@@ -144,8 +162,9 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, gap: 14 },
-  h2: { fontSize: 17, fontWeight: '600' },
-  row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-  flex: { flex: 1 },
+  scroll: { padding: space[4], gap: space[4] },
+  row: { flexDirection: 'row', gap: space[3], alignItems: 'center' },
+  flex: { flex: 1, gap: space[1] },
+  result: { gap: 2 },
+  module: { fontSize: 14, fontWeight: '600' },
 })

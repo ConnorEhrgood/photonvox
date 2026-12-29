@@ -2,11 +2,11 @@
 // pasted link, or the link the system opened; an admin makes the code in the web app). The code way is always there.
 
 import React, { useEffect, useState } from 'react'
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useHub, useSnapshot } from '../calling/HubProvider'
 import { hostOf, parsePairInput } from '../pairing/link'
-import { Banner, Body, Button, Card, H1 } from '../ui/kit'
-import { useTheme } from '../ui/theme'
+import { Banner, Body, Brand, Button, Card, Input } from '../ui/kit'
+import { space, useTheme } from '../ui/theme'
 import { outcomeText } from '../ui/text'
 
 interface Props {
@@ -47,7 +47,8 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-      <H1>PhotonVox</H1>
+      {/* The ring and the product's name are this screen's heading: always Photon's (src/ui/brand.ts). */}
+      <Brand heading />
       <Body sub>
         {signIn ? 'Sign in with your PhotonID account to use your phone line.' : 'Sign in with the pairing code your admin made for your phone line.'}
       </Body>
@@ -75,7 +76,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
           {step === 'browser' && (
             <>
               <Banner tone="info">Finish signing in in your browser, then come back to this app.</Banner>
-              <Button kind="quiet" label="Cancel" onPress={() => void hub.signInCancel()} />
+              <Button kind="secondary" label="Cancel" onPress={() => void hub.signInCancel()} />
             </>
           )}
           {step === 'finishing' && <Body>Setting up your phone...</Body>}
@@ -83,23 +84,22 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
             <>
               <Body>Pick your line</Body>
               {(snap.signIn.choices ?? []).map((c, i) => (
-                <Button key={`${c.tenantId}:${c.userKey}`} label={c.org === '' ? c.label : `${c.label}, ${c.org}`} onPress={() => void hub.signInChoose(i)} />
+                <Button key={`${c.tenantId}:${c.userKey}`} kind="secondary" icon="phone" label={c.org === '' ? c.label : `${c.label}, ${c.org}`} onPress={() => void hub.signInChoose(i)} />
               ))}
-              <Button kind="quiet" label="Cancel" onPress={() => void hub.signInCancel()} />
+              <Button kind="secondary" label="Cancel" onPress={() => void hub.signInCancel()} />
             </>
           )}
         </Card>
       )}
       <Card>
         {signIn && <Body sub>Have a pairing code instead?</Body>}
-        <Text style={[styles.label, { color: t.sub }]}>Pairing code or link</Text>
-        <TextInput
+        <Text style={[styles.label, { color: t.textDim }]}>Pairing code or link</Text>
+        <Input
           accessibilityLabel="Pairing code or link"
-          style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.bg }]}
+          style={styles.input}
           value={text}
           onChangeText={setText}
           placeholder="ABCD-2345, or paste the link"
-          placeholderTextColor={t.sub}
           autoCapitalize="characters"
           autoCorrect={false}
           autoComplete="off"
@@ -107,7 +107,8 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
           editable={!snap.busy}
           onSubmitEditing={() => void submit(text)}
         />
-        <Button label={snap.busy ? 'Pairing...' : 'Pair this phone'} onPress={() => void submit(text)} disabled={snap.busy || text.trim() === ''} />
+        {/* One main action on the screen: Sign in when the build offers it, else this. */}
+        <Button kind={signIn ? 'secondary' : 'primary'} icon="claim" label={snap.busy ? 'Pairing...' : 'Pair this phone'} onPress={() => void submit(text)} disabled={snap.busy || text.trim() === ''} />
         {server !== '' && <Body sub>{`This pairs the phone with ${server}${gateway === undefined ? '' : `, gateway ${gateway}`}.`}</Body>}
         {message !== '' && <Banner tone="warn">{message}</Banner>}
         <Body sub>
@@ -118,6 +119,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
         <Body>In an emergency, don't wait for this app.</Body>
         <Button
           kind="danger"
+          icon="phone"
           label="Call 911 with the phone's dialer"
           onPress={() => void hub.dial('911').then((o) => setPhone(outcomeText(o)))}
         />
@@ -130,7 +132,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, gap: 16 },
-  label: { fontSize: 13 },
-  input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 20, minHeight: 56 },
+  scroll: { padding: space[4], gap: space[4] },
+  label: { fontSize: 14 },
+  input: { fontSize: 20 },
 })

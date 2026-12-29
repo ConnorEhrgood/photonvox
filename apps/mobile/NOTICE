@@ -1,0 +1,15 @@
+The PhotonVox app bundles a subset of third-party icons.
+
+Material Design Icons (https://pictogrammers.com/library/mdi/), by Pictogrammers and contributors.
+Distributed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); see the package's
+"Pictogrammers Free License" for details (commercial use permitted). The path data is taken unmodified from
+@mdi/js 7.4.47, in two places:
+
+- src/ui/icons.ts: the icons inside the app. The exported names are noted beside each path. scripts/make-icons.mjs
+  draws the pictures the app ships from those paths: src/ui/icons/*.png and the call notifications' icons
+  (android/app/src/main/res/drawable-*/ic_stat_pv_{incoming,missed,disconnected}.png).
+- scripts/photon-app-icons.mjs (a copy of the Photon apps' icon family, photon-ui app-icons/family.mjs): the phone
+  in the launcher icon, in the launch picture and in the "connected" notification icon is mdiPhone.
+  scripts/make-icons.mjs draws them from that file (android/app/src/main/res/mipmap-*/ic_launcher*.png,
+  drawable-*/splash_icon.png, drawable-*/ic_stat_pv_connected.png). The copy also holds another app's sign and
+  photon-ui's own cut for it (mdiHeadset's outline with the inside closed); this app draws neither.
