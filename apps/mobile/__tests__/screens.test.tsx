@@ -2,7 +2,7 @@
 // Telecom or the phone's dialer and nothing else.
 
 import React from 'react'
-import { AppState, Linking, StyleSheet } from 'react-native'
+import { AppState, Dimensions, Linking, StyleSheet } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 import { AppShell } from '../src/AppShell'
@@ -449,6 +449,28 @@ describe('an incoming call', () => {
     }
   })
 
+  test('at the "Small" font size the green labels are raised to stay 19 dp drawn (large text), and they never shrink to fit', async () => {
+    const window = Dimensions.get('window')
+    const at = (fontScale: number) => act(() => Dimensions.set({ window: { ...window, fontScale }, screen: { ...Dimensions.get('screen'), fontScale } }))
+    try {
+      const h = await mounted()
+      await act(async () => h.ring(IN))
+      for (const scale of [0.85, 1, 2]) {
+        await at(scale)
+        for (const name of ['Answer', 'Decline']) {
+          const word = within(screen.getByRole('button', { name })).getByText(name)
+          const size = (StyleSheet.flatten(word.props.style) as { fontSize: number }).fontSize
+          expect(size * Math.min(scale, 1)).toBeCloseTo(19, 9)
+          // Android ignores minimumFontScale: a label allowed to shrink to fit could go toward 4 dp. One line; its row makes room.
+          expect(word.props.adjustsFontSizeToFit).toBeUndefined()
+          expect(word.props.numberOfLines).toBe(1)
+        }
+      }
+    } finally {
+      await at(window.fontScale)
+    }
+  })
+
   test('Decline declines', async () => {
     const h = await mounted()
     await act(async () => h.ring(IN))
@@ -522,6 +544,57 @@ describe('the call in progress', () => {
     }
     await press(h, 'Bluetooth')
     expect(screen.getByText("Bluetooth isn't available.")).toBeTruthy()
+  })
+
+  test('with the phone\'s font size set larger, no word of the call grid or the audio row is cut: a cell is never narrower than its word, and a row wraps', async () => {
+    // Jest's window has Android's largest font size (fontScale 2).
+    expect(Dimensions.get('window').fontScale).toBeGreaterThan(1)
+    const h = await mounted({ native: { routes: { current: 'earpiece', available: ['earpiece', 'speaker', 'bluetooth'] } } })
+    await inCall(h)
+    for (const name of ['Mute', 'Hold', 'Keypad', 'Transfer', 'Park', 'Add call', 'Phone', 'Speaker', 'Bluetooth']) {
+      const b = screen.getByRole('button', { name })
+      const style = StyleSheet.flatten(b.props.style) as Record<string, unknown>
+      expect(style).toMatchObject({ flexGrow: 1, flexShrink: 0, flexBasis: 'auto', minWidth: '30%' })
+      expect(style['width']).toBeUndefined()
+      type Node = { parent: Node | null; props: { style?: unknown } }
+      let row = (b as unknown as Node).parent
+      while (row !== null && (StyleSheet.flatten(row.props.style as never) as Record<string, unknown> | undefined)?.['flexWrap'] === undefined) row = row.parent
+      expect(row === null ? undefined : StyleSheet.flatten(row.props.style as never)).toMatchObject({ flexDirection: 'row', flexWrap: 'wrap' })
+    }
+  })
+
+  test('with large type on a short phone the grid\'s words stand without icons, so Hang up stays on the screen; the audio routes keep theirs', async () => {
+    const window = Dimensions.get('window')
+    const set = (w: typeof window) => act(() => Dimensions.set({ window: w, screen: { ...Dimensions.get('screen'), fontScale: w.fontScale } }))
+    const icon = (name: string) => within(screen.getByRole('button', { name })).queryByTestId(/^icon-/u, { includeHiddenElements: true })
+    try {
+      await set({ ...window, height: 600, fontScale: 2 })
+      const h = await mounted()
+      await inCall(h)
+      for (const name of ['Mute', 'Hold', 'Keypad', 'Transfer', 'Park', 'Add call']) expect(icon(name)).toBeNull()
+      expect(icon('Phone')).not.toBeNull() // the route in use keeps its check mark: not a color alone
+      expect(icon('Hang up')).not.toBeNull()
+      // On a tall phone, or at the default size, the icons stay.
+      await set({ ...window, height: 600, fontScale: 1 })
+      for (const name of ['Mute', 'Keypad', 'Add call']) expect(icon(name)).not.toBeNull()
+      await set({ ...window, fontScale: 2 })
+      for (const name of ['Mute', 'Keypad', 'Add call']) expect(icon(name)).not.toBeNull()
+    } finally {
+      await set(window)
+    }
+  })
+
+  test('at the default font size the call grid is three equal cells to a row, as it was', async () => {
+    const window = Dimensions.get('window')
+    const at = (fontScale: number) => act(() => Dimensions.set({ window: { ...window, fontScale }, screen: { ...Dimensions.get('screen'), fontScale } }))
+    try {
+      await at(1)
+      const h = await mounted()
+      await inCall(h)
+      for (const name of ['Mute', 'Hold', 'Keypad', 'Transfer', 'Park', 'Add call']) expect(StyleSheet.flatten(screen.getByRole('button', { name }).props.style)).toMatchObject({ width: '31.8%', minHeight: 64 })
+    } finally {
+      await at(window.fontScale)
+    }
   })
 
   test('the keypad sends DTMF digits', async () => {

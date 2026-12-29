@@ -183,7 +183,7 @@ describe('build-release-apk.sh', () => {
     rmSync(join(mobile, 'dist'), { recursive: true, force: true })
     const ok = run(GOOD)
     expect(ok.status).toBe(0)
-    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--apk', join(mobile, 'android/app/build/outputs/apk/release/app-release.apk')])
+    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--release', '--apk', join(mobile, 'android/app/build/outputs/apk/release/app-release.apk')])
     rmSync(join(mobile, 'dist'), { recursive: true, force: true })
     for (const code of ['1', '2']) { // out of step, or the check itself could not run (exit 2): both refuse
       const r = run(GOOD, { FAKE_NOTICES: code })
@@ -195,7 +195,7 @@ describe('build-release-apk.sh', () => {
     const apk = join(root, 'some.apk')
     writeFileSync(apk, 'apk')
     expect(run(['--check-apk', apk], { FAKE_NOTICES: '1' }).status).toBe(1)
-    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--apk', apk])
+    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--release', '--apk', apk])
   })
 
   test('--check-apk does the same checks on a finished APK', () => {

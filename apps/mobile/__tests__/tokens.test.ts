@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { alpha, channels, mix, over } from '../src/ui/color'
 import { PHOTON } from '../src/ui/brand'
-import { LARGE_LABEL, badgePaint, bannerPaint, buttonPaint, isLargeText, labelStyle, toneColor } from '../src/ui/kit'
+import { LARGE_LABEL, badgePaint, bannerPaint, buttonPaint, isLargeText, labelStyle, largeLabelAt, toneColor } from '../src/ui/kit'
 import type { ButtonKind, Paint, Tone } from '../src/ui/kit'
 import { SCHEME, themeFor } from '../src/ui/theme'
 import type { Scheme, Theme } from '../src/ui/theme'
@@ -365,6 +365,18 @@ describe('contrast', () => {
     for (const small of [{ fontSize: 17, fontWeight: '700' }, { fontSize: 19, fontWeight: '600' }, { fontSize: 18, fontWeight: '700' }] as const) expect(isLargeText(small)).toBe(false)
     expect(ratio(tokens.dark.onOk, tokens.dark.okStrong)).toBeLessThan(TEXT)
     expect(isLargeText({ fontSize: 24, fontWeight: '500' })).toBe(true)
+  })
+
+  test('a large label stays large at every font size setting: never under 19 dp drawn', () => {
+    // Android's font size settings (0.85 "Small" to 2.0, the largest): drawn size = fontSize x scale (Android 14 scales large sizes less
+    // above 1, never under the size itself).
+    for (const scale of [0.85, 0.9, 1, 1.15, 1.3, 1.5, 1.8, 2]) {
+      const { fontSize } = largeLabelAt(scale)
+      expect(fontSize * Math.min(scale, 1)).toBeCloseTo(19, 9)
+      expect(isLargeText({ fontSize: fontSize * Math.min(scale, 1), fontWeight: LARGE_LABEL.fontWeight })).toBe(true)
+    }
+    expect(largeLabelAt(1)).toEqual({ fontSize: 19 }) // the default: as designed
+    expect(largeLabelAt(0)).toEqual({ fontSize: 19 }) // a scale the phone did not give: the design size
   })
 
   test('no paint puts words on the status green, and no green fill carries dark words', () => {

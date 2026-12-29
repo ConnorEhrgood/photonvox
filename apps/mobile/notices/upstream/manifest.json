@@ -1,6 +1,7 @@
 {
   "note": "What the app ships holds code of other projects that no package metadata names. Made from evidence on 2026-12-29 (FETCHING.md says how, and how to do it again). Read by scripts/make-notices.mjs; never by the app.",
   "hosts": {
+    "maven:androidx.datastore:datastore-core-android": "1.1.7",
     "maven:com.facebook.fbjni:fbjni": "0.7.0",
     "maven:com.facebook.fresco:imagepipeline-native": "3.7.0",
     "maven:com.facebook.fresco:nativeimagefilters": "3.7.0",
@@ -11,12 +12,16 @@
     "maven:org.jitsi:webrtc": "155.0.1",
     "npm-build:@babel/helpers": "7.29.20",
     "npm:@react-native/js-polyfills": "0.88.1",
+    "npm:debug": "4.3.4",
     "npm:react-native": "0.88.1",
-    "npm:react-native-safe-area-context": "5.9.1"
+    "npm:react-native-safe-area-context": "5.9.1",
+    "npm:react-native-webrtc": "155.0.2",
+    "npm:stacktrace-parser": "0.1.11"
   },
   "libs": {
     "libappmodules.so": "npm:react-native",
     "libc++_shared.so": "maven:com.facebook.react:react-android",
+    "libdatastore_shared_counter.so": "maven:androidx.datastore:datastore-core-android",
     "libfbjni.so": "maven:com.facebook.fbjni:fbjni",
     "libhermestooling.so": "maven:com.facebook.react:react-android",
     "libhermesvm.so": "maven:com.facebook.hermes:hermes-android",
@@ -68,11 +73,12 @@
       "libs": [
         "libhermesvm.so"
       ],
-      "license": null,
-      "files": [],
+      "license": "dtoa",
+      "files": [
+        "spdx-dtoa/dtoa.txt"
+      ],
       "evidence": "dtoa.c's bigtens table {1e16,1e32,1e64,1e128,1e256} found once in libhermesvm and in no other lib (double-conversion libs lack it); symbols hidden",
-      "refNote": "expected license: the dtoa/Lucent permissive notice (SPDX 'dtoa'), which asks for the notice in supporting documentation",
-      "open": "no separate license file: external/dtoa/LICENSE and LICENSE.txt are 404 at the tag; the notice is only in the source headers (dtoa.c, g_fmt.c), which are code and were not fetched"
+      "refNote": "the SPDX License List's text of the dtoa license (David M. Gay, Lucent Technologies 1991, 2000, 2001); Hermes' own copy keeps the notice in its code files (external/dtoa), which were not read, so its words were not compared with this text"
     },
     {
       "name": "llvh (Hermes' fork of LLVM Support)",
@@ -227,6 +233,20 @@
       ],
       "evidence": "__emutls_get_address defined in libc++_shared, libnative-filters, libnative-imagetranscoder; the NDK links libclang_rt.builtins into every .so (hidden, so not visible elsewhere)",
       "refNote": "LLVM exception: code embedded by compiling needs no notice; listed for completeness"
+    },
+    {
+      "name": "LLVM compiler-rt builtins",
+      "version": "clang 14.0.7 (NDK r25, llvm-project 4c603efb0cca) (static)",
+      "partOf": "the Android NDK",
+      "host": "maven:androidx.datastore:datastore-core-android",
+      "libs": [
+        "libdatastore_shared_counter.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "llvm-compiler-rt-r25/LICENSE.TXT"
+      ],
+      "evidence": "arm64 libdatastore_shared_counter.so (datastore-core-android 1.1.7, push only): strings \"exynos9810\" and \"ro.arch\", imports getauxval and __system_property_get (compiler-rt cpu_model, outline atomics); compiler banner clang 14.0.7 4c603efb0cca; the other ABIs import only libc; no other project found (strings, symbols; 4 to 7 KB each)"
     },
     {
       "name": "LLVM libc++",
@@ -730,39 +750,117 @@
       "file": "@react-native/js-polyfills/console.js",
       "name": "Node.js's util.inspect",
       "partOf": "React Native",
-      "license": "MIT"
+      "license": "MIT",
+      "notices": [
+        "Copyright Joyent, Inc. and other Node contributors."
+      ]
     },
     {
       "file": "react-native/Libraries/Animated/bezier.js",
       "name": "bezier-easing (Gaëtan Renaudeau)",
       "partOf": "React Native",
       "license": "MIT",
-      "addStandard": "MIT"
+      "addStandard": "MIT",
+      "notices": [
+        "@copyright 2014-2015 Gaëtan Renaudeau. MIT License."
+      ]
     },
     {
       "file": "react-native/Libraries/Blob/URL.js",
       "name": "URL pattern from Diego Perini's gist",
       "partOf": "React Native",
       "license": "MIT",
-      "addStandard": "MIT"
+      "addStandard": "MIT",
+      "notices": [
+        "from this MIT-licensed gist: https://gist.github.com/dperini/729294"
+      ]
     },
     {
       "file": "react-native/src/private/webapis/dom/abort-api/AbortController.js",
       "name": "abort-controller (Toru Nagashima)",
       "partOf": "React Native",
-      "license": "MIT"
+      "license": "MIT",
+      "notices": [
+        "Based on abort-controller by Toru Nagashima",
+        "Original work Copyright (c) 2017 Toru Nagashima"
+      ]
     },
     {
       "file": "react-native/src/private/webapis/dom/abort-api/AbortSignal.js",
-      "sameAs": "react-native/src/private/webapis/dom/abort-api/AbortController.js"
+      "sameAs": "react-native/src/private/webapis/dom/abort-api/AbortController.js",
+      "notices": [
+        "Based on abort-controller by Toru Nagashima",
+        "Original work Copyright (c) 2017 Toru Nagashima"
+      ]
+    },
+    {
+      "file": "stacktrace-parser/dist/stack-trace-parser.cjs.js",
+      "name": "TraceKit",
+      "partOf": "stacktrace-parser",
+      "license": "MIT",
+      "files": [
+        "tracekit/LICENSE"
+      ],
+      "refNote": "the file says it \"borrows heavily from TraceKit\"; the license is fetched at master (which TraceKit version it borrowed from is not said)",
+      "notices": [
+        "This borrows heavily from TraceKit (https://github.com/csnover/TraceKit)"
+      ]
+    },
+    {
+      "file": "react-native/Libraries/Blob/URLSearchParams.js",
+      "name": "whatwg-url",
+      "partOf": "React Native",
+      "license": "MIT",
+      "files": [
+        "whatwg-url/LICENSE.txt"
+      ],
+      "refNote": "the file says \"Small subset from whatwg-url\" and links its master; the license is fetched at main (when React Native took it is not said)",
+      "notices": [
+        "Small subset from whatwg-url: https://github.com/jsdom/whatwg-url/tree/master/src"
+      ]
+    },
+    {
+      "file": "react-native/Libraries/Blob/BlobManager.js",
+      "name": "A UUID function from a Stack Overflow answer (questions/105034)",
+      "partOf": "React Native",
+      "open": "its comment says it is \"based on the rfc4122-compliant solution posted at\" stackoverflow.com/questions/105034. Stack Overflow publishes answers under CC BY-SA at a version set by the date of the revision; the comment does not say which revision, and the page is not a license file, so it was not read. A person decides.",
+      "notices": [
+        "Based on the rfc4122-compliant solution posted at",
+        "http://stackoverflow.com/questions/105034"
+      ]
+    },
+    {
+      "file": "react-native-webrtc/node_modules/debug/src/browser.js",
+      "name": "Two browser checks after Stack Overflow answers (a/16459606, a/398120)",
+      "partOf": "debug",
+      "open": "its comments link two Stack Overflow answers (\"Is webkit?\", \"Is firebug?\") for the checks under them. Stack Overflow publishes answers under CC BY-SA at a version set by the date of the revision; the comments do not say which, and the pages are not license files, so they were not read. A person decides, as for the UUID function in React Native.",
+      "notices": [
+        "Is webkit? http://stackoverflow.com/a/16459606/376773",
+        "Is firebug? http://stackoverflow.com/a/398120/376773"
+      ]
     },
     {
       "file": "react-native/src/private/webapis/geometry/DOMRect.js",
-      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments"
+      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments",
+      "notices": [
+        "licensed under [CC-BY-SA 2.5](https://creativecommons.org/licenses/by-sa/2.5/)."
+      ]
     },
     {
       "file": "react-native/src/private/webapis/geometry/DOMRectReadOnly.js",
-      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments"
+      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments",
+      "notices": [
+        "licensed under [CC-BY-SA 2.5](https://creativecommons.org/licenses/by-sa/2.5/)."
+      ]
+    }
+  ],
+  "vendored": [
+    {
+      "dir": "react-native-webrtc/src/vendor/event-target-shim",
+      "name": "event-target-shim",
+      "partOf": "react-native-webrtc",
+      "license": "MIT",
+      "evidence": "src/vendor/event-target-shim/index.js is in the release bundle (Metro source map); its folder holds LICENSE (\"Copyright (c) 2015 Toru Nagashima\", MIT)"
     }
   ],
   "sources": {
@@ -824,6 +922,12 @@
       "url": "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/2.1.5.1/README.ijg",
       "ref": "2.1.5.1",
       "sha256": "4b7b9f8c03bb8d60270dfd12684e70ab21e4abfd27e73905cd1a7c4cae6f5cdb",
+      "fetched": "2026-12-29"
+    },
+    "llvm-compiler-rt-r25/LICENSE.TXT": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/4c603efb0cca074e9238af8b4106c30add4418f6/compiler-rt/LICENSE.TXT?format=TEXT",
+      "ref": "4c603efb0cca074e9238af8b4106c30add4418f6",
+      "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
       "fetched": "2026-12-29"
     },
     "llvm-compiler-rt/LICENSE.TXT": {
@@ -932,6 +1036,18 @@
       "url": "https://raw.githubusercontent.com/google/glog/v0.3.5/COPYING",
       "ref": "v0.3.5",
       "sha256": "0fc497129c5c69ff6f22da6933c7e4aaef082fde8437fd57680c2780100772a4",
+      "fetched": "2026-12-29"
+    },
+    "spdx-dtoa/dtoa.txt": {
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.25.0/text/dtoa.txt",
+      "ref": "v3.25.0",
+      "sha256": "8222bef21419a8734583669c5d94ebe557f8f6309c8c53fcc0bb49953bbc790b",
+      "fetched": "2026-12-29"
+    },
+    "tracekit/LICENSE": {
+      "url": "https://raw.githubusercontent.com/csnover/TraceKit/master/LICENSE",
+      "ref": "master",
+      "sha256": "fe2b7a00aefd0f36e725ded80a6017be8581a6289285c8df7d6bb6aa02bb4555",
       "fetched": "2026-12-29"
     },
     "webrtc-abseil-cpp/LICENSE": {
@@ -1160,6 +1276,12 @@
       "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/PATENTS",
       "ref": "v155.0.1",
       "sha256": "01462e2068d1a04c2274f3389773014c14ed9bc3446b28303543bd3e3c064145",
+      "fetched": "2026-12-29"
+    },
+    "whatwg-url/LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/jsdom/whatwg-url/main/LICENSE.txt",
+      "ref": "main",
+      "sha256": "db480f236292a093e77a83c35431a8496624e1e664a3547768a9ce2bdde39877",
       "fetched": "2026-12-29"
     },
     "yoga/LICENSE": {

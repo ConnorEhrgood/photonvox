@@ -2,7 +2,7 @@
 // hold, keypad (DTMF), transfer (blind and attended), park, hang up, the timer and the line label. Several calls: tap one to bring it forward.
 
 import React, { useEffect, useState } from 'react'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import type { CallView, StateName } from '@photonvox/calling'
 import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
 import { noticeLine } from '../calling/noticeText'
@@ -56,7 +56,11 @@ export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => vo
   const tryDialer = emergency !== undefined && !ACTIVE.has(emergency.state) && emergency.state !== 'ending' && snap.hasPhone && !snap.dialerFailedCalls.includes(emergency.id)
   const line = snap.line !== undefined ? `${snap.line.name !== '' ? snap.line.name : snap.line.user}${snap.line.extension !== '' ? `, ext. ${snap.line.extension}` : ''}` : ''
   const card = compact ? styles.cardCompact : undefined
-  const cell = [styles.cell, compact ? styles.controlCompact : null]
+  // The phone's font size setting: above the default, the call grid and the audio row let a long word take a line of its own. On a short
+  // phone that costs the grid a row, so there its words stand without their icons (the words are large), and Hang up stays on the screen.
+  const largeType = useWindowDimensions().fontScale > 1
+  const cell = [largeType ? styles.cellLarge : styles.cell, compact ? styles.controlCompact : null]
+  const gridIcons = !(largeType && compact)
 
   return (
     <ScrollView contentContainerStyle={[styles.scroll, compact ? styles.scrollCompact : null]} keyboardShouldPersistTaps="handled">
@@ -97,23 +101,23 @@ export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => vo
           {snap.notices[focus.id] !== undefined && !noticeLine(snap.notices[focus.id] as never).urgent && <Banner tone="warn">{noticeLine(snap.notices[focus.id] as never).text}</Banner>}
           {message !== '' && <Banner tone="info">{message}</Banner>}
 
-          <View style={styles.grid}>
-            <Button label={focus.muted ? 'Unmute' : 'Mute'} icon={focus.muted ? 'micOff' : 'mic'} stack kind="secondary" selected={focus.muted} style={cell} onPress={() => hub.setMuted(focus.id, !focus.muted)} />
+          <View style={[styles.grid, largeType ? styles.gridLarge : null]}>
+            <Button label={focus.muted ? 'Unmute' : 'Mute'} icon={gridIcons ? (focus.muted ? 'micOff' : 'mic') : undefined} stack kind="secondary" selected={focus.muted} style={cell} onPress={() => hub.setMuted(focus.id, !focus.muted)} />
             <Button
               label={focus.state === 'held' ? 'Resume' : 'Hold'}
-              icon={focus.state === 'held' ? 'resume' : 'hold'}
+              icon={gridIcons ? (focus.state === 'held' ? 'resume' : 'hold') : undefined}
               stack
               kind="secondary"
               style={cell}
               disabled={!(focus.state === 'active' || focus.state === 'held')}
               onPress={() => (focus.state === 'held' ? hub.resume(focus.id) : hub.hold(focus.id))}
             />
-            <Button label="Keypad" icon="numbers" stack kind="secondary" selected={pad} style={cell} onPress={() => setPad((p) => !p)} />
-            {!focus.emergency && <Button label="Transfer" icon="transfer" stack kind="secondary" selected={transfer} style={cell} onPress={() => setTransfer((p) => !p)} />}
+            <Button label="Keypad" icon={gridIcons ? 'numbers' : undefined} stack kind="secondary" selected={pad} style={cell} onPress={() => setPad((p) => !p)} />
+            {!focus.emergency && <Button label="Transfer" icon={gridIcons ? 'transfer' : undefined} stack kind="secondary" selected={transfer} style={cell} onPress={() => setTransfer((p) => !p)} />}
             {!focus.emergency && (
               <Button
                 label="Park"
-                icon="park"
+                icon={gridIcons ? 'park' : undefined}
                 stack
                 kind="secondary"
                 style={cell}
@@ -123,11 +127,11 @@ export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => vo
                 }}
               />
             )}
-            <Button label="Add call" icon="addCall" stack kind="secondary" style={cell} onPress={onAddCall} />
+            <Button label="Add call" icon={gridIcons ? 'addCall' : undefined} stack kind="secondary" style={cell} onPress={onAddCall} />
           </View>
 
           {/* The route in use shows a check in place of its icon, as well as the soft accent: not a color alone. */}
-          <View style={styles.row} accessibilityLabel="Audio">
+          <View style={largeType ? styles.wrapRow : styles.row} accessibilityLabel="Audio">
             {snap.audio.available.map((r) => (
               <Button
                 key={r}
@@ -136,7 +140,7 @@ export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => vo
                 stack
                 kind="secondary"
                 selected={snap.audio.current === r}
-                style={[styles.flex, compact ? styles.controlCompact : null]}
+                style={[largeType ? styles.route : styles.flex, compact ? styles.controlCompact : null]}
                 onPress={() => void hub.setAudioRoute(r).then((ok) => setMessage(ok ? '' : `${ROUTE_LABEL[r]} isn't available.`))}
               />
             ))}
@@ -240,6 +244,12 @@ const styles = StyleSheet.create({
   // Three to a row, from edge to edge of the card, so the grid lines up with the rows under it.
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: space[2], justifyContent: 'space-between' },
   cell: { width: '31.8%', minHeight: 64 },
+  // With the phone's font size set larger: a cell is never narrower than its word. A word that does not fit takes the next line, and the
+  // cells of a line share it, so no word is cut ("Key..."); the audio routes the same way.
+  gridLarge: { justifyContent: 'flex-start', columnGap: space[2] },
+  cellLarge: { flexGrow: 1, flexShrink: 0, flexBasis: 'auto', minWidth: '30%', minHeight: 64 },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space[2] },
+  route: { flexGrow: 1, flexShrink: 0, flexBasis: 'auto', minWidth: '30%' },
   // 56 dp (the touch size) instead of the 64 the icon and the word make with the usual padding, as the tabs have it on a short phone.
   controlCompact: { minHeight: TOUCH, paddingVertical: space[1] },
   panel: { gap: space[3] },

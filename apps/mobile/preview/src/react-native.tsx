@@ -1,7 +1,8 @@
 // "react-native" for the browser preview: react-native-web, with one addition. ?fontScale=N stands in for Android's font size setting
 // (2 is its largest): Android multiplies every Text's size by it, unless the Text opts out (allowFontScaling={false}) or caps it
 // (maxFontSizeMultiplier); pictures stay in dp. react-native-web has no such setting, so here each Text's own size is scaled the same
-// way. A look, not Android's own layout.
+// way, and useWindowDimensions() reports the same fontScale as Android's does (the app lays some rows out by it). A look, not Android's
+// own layout.
 import React from 'react'
 import * as Web from 'react-native-web-itself'
 import type { TextProps } from 'react-native'
@@ -20,3 +21,9 @@ function ScaledText(props: TextProps & { children?: React.ReactNode }): React.Re
 }
 
 export const Text = fontScale === 1 ? Web.Text : (ScaledText as unknown as typeof Web.Text)
+
+/** The window's size, with the font size setting as Android reports it. */
+export function useWindowDimensions(): ReturnType<typeof Web.useWindowDimensions> {
+  const d = Web.useWindowDimensions()
+  return fontScale === 1 ? d : { ...d, fontScale }
+}

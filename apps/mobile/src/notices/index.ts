@@ -44,13 +44,28 @@ export function noticeText(n: Notice): string {
   return n.texts.map((k) => texts[k] ?? '').join('\n\n')
 }
 
+/** A list paragraph is drawn in pieces of this many lines, so a long one (an AUTHORS file) stays a virtualized list too. */
+const LIST_PIECE = 24
+/** A line of a list (a name, a copyright line, a "Name: value" field) is short; a line of running text goes on mid-sentence. */
+const LIST_LINE = 60
 /**
- * The text cut into paragraphs (at blank lines), each one's line breaks made spaces, so it flows on a phone's width. The words are the
- * license's own; a long text is a list of paragraphs, so a phone draws only what is on the screen.
+ * The text cut into paragraphs (at blank lines), each one's line breaks made spaces, so it flows on a phone's width. A paragraph that is a
+ * list keeps its lines: every line a "Key: value" field (README.chromium), or three lines or more, every one short, none going on in lower
+ * case (the names of an AUTHORS file; two short lines are more often a sentence, as Apache's 4(a)). The words are the license's own; a long
+ * text is a list of paragraphs, so a phone draws only what is on the screen.
  */
 export function paragraphs(text: string): string[] {
-  return text
-    .split(/\n[ \t]*\n/u)
-    .map((p) => p.replace(/\s*\n\s*/gu, ' ').trim())
-    .filter((p) => p !== '')
+  const out: string[] = []
+  for (const block of text.split(/\n[ \t]*\n/u)) {
+    const lines = block.split('\n').map((l) => l.trim()).filter((l) => l !== '')
+    if (lines.length === 0) continue
+    const fields = lines.every((l) => /^[A-Z][\w .()/-]{0,40}:(?:\s|$)/u.test(l))
+    const list = lines.length > 1 && (fields || (lines.length >= 3 && lines.every((l, i) => l.length <= LIST_LINE && (i === 0 || !/^[a-z]/u.test(l)))))
+    if (!list) {
+      out.push(lines.join(' '))
+      continue
+    }
+    for (let i = 0; i < lines.length; i += LIST_PIECE) out.push(lines.slice(i, i + LIST_PIECE).join('\n'))
+  }
+  return out
 }

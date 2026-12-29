@@ -9,7 +9,7 @@
 //   - The brand (its mark and its name) is drawn by Brand alone, from what brand.ts says. No yellow is painted here: the theme has none.
 
 import React, { useState } from 'react'
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Image, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import type { StyleProp, TextInputProps, TextStyle, ViewStyle } from 'react-native'
 import { alpha, mix } from './color'
 import { Icon } from './Icon'
@@ -38,6 +38,15 @@ export interface LabelStyle {
  */
 export const LARGE_LABEL: LabelStyle = { fontSize: 19, fontWeight: '700' }
 export const isLargeText = (s: LabelStyle): boolean => s.fontSize >= 24 || (s.fontSize >= 18.66 && Number(s.fontWeight) >= 700)
+/**
+ * A large label's size at the phone's font size setting (fontScale), so it is drawn at 19 dp or more. Android scales every label by that
+ * setting, so "Small" (0.85) would draw 19 as 16 dp, which is not large text: below 1 the size is raised to keep 19 dp. A large label
+ * never shrinks to fit (no adjustsFontSizeToFit: Android ignores minimumFontScale and would shrink it toward 4 dp); its row makes room.
+ */
+export function largeLabelAt(fontScale: number): { fontSize: number } {
+  const s = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1
+  return { fontSize: s < 1 ? LARGE_LABEL.fontSize / s : LARGE_LABEL.fontSize }
+}
 export function labelStyle(kind: ButtonKind, opts: { pair?: boolean; big?: boolean } = {}): LabelStyle {
   if (kind === 'call' || opts.pair === true) return LARGE_LABEL
   if (opts.big === true) return { fontSize: 26, fontWeight: '500' }
@@ -104,6 +113,8 @@ export function Button(p: {
   const stack = p.stack === true
   const label = labelStyle(kind, { pair: p.pair === true, big: p.big === true })
   const large = label === LARGE_LABEL
+  const { fontScale } = useWindowDimensions()
+  const drawn = large ? largeLabelAt(fontScale) : { fontSize: label.fontSize }
   return (
     <Pressable
       accessibilityRole="button"
@@ -123,9 +134,10 @@ export function Button(p: {
           <>
             {p.icon === undefined ? null : <Icon name={p.icon} color={c.icon} size={stack ? 24 : 22} />}
             <Text
-              style={[styles.buttonText, label, stack ? null : styles.inlineText, { color: c.label }]}
-              // A large label stays on one line (its row makes room: CallScreen lets Decline and Answer take a line each when they must).
-              {...(stack || large ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.8 } : {})}
+              style={[styles.buttonText, label, { fontSize: drawn.fontSize }, stack ? null : styles.inlineText, { color: c.label }]}
+              // A large label, and a stacked one, stays on one line (its row makes room: CallScreen's rows wrap a button that does not fit
+              // to a line of its own). A stacked label may shrink to fit as a last resort; a large one never does (largeLabelAt).
+              {...(large ? { numberOfLines: 1 } : stack ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.8 } : {})}
             >
               {p.label}
             </Text>
