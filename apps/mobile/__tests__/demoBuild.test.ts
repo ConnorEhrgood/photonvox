@@ -94,6 +94,50 @@ describe('build-demo-apk.sh', () => {
     expect(r.stderr).toContain(message)
   })
 
+  test('--look: the look build (its own id, beside the installed app), only on request; never with a sign-in', () => {
+    const r = run('--dry-run', '--look', '--pins', PIN)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('assembleLook -PpvLook (com.photonind.vox.look, beside the installed app)')
+    expect(r.stdout).toContain('dist/photonvox-look.apk')
+    const normal = run('--dry-run', '--pins', PIN)
+    expect(normal.stdout).not.toMatch(/look/iu)
+    expect(normal.stdout).toContain('dist/photonvox-demo.apk')
+    const signin = run('--dry-run', '--look', '--pins', PIN, '--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012345678', '--oidc-project', '399485154214543363')
+    expect(signin.status).toBe(1)
+    expect(signin.stderr).toContain('--look has no sign-in')
+    const script = readFileSync(SCRIPT, 'utf8')
+    expect(script).toContain('task=assembleLook')
+    expect(script).toContain('[ "$look" = 0 ] || args+=(-PpvLook)')
+    expect(script).toContain('apk="$mobile/android/app/build/outputs/apk/$variant/app-$variant.apk"')
+  })
+
+  test('the look build type exists only with -PpvLook: debug-signed, its own id; it answers neither the pairing link nor the sign-in redirect', () => {
+    const app = join(__dirname, '../android/app')
+    const gradle = readFileSync(join(app, 'build.gradle'), 'utf8')
+    const at = gradle.indexOf('        if (project.hasProperty("pvLook")) {\n            look {')
+    expect(at).toBeGreaterThan(0)
+    const block = gradle.slice(at, gradle.indexOf('\n        }\n', at))
+    expect(block).toContain('initWith debug')
+    expect(block).toContain('applicationIdSuffix ".look"')
+    expect(block).toContain('signingConfig signingConfigs.debug')
+    const types = gradle.indexOf('    buildTypes {')
+    expect(at).toBeGreaterThan(types)
+    expect(at).toBeLessThan(gradle.indexOf('        release {', types)) // not inside the release block, which the release tests read
+    expect(gradle.match(/project\.hasProperty\("pvLook"\)/gu)).toHaveLength(2) // the build type and its resources, nothing else
+    expect(gradle).toContain('if (project.hasProperty("pvLook")) look.res.srcDir("src/debug/res")')
+    // The look manifest takes away exactly the main manifest's two VIEW filters (the pairing link and the sign-in redirect), and adds nothing else.
+    const filters = (xml: string) => [...xml.matchAll(/<intent-filter[^>]*>([\s\S]*?)<\/intent-filter>/gu)].map((m) => ({ open: m[0].slice(0, m[0].indexOf('>') + 1), body: (m[1] ?? '').replace(/\s+/gu, ' ').trim() }))
+    const main = filters(readFileSync(join(app, 'src/main/AndroidManifest.xml'), 'utf8')).filter((f) => f.body.includes('android.intent.action.VIEW'))
+    const look = readFileSync(join(app, 'src/look/AndroidManifest.xml'), 'utf8')
+    expect(main.map((f) => f.body)).toEqual(filters(look).map((f) => f.body))
+    expect(filters(look).every((f) => f.open.includes('tools:node="remove"'))).toBe(true)
+    expect(main).toHaveLength(2)
+    expect(look).not.toMatch(/<(?:uses-permission|service|receiver|provider)\b/u)
+    const name = (f: string) => /<string name="app_name">([^<]+)<\/string>/u.exec(readFileSync(join(app, f), 'utf8'))?.[1]
+    expect(name('src/main/res/values/strings.xml')).toBe('PhotonVox')
+    expect(name('src/look/res/values/strings.xml')).toBe('Vox look')
+  })
+
   test('the Gradle build reads the property names the script passes', () => {
     const gradle = readFileSync(join(__dirname, '../android/app/build.gradle'), 'utf8')
     for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins', 'photonvox.gatewaySpkiPins', 'photonvox.oidcIssuer', 'photonvox.oidcClientId', 'photonvox.oidcProject']) {

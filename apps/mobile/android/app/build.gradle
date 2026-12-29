@@ -184,6 +184,8 @@ android {
     }
     sourceSets {
         main.java.srcDir(firebaseConfigured ? "src/firebase/java" : "src/nofirebase/java")
+        // The look build allows the plain-http staging API as a debug build does (src/debug's network config).
+        if (project.hasProperty("pvLook")) look.res.srcDir("src/debug/res")
     }
     testOptions {
         unitTests {
@@ -211,6 +213,18 @@ android {
         debug {
             signingConfig signingConfigs.debug
             buildConfigField "boolean", "PV_DEV_SERVER", project.hasProperty("pvDevServer").toString()
+        }
+        // The look build (scripts/build-demo-apk.sh --look): a debug build that installs BESIDE the app, for a quick look at a branch on a phone
+        // that already has PhotonVox. It exists only with -PpvLook, so no other build sees it. Its own application id and name (src/look);
+        // src/look also takes away the pairing link and the sign-in redirect, so it never answers a link meant for the installed app.
+        if (project.hasProperty("pvLook")) {
+            look {
+                initWith debug
+                applicationIdSuffix ".look"
+                versionNameSuffix "-look"
+                matchingFallbacks = ["debug"]
+                signingConfig signingConfigs.debug
+            }
         }
         release {
             // Never the debug key: it is public, and an app signed with it can be replaced by anyone's. No cleartext either (src/debug only).

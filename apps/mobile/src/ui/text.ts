@@ -119,3 +119,10 @@ export const SIGNIN_MESSAGES: Record<SignInFailure, string> = {
   bad_answer: "The server's answer wasn't what this app expects.",
   busy: 'A sign-in is already under way.',
 }
+
+// ---- Settings, "Open-source notices" (src/screens/NoticesScreen.tsx). The words are fixed (a test holds them); the list is generated. ----
+export const NOTICES_TEXT = {
+  heading: 'Open-source notices',
+  intro: 'This app includes open-source software. Each component is listed with its license.',
+  back: 'Back',
+} as const

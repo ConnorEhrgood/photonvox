@@ -1,0 +1,4 @@
+<resources>
+    <!-- The look build's name under its icon, so it is told apart from the installed PhotonVox. -->
+    <string name="app_name">Vox look</string>
+</resources>

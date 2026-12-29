@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- The look build only (Gradle property pvLook; scripts/build-demo-apk.sh with its look option): installed beside the app under its own id (com.photonind.vox.look).
+         Like a debug build it may reach the plain-http staging API. It does NOT take the pairing link or the PhotonID sign-in redirect: both
+         stay with the installed app, so a link or a sign-in never lands in the look build by mistake. -->
+    <application
+        android:networkSecurityConfig="@xml/network_security_config_debug"
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic">
+        <activity android:name=".MainActivity">
+            <intent-filter tools:node="remove">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="photonvox" android:host="pair" />
+            </intent-filter>
+            <intent-filter tools:node="remove">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.photonind.vox" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

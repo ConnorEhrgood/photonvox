@@ -1,6 +1,7 @@
-// Settings: the account (line, connection), "Stay connected", the microphone, the server fields for developers, the version, sign out.
+// Settings: the account (line, connection), "Stay connected", the microphone, the server fields for developers, the version, sign out,
+// and at the bottom the open-source notices (NoticesScreen, in place of Settings until Back).
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { CallingHub } from '../calling/hub'
 import { useHub, useSnapshot } from '../calling/HubProvider'
@@ -12,9 +13,11 @@ import type { IconName } from '../ui/icons'
 import { Badge, Banner, Body, Button, Card, H1, H2, Line } from '../ui/kit'
 import type { Tone } from '../ui/kit'
 import { RingCheck } from '../ui/RingCheck'
+import { NOTICES_TEXT } from '../ui/text'
 import { space, useTheme } from '../ui/theme'
 import { DevSettings } from './DevSettings'
 import { EmergencyText } from './EmergencyNoticeScreen'
+import { NoticesScreen } from './NoticesScreen'
 
 /** How the connection shows beside its words (CallingHub.linkText): connected, on its way, or not. Never the color alone. */
 export function linkBadge(link: string): { tone: Tone; icon: IconName } {
@@ -32,6 +35,11 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
   const [rows, setRows] = useState<SelfTestRow[] | undefined>()
   const [error, setError] = useState('')
   const [blocked, setBlocked] = useState('')
+  const [notices, setNotices] = useState(false)
+  // A pairing link that arrives waits here for the person's say: it is never hidden behind the notices.
+  useEffect(() => {
+    if (pending !== undefined) setNotices(false)
+  }, [pending])
   const config = snap.config
   const line = snap.line
   const link = linkBadge(snap.link)
@@ -56,6 +64,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
     }
   }
 
+  if (notices && pending === undefined) return <NoticesScreen onClose={() => setNotices(false)} />
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>Settings</H1>
@@ -157,6 +166,8 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
           </>
         )}
       </Card>
+
+      <Button testID="open-source-notices" kind="secondary" label={NOTICES_TEXT.heading} onPress={() => setNotices(true)} />
     </ScrollView>
   )
 }

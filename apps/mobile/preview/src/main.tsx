@@ -9,10 +9,12 @@
 // (a made-up resale partner; the app itself has no way to set one, src/ui/brand.ts).
 
 import React from 'react'
-import { AppRegistry, Linking } from 'react-native'
+import { AppRegistry, BackHandler, Linking } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppShell } from '../../src/AppShell'
 import { HubProvider } from '../../src/calling/HubProvider'
+import { NOTICES } from '../../src/notices'
+import type { Notice } from '../../src/notices'
 import { BrandContext } from '../../src/ui/brand'
 import type { AppBrand } from '../../src/ui/brand'
 import { dark } from '../../src/ui/tokens'
@@ -128,6 +130,14 @@ const PARKED: Scene = {
   },
 }
 
+/** A notices row's accessible name (NoticesScreen), for a scene to press. */
+const rowName = (n: Notice): string => [n.name, n.version, n.license].filter((x) => x !== '').join(', ')
+const firstWith = (license: string): Notice => {
+  const n = NOTICES.find((x) => x.license === license)
+  if (n === undefined) throw new Error(`no component under ${license}`)
+  return n
+}
+
 const SCENES: Record<string, Scene> = {
   'pair-empty': { options: { paired: false } },
   'pair-link': { options: { paired: false }, link: 'photonvox://pair?c=ABCD2345' },
@@ -189,6 +199,11 @@ const SCENES: Record<string, Scene> = {
   'settings-pending-link': { link: 'photonvox://pair?c=WXYZ6789' },
   'settings-about': { steps: [['press', 'Settings'], ['scroll', 'Sign out']] },
   'settings-developer': { options: { debug: true }, steps: [['press', 'Settings'], ['scroll', 'Developer settings'], ['press', 'Developer settings']] },
+  'settings-notices-row': { steps: [['press', 'Settings'], ['scroll', 'Open-source notices']] },
+  notices: { steps: [['press', 'Settings'], ['scroll', 'Open-source notices'], ['press', 'Open-source notices']] },
+  // One license opened from the list: a long one (Apache-2.0, the first in the list) and a short one (MIT).
+  'notices-license-long': { steps: [['press', 'Settings'], ['scroll', 'Open-source notices'], ['press', 'Open-source notices'], ['press', rowName(firstWith('Apache-2.0'))]] },
+  'notices-license-short': { steps: [['press', 'Settings'], ['scroll', 'Open-source notices'], ['press', 'Open-source notices'], ['press', rowName(firstWith('MIT'))]] },
   'call-incoming': { run: (h) => h.ring(IN, BEA) },
   'call-up': {
     run: async (h) => {
@@ -292,6 +307,8 @@ async function start(): Promise<void> {
   setPreviewInsets(phone.top, phone.bottom)
   // react-native-web's Linking would hand the page's own address to the app; the scene's link (or none) stands in for the system's.
   Linking.getInitialURL = async () => scene.link ?? null
+  // A browser has no back button (react-native-web says so on every listener): the preview's is one nobody presses. Jest tests the real one.
+  BackHandler.addEventListener = (() => ({ remove: () => undefined })) as typeof BackHandler.addEventListener
   const o = scene.options ?? {}
   // A release build that a push can wake, unless the scene says otherwise (then the ring check speaks up).
   const h = await harness({ debug: false, ...o, native: { pushToken: 'PREVIEW-token-0123456789', buildConfig: { firebaseConfigured: true }, ...o.native } })
