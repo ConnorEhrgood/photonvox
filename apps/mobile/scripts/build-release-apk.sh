@@ -6,9 +6,9 @@
 #   usage:  apps/mobile/scripts/build-release-apk.sh --api-origin https://HOST --gateway-url wss://HOST/v1/device (--pins PIN,PIN[,PIN] | --no-pins)
 #                    --keystore FILE --password-file FILE [--key-alias NAME] [--oidc-issuer URL --oidc-client-id ID --oidc-project ID [--oidc-redirect-host HOST]]
 #                    [--without-push] [--draft-911-text] [--target-sdk N] [--out FILE] [--dry-run]
-#           apps/mobile/scripts/build-release-apk.sh --check-apk FILE       only checks a finished APK: the same checks the build ends with
-#   Both end with the open-source notices: `make-notices.mjs --check --android --release --apk <the APK>` must pass (the list is what this
-#   APK ships, and no item is left open without a person's yes), or there is no release. It reads the APK and asks Gradle; it changes nothing in the build.
+#           apps/mobile/scripts/build-release-apk.sh --check-apk FILE       checks a finished APK against this commit (a clean tree, its version code)
+#   Both end with the open-source notices: `make-notices.mjs --check --android --release --apk <the APK>` must pass: the list inside the APK is
+#   the one this tree makes, every file of the APK is accounted for, and every group the page's sentence is not yet true for is closed or accepted.
 #   --pins       the gateway certificate's key AND a spare key's pin (two or more): with one pin, a certificate with a new key cuts off every phone
 #   --no-pins    the ordinary certificate check (a public certificate authority and the host name) instead of pins
 #   --keystore, --password-file     absolute paths outside this repo; --key-alias is "photonvox" unless you say otherwise
@@ -21,6 +21,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 mobile=$(dirname "$here")
 api="" gateway="" pins="" no_pins=0 keystore="" password_file="" alias_name=photonvox push=1 draft=0 out="" target=36 dry=0 check=""
 oidc_issuer="" oidc_client="" oidc_project="" oidc_redirect=""
+# A refused release leaves no signed APK behind: refuse_rm names the APK Gradle makes from the moment Gradle starts until the release is
+# handed out, and the exit trap removes it on any other way out (a refusal, a failed Gradle run, an interrupt). Nothing else is removed.
 die() { echo "build-release-apk: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -78,8 +80,12 @@ check_notices() {
 
 if [ -n "$check" ]; then
   [ -f "$check" ] || die "no APK at $check"
+  # Checked against this commit: a clean tree and its version code, so the list it compares with is the one this commit makes.
+  repo=$(git -C "$mobile" rev-parse --show-toplevel 2>/dev/null) || die "not a git checkout: an APK is checked against a commit"
+  [ -z "$(git -C "$repo" status --porcelain)" ] || die "there are changes that are not committed: an APK is checked against a commit, not a working copy"
+  want=$(TZ=UTC git -C "$repo" log -1 --date=format-local:%y%j%H%M --format=%cd)
   toolchain
-  check_apk "$check"
+  check_apk "$check" "$want"
   check_notices "$check"
   echo "version: $version ($code)"
   echo "signing certificate SHA-256: $cert"
@@ -137,10 +143,12 @@ toolchain
 cd "$mobile"
 npm ci --no-audit --no-fund >&2 # always: a release is built from the lockfile, not from what a working copy happens to have installed
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+trap 'rm -f "$log"; [ -z "${refuse_rm:-}" ] || rm -f "$refuse_rm"' EXIT
+trap 'exit 130' INT TERM
 cd android
 apk="$mobile/android/app/build/outputs/apk/release/app-release.apk"
 rm -rf "$mobile/android/app/build" # nothing left over from a demo build
+refuse_rm=$apk
 args=(-q assembleRelease "-Pphotonvox.apiOrigin=$api" "-Pphotonvox.gatewayUrl=$gateway" "-Pphotonvox.gatewayPins=$pins" "-PpvTargetSdk=$target"
   "-Pphotonvox.releaseKeystore=$keystore" "-Pphotonvox.releasePasswordFile=$password_file" "-Pphotonvox.releaseKeyAlias=$alias_name")
 [ -z "$oidc_issuer" ] || args+=("-Pphotonvox.oidcIssuer=$oidc_issuer" "-Pphotonvox.oidcClientId=$oidc_client" "-Pphotonvox.oidcProject=$oidc_project")
@@ -154,6 +162,7 @@ check_apk "$apk" "$want"
 check_notices "$apk"
 mkdir -p "$(dirname "$out")"
 cp "$apk" "$out"
+refuse_rm="" # handed out: the checked APK stays
 echo "apk:     $out"
 echo "size:    $(stat -c %s "$out") bytes"
 echo "sha256:  $(sha256sum "$out" | cut -d' ' -f1)"

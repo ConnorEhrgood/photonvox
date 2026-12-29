@@ -55,7 +55,22 @@ open; `--without-push` says that is meant). When Gradle is done it checks the AP
 not debuggable, the right app id, and the version code of this commit. Only then is it copied to `dist/`. It prints the path, size, SHA-256, version,
 commit and the certificate's SHA-256; compare the last one with section 2.
 
-`build-release-apk.sh --check-apk <file>` runs the same checks on any APK.
+`build-release-apk.sh --check-apk <file>` runs the same checks on an APK made from this commit: it needs a clean tree and refuses an APK with another
+commit's version code. A release the script refuses is deleted, so no signed APK is left behind.
+
+**The open-source notices.** Last, the script runs `make-notices.mjs --check --android --release` on the APK. It refuses when the list inside the APK
+is not the one this tree makes, when the APK holds a file or a native library the notices do not account for, and while the page's sentence ("Each
+component is listed with its license") is not yet true for something: each such thing is in a gap group in `apps/mobile/notices/upstream/manifest.json`.
+A refusal prints one line per open group: what it is, why it is not yet true, and what would close it. A group is closed by doing what the line says
+(then `node apps/mobile/scripts/make-notices.mjs --android` and a commit), or accepted with a plain mark in the group: `"accepted": true` and
+`"covers"`, plus `"under": "policy"` where the listing policy applies. An acceptance holds only for what the group held when it was accepted
+(its digest covers everything the page shows of each member, its texts by their words, its manifest entry with the files named "the same as"
+it, and the APK files tied to it), and `make-notices.mjs` pins the accepted groups, their digests, policy marks and members, and the open
+groups: a change to any of them needs a change to that pin, in a commit a reviewer reads, so the release script needs no test run for it.
+The script cannot tell who marked a group or the pin; the review of every change to them is what holds it. The listing policy accepts a
+small imperfection in how an item under a permissive license is listed; an item with no known license, or under a license with real
+duties, needs the owner's decision before its group is marked accepted. Decisions are not recorded in this repository. How the notices are
+made and checked: `apps/mobile/notices/upstream/FETCHING.md`.
 
 **The first time on a phone that has a demo build:** Android refuses to update an app to a different signer. Sign out in the app, uninstall it, install the
 release, pair again. That happens once per phone. A new pairing is a new device, so remove the old one in the web app if it is still listed.
