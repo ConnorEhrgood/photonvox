@@ -34,17 +34,23 @@ const press = async (h: Harness, name: string | RegExp): Promise<void> => {
 const has = (name: string | RegExp): boolean => screen.queryByRole('button', { name }) !== null
 const field = (): string => screen.getByLabelText('Pairing code or link').props.value as string
 const text = (t: string | RegExp): boolean => screen.queryByText(t) !== null
-/** How a button is painted as it shows: its fill, the color of its word and the tint of its icon. */
-const paintOf = (name: string): { fill: unknown; word: unknown; icon: unknown } => {
+/** How a button is painted as it shows: its fill, the color, size and weight of its word, and the tint of its icon. */
+const paintOf = (name: string): { fill: unknown; word: unknown; size: unknown; weight: unknown; icon: unknown } => {
   const b = screen.getByRole('button', { name })
+  const word = StyleSheet.flatten(within(b).getByText(name).props.style) as Record<string, unknown>
   return {
     fill: (StyleSheet.flatten(b.props.style) as Record<string, unknown>)['backgroundColor'],
-    word: (StyleSheet.flatten(within(b).getByText(name).props.style) as Record<string, unknown>)['color'],
+    word: word['color'],
+    size: word['fontSize'],
+    weight: word['fontWeight'],
     icon: within(b).getByTestId(/^icon-/u, { includeHiddenElements: true }).props['tintColor'],
   }
 }
-/** A filled Call or Answer: white words on the strong green (--on-ok on --ok-strong), never dark words and never the status green. */
-const GO = { fill: dark.okStrong, word: dark.onOk, icon: dark.onOk }
+/**
+ * A filled Call or Answer: white words on the strong green (--on-ok on --ok-strong), never dark words and never the status green, and
+ * large (19 bold): white on the call green is large text only. The Decline beside an Answer has the same label.
+ */
+const GO = { fill: dark.okStrong, word: dark.onOk, size: 19, weight: '700', icon: dark.onOk }
 
 async function mounted(options: Options = {}): Promise<Harness> {
   const h = await harness(options)
@@ -356,10 +362,11 @@ describe('Dialer', () => {
     expect(has('Hang up')).toBe(true)
   })
 
-  test('Call is white words on the strong green', async () => {
+  test('Call is white words on the strong green, large; the button beside it keeps the kit\'s 17 semibold', async () => {
     const h = await mounted()
     for (const k of ['2', '0', '2']) await press(h, `key ${k}`)
     expect(paintOf('Call')).toEqual(GO)
+    expect(paintOf('Delete')).toMatchObject({ size: 17, weight: '600' })
     expect(paintOf('Call').fill).not.toBe(dark.sevOk)
     expect(paintOf('Call').word).not.toBe(dark.bg)
   })
@@ -428,7 +435,18 @@ describe('an incoming call', () => {
     expect(paintOf('Answer')).toEqual(GO)
     expect(paintOf('Answer').fill).not.toBe(dark.sevOk)
     expect(paintOf('Answer').word).not.toBe(dark.bg)
-    expect(paintOf('Decline')).toEqual({ fill: dark.dangerStrong, word: dark.onDanger, icon: dark.onDanger })
+    expect(paintOf('Decline')).toEqual({ fill: dark.dangerStrong, word: dark.onDanger, size: 19, weight: '700', icon: dark.onDanger })
+    // With large type (Android's font size up to 200%) the labels never wrap or clip: each stays on one line, and the two buttons, the
+    // same width side by side while they fit, each take a line of their own when they do not (the row wraps; neither shrinks under its label).
+    for (const name of ['Answer', 'Decline']) {
+      const b = screen.getByRole('button', { name })
+      expect(within(b).getByText(name).props.numberOfLines).toBe(1)
+      expect(StyleSheet.flatten(b.props.style)).toMatchObject({ flexGrow: 1, flexShrink: 0, flexBasis: 'auto', minWidth: '45%' })
+      type Node = { parent: Node | null; props: { style?: unknown } }
+      let row = (b as unknown as Node).parent
+      while (row !== null && (StyleSheet.flatten(row.props.style as never) as Record<string, unknown> | undefined)?.['flexWrap'] === undefined) row = row.parent
+      expect(row === null ? undefined : StyleSheet.flatten(row.props.style as never)).toMatchObject({ flexDirection: 'row', flexWrap: 'wrap' })
+    }
   })
 
   test('Decline declines', async () => {

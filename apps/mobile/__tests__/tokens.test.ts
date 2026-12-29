@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { alpha, channels, mix, over } from '../src/ui/color'
 import { PHOTON } from '../src/ui/brand'
-import { badgePaint, bannerPaint, buttonPaint, toneColor } from '../src/ui/kit'
+import { LARGE_LABEL, badgePaint, bannerPaint, buttonPaint, isLargeText, labelStyle, toneColor } from '../src/ui/kit'
 import type { ButtonKind, Paint, Tone } from '../src/ui/kit'
 import { SCHEME, themeFor } from '../src/ui/theme'
 import type { Scheme, Theme } from '../src/ui/theme'
@@ -186,6 +186,10 @@ function ratio(a: string, b: string): number {
 const on = (paint: string, ground: string): string => (paint === 'transparent' ? ground : over(paint, ground))
 
 const TEXT = 4.5
+/** WCAG's large text (19 dp bold or 24 dp and up) needs 3:1. Only a label that is large (kit.tsx labelStyle) gets it. */
+const LARGE = 3
+/** What a kind's words on its fill must reach: 4.5:1, or 3:1 where the kit draws them as large text. */
+const wordMin = (kind: ButtonKind): number => (isLargeText(labelStyle(kind)) ? LARGE : TEXT)
 const EDGE = 3
 const SCHEMES: Scheme[] = ['dark', 'light']
 const KINDS: ButtonKind[] = ['primary', 'secondary', 'ghost', 'danger', 'call']
@@ -205,12 +209,13 @@ interface Pair {
 }
 
 /** A paint's pairs on one ground: the word and the icon on the fill, and (when asked) the edge against what is around it. */
-function paintPairs(what: string, p: Paint, ground: string, opts: { edge: boolean; iconIsText?: boolean }): Pair[] {
+function paintPairs(what: string, p: Paint, ground: string, opts: { edge: boolean; iconIsText?: boolean; wordMin?: number }): Pair[] {
   const fill = on(p.fill, ground)
+  const word = opts.wordMin ?? TEXT
   const out: Pair[] = [
-    { what: `${what}: word on fill`, fg: p.label, bg: fill, min: TEXT },
-    // An icon is a shape, not text: 3:1 (WCAG 1.4.11). Where it has the word's color it passes 4.5:1 with the word.
-    { what: `${what}: icon on fill`, fg: p.icon, bg: fill, min: opts.iconIsText === true ? TEXT : EDGE },
+    { what: `${what}: word on fill`, fg: p.label, bg: fill, min: word },
+    // An icon is a shape, not text: 3:1 (WCAG 1.4.11). Where it has the word's color it passes with the word.
+    { what: `${what}: icon on fill`, fg: p.icon, bg: fill, min: opts.iconIsText === true ? word : EDGE },
   ]
   if (opts.edge) out.push({ what: `${what}: edge on ground`, fg: on(p.edge, ground), bg: ground, min: EDGE })
   return out
@@ -228,7 +233,7 @@ function kitPairs(t: Theme): Pair[] {
         // A filled button is its fill: at rest the fill itself must stand off the ground. (Under a finger its word still passes 4.5:1;
         // the web's hover red on a card is a little under 3:1, see the test below. The green stands off the ground pressed too.) A secondary
         // button has an edge that must. A ghost button has neither (it is a word with an icon; the tab bar and its pill say where it is).
-        out.push(...paintPairs(`${kind} button, ${state}, on ${where}`, p, ground, { edge: (filled && (!pressed || kind === 'call')) || kind === 'secondary', iconIsText: true }))
+        out.push(...paintPairs(`${kind} button, ${state}, on ${where}`, p, ground, { edge: (filled && (!pressed || kind === 'call')) || kind === 'secondary', iconIsText: true, wordMin: wordMin(kind) }))
         if (kind === 'secondary' || kind === 'ghost') {
           const s = buttonPaint(t, kind, { selected: true, pressed })
           out.push(...paintPairs(`selected ${kind} button (the soft accent pill), ${state}, on ${where}`, s, ground, { edge: kind === 'secondary' }))
@@ -300,8 +305,9 @@ describe('contrast', () => {
     ['onAccent', 'accentStrongHover', TEXT],
     ['onDanger', 'dangerStrong', TEXT],
     ['onDanger', 'dangerStrongHover', TEXT],
-    ['onOk', 'okStrong', TEXT],
-    ['onOk', 'okStrongHover', TEXT],
+    // Large text only (photon-ui DESIGN.md: white on --ok-strong is for 19 px bold and up): the kit draws these words large, see below.
+    ['onOk', 'okStrong', LARGE],
+    ['onOk', 'okStrongHover', LARGE],
     ['okStrong', 'bg', EDGE],
     ['okStrong', 'surface', EDGE],
     ['okStrongHover', 'bg', EDGE],
@@ -339,12 +345,26 @@ describe('contrast', () => {
       for (const pressed of [false, true]) {
         const p = buttonPaint(t, 'call', { pressed })
         expect(p).toEqual({ fill: pressed ? t.okStrongHover : t.okStrong, edge: p.fill, label: t.onOk, icon: t.onOk })
-        expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(TEXT)
+        expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(wordMin('call'))
         for (const ground of [t.bg, t.surface]) expect(ratio(p.fill, ground)).toBeGreaterThanOrEqual(EDGE)
       }
     }
     // Why not the status green: white on it is about 2:1 in the product's (dark) theme.
     expect(ratio(tokens.dark.onOk, tokens.dark.sevOk)).toBeLessThan(2.1)
+  })
+
+  test('white on the call green (--ok-strong) is large text only: Call, Answer and the Decline beside it are 19 bold', () => {
+    // The call green (--ok-strong): white on it is under 4.5:1 (4.05 and 4.64 pressed), so a small label on it would fail; large text needs 3:1.
+    expect([ratio(tokens.dark.onOk, tokens.dark.okStrong), ratio(tokens.dark.onOk, tokens.dark.okStrongHover)].map((r) => r.toFixed(2))).toEqual(['4.05', '4.64'])
+    expect(LARGE_LABEL).toEqual({ fontSize: 19, fontWeight: '700' })
+    expect(isLargeText(LARGE_LABEL)).toBe(true)
+    expect(labelStyle('call')).toBe(LARGE_LABEL)
+    expect(labelStyle('danger', { pair: true })).toBe(LARGE_LABEL) // Decline beside Answer: the same label, so the two look alike
+    for (const kind of ['primary', 'secondary', 'ghost', 'danger'] as const) expect(labelStyle(kind)).toEqual({ fontSize: 17, fontWeight: '600' })
+    // The rule bites: a label under large text on the green is under its minimum.
+    for (const small of [{ fontSize: 17, fontWeight: '700' }, { fontSize: 19, fontWeight: '600' }, { fontSize: 18, fontWeight: '700' }] as const) expect(isLargeText(small)).toBe(false)
+    expect(ratio(tokens.dark.onOk, tokens.dark.okStrong)).toBeLessThan(TEXT)
+    expect(isLargeText({ fontSize: 24, fontWeight: '500' })).toBe(true)
   })
 
   test('no paint puts words on the status green, and no green fill carries dark words', () => {
@@ -423,7 +443,7 @@ describe('contrast', () => {
     const t = themeFor('dark')
     for (const kind of ['primary', 'danger', 'call'] as const) {
       const p = buttonPaint(t, kind, { pressed: true })
-      expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(TEXT)
+      expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(wordMin(kind))
       expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(ratio(buttonPaint(t, kind).label, buttonPaint(t, kind).fill) - 0.001) // never worse than at rest
     }
     // --danger-strong-hover on --surface: 2.91:1. At rest (--danger-strong) it is over 3:1. photon-ui's own test has no fill-on-ground pair.

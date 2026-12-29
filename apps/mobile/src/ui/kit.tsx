@@ -22,9 +22,27 @@ import type { Theme } from './theme'
 /**
  * primary: the one main action of a view (filled, --accent-strong). secondary: every other action, "Dismiss" too (raised surface with an
  * edge). ghost: the least weight (a tab). danger: destructive or urgent (filled, --danger-strong). call: start or answer a call
- * (filled, --ok-strong, white words: --on-ok).
+ * (filled, --ok-strong, white words: --on-ok, always a large label: labelStyle).
  */
 export type ButtonKind = 'primary' | 'secondary' | 'ghost' | 'danger' | 'call'
+
+/** A label size and weight. */
+export interface LabelStyle {
+  fontSize: number
+  fontWeight: '500' | '600' | '700'
+}
+/**
+ * Large text (WCAG): 19 dp bold (the 14 pt bold mark, 18.66 dp, rounded up) or 24 dp and up. White on the filled green is under 4.5:1
+ * (photon-ui DESIGN.md: white on --ok-strong is for large text only), so a Call or Answer label is always large, and so is the Decline
+ * beside an Answer (pair), so the two look alike. Every other button keeps the kit's 17 semibold.
+ */
+export const LARGE_LABEL: LabelStyle = { fontSize: 19, fontWeight: '700' }
+export const isLargeText = (s: LabelStyle): boolean => s.fontSize >= 24 || (s.fontSize >= 18.66 && Number(s.fontWeight) >= 700)
+export function labelStyle(kind: ButtonKind, opts: { pair?: boolean; big?: boolean } = {}): LabelStyle {
+  if (kind === 'call' || opts.pair === true) return LARGE_LABEL
+  if (opts.big === true) return { fontSize: 26, fontWeight: '500' }
+  return { fontSize: 17, fontWeight: '600' }
+}
 
 export interface Paint {
   /** The fill. May be see-through (the soft accent of a selected button): it then shows the surface behind it. */
@@ -73,6 +91,8 @@ export function Button(p: {
   stack?: boolean
   /** A larger label: the keypad's digits. */
   big?: boolean
+  /** The Decline beside an Answer: the same large label as the Answer (labelStyle). */
+  pair?: boolean
   disabled?: boolean
   style?: StyleProp<ViewStyle>
   accessibilityLabel?: string
@@ -82,6 +102,8 @@ export function Button(p: {
   const t = useTheme()
   const kind = p.kind ?? 'primary'
   const stack = p.stack === true
+  const label = labelStyle(kind, { pair: p.pair === true, big: p.big === true })
+  const large = label === LARGE_LABEL
   return (
     <Pressable
       accessibilityRole="button"
@@ -101,8 +123,9 @@ export function Button(p: {
           <>
             {p.icon === undefined ? null : <Icon name={p.icon} color={c.icon} size={stack ? 24 : 22} />}
             <Text
-              style={[styles.buttonText, p.big === true ? styles.bigText : null, stack ? null : styles.inlineText, { color: c.label }]}
-              {...(stack ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.8 } : {})}
+              style={[styles.buttonText, label, stack ? null : styles.inlineText, { color: c.label }]}
+              // A large label stays on one line (its row makes room: CallScreen lets Decline and Answer take a line each when they must).
+              {...(stack || large ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.8 } : {})}
             >
               {p.label}
             </Text>
@@ -315,9 +338,8 @@ const styles = StyleSheet.create({
     gap: space[2],
   },
   stacked: { flexDirection: 'column', gap: 2, paddingHorizontal: space[1] },
-  buttonText: { fontSize: 17, fontWeight: '600', textAlign: 'center' },
+  buttonText: { textAlign: 'center' },
   inlineText: { flexShrink: 1 },
-  bigText: { fontSize: 26, fontWeight: '500' },
   badge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', borderRadius: radius.pill, borderWidth: 1, paddingHorizontal: 10, paddingVertical: space[1] },
   badgeText: { fontSize: 14, fontWeight: '600' },
   banner: { flexDirection: 'row', gap: space[2], borderWidth: 1, borderLeftWidth: 3, borderRadius: radius.md, padding: space[3] },

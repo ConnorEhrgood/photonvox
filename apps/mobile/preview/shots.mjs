@@ -8,6 +8,7 @@
 //   node shots.mjs --out=<dir> --only=call,people     scenes whose name contains one of these
 //   node shots.mjs --out=<dir> --system=light         the system's color scheme (default dark). The app is dark only: the pictures must be the same
 //   node shots.mjs --out=<dir> --phone=small-buttons  every scene on that phone (pixel, small-buttons, small-gesture, narrow-buttons)
+//   node shots.mjs --out=<dir> --font-scale=2         Android's font size setting (2 is its largest; the preview scales each Text)
 //   node shots.mjs --no-build             reuse dist/ from the last run
 //   node shots.mjs --list                 the scene names
 //
@@ -49,7 +50,7 @@ const context = await browser.newContext({ viewport: PIXEL, deviceScaleFactor: S
 // Nothing but this machine's own preview files: a scene can never reach a network.
 await context.route('**/*', (route) => (route.request().url().startsWith(origin) ? route.continue() : route.abort()))
 
-const phoneArg = typeof arg('phone') === 'string' ? `&phone=${encodeURIComponent(arg('phone'))}` : ''
+const phoneArg = (typeof arg('phone') === 'string' ? `&phone=${encodeURIComponent(arg('phone'))}` : '') + (typeof arg('font-scale') === 'string' ? `&fontScale=${encodeURIComponent(arg('font-scale'))}` : '')
 const open = async (scene, size = PIXEL) => {
   const page = await context.newPage()
   await page.setViewportSize(size)

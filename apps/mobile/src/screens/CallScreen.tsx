@@ -75,9 +75,10 @@ export function CallScreen({ onAddCall, compact = false }: { onAddCall: () => vo
           <Line icon="incoming" sub iconColor={t.sevInfo} size={14}>{calls.length > 1 ? 'Call waiting' : 'Incoming call'}</Line>
           <Text style={[styles.big, { color: t.text }]}>{callLabel(c)}</Text>
           {c.remote.name !== undefined && c.remote.name !== '' && <Body sub>{c.remote.number}</Body>}
-          <View style={styles.row}>
-            <Button kind="danger" icon="hangup" label="Decline" style={styles.flex} onPress={() => hub.decline(c.id)} />
-            <Button kind="call" icon="phone" label="Answer" style={styles.flex} onPress={() => hub.answer(c.id)} />
+          {/* The same width side by side; when large type will not fit them both on a line, each takes a line of its own. */}
+          <View style={styles.answerRow}>
+            <Button kind="danger" pair icon="hangup" label="Decline" style={styles.answerButton} onPress={() => hub.decline(c.id)} />
+            <Button kind="call" icon="phone" label="Answer" style={styles.answerButton} onPress={() => hub.answer(c.id)} />
           </View>
         </Card>
       ))}
@@ -232,6 +233,9 @@ const styles = StyleSheet.create({
   big: { fontSize: 30, fontWeight: '700' },
   small: { fontSize: 14 },
   row: { flexDirection: 'row', gap: space[2] },
+  answerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space[2] },
+  // Each at least half the row (less the gap), never narrower than its one-line label: two that do not fit wrap, and then fill the line.
+  answerButton: { flexGrow: 1, flexShrink: 0, flexBasis: 'auto', minWidth: '45%' },
   flex: { flex: 1 },
   // Three to a row, from edge to edge of the card, so the grid lines up with the rows under it.
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: space[2], justifyContent: 'space-between' },

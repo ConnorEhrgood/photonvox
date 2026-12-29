@@ -32,7 +32,9 @@ export async function buildPreview() {
     alias: {
       react: pkg('react'),
       'react-dom': pkg('react-dom'),
-      'react-native': pkg('react-native-web'),
+      // react-native-web, through a thin layer that can scale type like Android's font size setting (src/react-native.tsx, ?fontScale=N).
+      'react-native': join(HERE, 'src/react-native.tsx'),
+      'react-native-web-itself': pkg('react-native-web'),
       'react-native-safe-area-context': join(HERE, 'src/safe-area.tsx'),
       '@photonvox/calling': join(HERE, '../../../packages/calling/src/core/index.ts'),
     },

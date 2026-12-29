@@ -144,6 +144,8 @@ const SCENES: Record<string, Scene> = {
   'notice-911': { options: { confirmed: false } },
   'dialer-empty': {},
   'dialer-typed': { steps: [['fill', 'Number to call', '7245550142']] },
+  // The Call button scrolled into view (with large type it can sit below the fold).
+  'dialer-typed-call': { steps: [['fill', 'Number to call', '7245550142'], ['scroll', 'Call']] },
   'dialer-parked': { ...PARKED, measure: true },
   // The small-phone check: the brand row and the parked notice both present, and the Call button still above the tab bar.
   'dialer-small-buttons': { ...PARKED, phone: 'small-buttons', measure: true, note: 'the 360x640 check: brand row, parked notice, Call button, no scrolling' },
