@@ -1,4 +1,4 @@
-// "When someone calls" (Edit user), "When nobody answers" (Call flows, Sites) and what each change does on its way to the phones (BUILD-LOG 2026-12-18), for
+// "When someone calls" (Edit user), "When nobody answers" (Call flows, Sites) and what each change does on its way to the phones, for
 // scripts/screenshots.mjs, shaped as api/app/routes/phone_system.py answers: GET .../phone-system, PUT .../draft, POST .../publish, GET .../versions,
 // GET .../call-rules and POST .../call-rules/preview. The sentences are made by a small stand-in for api/app/document/calls.py (the real resolver is the API's; this
 // only has to look the same). Each state is a function (a fresh table for each screenshot): what it answers changes as the page acts.

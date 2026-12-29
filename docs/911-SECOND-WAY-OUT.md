@@ -1,7 +1,7 @@
 # 911 when the carrier's trunk is dead: what we know, and a second way out
 
 Written 2026-12-22 for the December audit, VOX-B-2 (High). **Status: part 1 is built; vox-agent 0.7.0 is on staging and the probe was tried there on 2026-12-23
-(beside a stand-in trunk, taken away again); part 2 is built since 2026-12-23 and off everywhere until staff set it for a site; part 3 is a draft for Connor.** Nothing here has been run
+(beside a stand-in trunk, taken away again); part 2 is built, deployed on 2026-12-27 (per the deploy record) and off everywhere until staff set it for a site; part 3 is a draft, not decided.** Nothing here has been run
 on the live engine, and part 2 not on staging either. Never dial 911 to test any of it.
 
 **The problem.** Hickory's 911 leaves through one trunk, HTC's, and there is no second. When HTC's switch or the path to it stops answering, every

@@ -1,8 +1,8 @@
 # PhotonVox's part of the demo organization, and the customer dashboard
 
-Plan by v1, 2026-11-14, against the suite's spec `photon-suite/DEMO.md` (4ffd90a). Two jobs: (1) Vox for the demo organization
-`demo`, simulated and live; (2) a customer dashboard that says plainly what is going on in a facility. **Nothing goes to production without the owner's go-ahead, which the operator brings.** Build and test: the dev stack on LXC 800 (`photonvox-dev`)
-and the staging engine CT 610.
+**Built and in production since 2026-12-10** (section 5's table says what was done). It follows the suite's spec, `DEMO.md` of the photon-suite repository. Two jobs: (1) PhotonVox
+for the demo organization `demo`, simulated and live; (2) a customer dashboard that says plainly what is going on in a facility. The simulator is `sim/`; it and the staging engine CT 610
+serve production's demo, so a restart of either shows there. The section headings are the design's; where the dashboard has moved on since, STEP5-PLAN §3 and `web/src/pages/` are right.
 
 ## 1. What the demo shows
 

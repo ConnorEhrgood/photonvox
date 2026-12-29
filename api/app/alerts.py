@@ -3,7 +3,7 @@ no clock (every function is given `now`). app/monitor/outbox.py reads the rows, 
 emails (alert_mail) and the problems' notices before anything is sent, then sends them apart from the collection. CRITICAL
 (tests/check_critical.py): this decides who is told that their phones, their outside calls or 911 are not working.
 
-The model is photonboard's alerts.py (BUILD-GUIDE §3):
+The model is alerts.py of the photonboard repository:
 - **When** (`due`). A problem is announced once it has lasted its hold, measured from its own start (`since`): a site outage after the site's
   confirm time (SITE_CONFIRM_MIN, 1-15 minutes per site), the per-phone alert only where a site switched it on (PHONE_OFFLINE_RANGE, off by
   default, optionally in the site's open hours only), engine and carrier problems after NOTIFY_AFTER to partners and at once to Photon

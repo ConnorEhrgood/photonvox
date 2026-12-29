@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PhotonVox: the READ-ONLY part of the inventory that only the Proxmox host can answer (ARCHITECTURE §22 question 9: backups of the engine's
+# PhotonVox: the READ-ONLY part of the inventory that only the Proxmox host can answer (backups of the engine's
 # container, what the stopped `kamailio` container was). Run on the Proxmox host as root, only with Connor's go-ahead for that run:
 #     bash host.sh 600 601 > host-inventory.txt
 # Reads configuration and lists backup files; changes nothing. Prints no addresses or passwords.

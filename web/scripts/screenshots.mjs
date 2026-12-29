@@ -93,9 +93,9 @@ const PHONE_SYSTEM = {
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } } },
   problems: [], drift: { checked_at: new Date().toISOString(), changed: 0, missing: 0, extra: [] },
 }
-const CR = callRulesFixtures(PHONE_SYSTEM)                           // "When someone calls" and "When nobody answers" (BUILD-LOG 2026-12-17)
-const UA = usersAutoFixtures(PHONE_SYSTEM)                            // a user's change putting itself on the phones (BUILD-LOG 2026-12-14)
-const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user (BUILD-LOG 2026-12-13)
+const CR = callRulesFixtures(PHONE_SYSTEM)                           // "When someone calls" and "When nobody answers"
+const UA = usersAutoFixtures(PHONE_SYSTEM)                            // a user's change putting itself on the phones
+const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user
 const ver = (number, state, o = {}) => ({ number, state, note: '', error: '', created_by: 'Tom Tech', created_at: '2026-11-13T12:00:00Z',
   published_at: '2026-11-13T12:01:00Z', checks: { passed: 6, total: 6, failed: [] }, ...o })
 const VERSIONS = [ver(3, 'ready', { note: 'restored from version 1' }),
@@ -210,7 +210,7 @@ const PAGES = [
   ['phones-add-remove', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF'],
     ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500],
     ['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
-  // Removing a phone (BUILD-LOG 2026-12-17): the Remove dialog's words are a browser dialog (its text is written beside the shot, `<name>-<size>.dialog.txt`); the page then says what the removal came to.
+  // Removing a phone: the Remove dialog's words are a browser dialog (its text is written beside the shot, `<name>-<size>.dialog.txt`); the page then says what the removal came to.
   ['phones-remove-reset', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
   ['phones-remove-offline', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('offline')],
   ['phones-remove-stopped', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('stopped')],
@@ -220,7 +220,7 @@ const PAGES = [
   ['phones-yealink-add', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Yealink'], ['wait', 300],
     ['fill', 'Phones, one per line', '00:15:65:AB:CD:EF 1106312113402006 T46S 101\n80:5E:C0:A1:B2:C3 803050E072200145 T48S 199\n80:5E:C0:A1:B2:C4 803050E072200146 CP960'], ['wait', 900]], {}, yealinkFixtures()],
   ['phones-yealink-move', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Yealink'], ['wait', 300], ['click', 'button', 'Open a new address'], ['wait', 300]], {}, yealinkFixtures()],
-  // A user's change puts itself on the phones (BUILD-LOG 2026-12-14): Add user in each state (form, adding, on the phone system, did not go through, other changes
+  // A user's change puts itself on the phones: Add user in each state (form, adding, on the phone system, did not go through, other changes
   // waiting: asked, sent, saved only; cannot be published yet; the phone tick going on to Add phones; the dialog closed meanwhile), then Edit and Remove.
   ['uauto-page', '/org/cedar-works/users', 'owner', [], {}, UA.done],
   ['uauto-add-form', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1']], {}, UA.adding],
@@ -248,7 +248,7 @@ const PAGES = [
   ['uauto-remove-done', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 500]], {}, UA.remove],
   ['uauto-remove-others', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 300]], {}, UA.removeOthers],
   ['uauto-remove-phone', '/org/cedar-works/users', 'owner', ['Remove Pat Pastor', ['wait', 300]], {}, UA.removePhone],
-  // The Users page's own flow (BUILD-LOG 2026-12-13), before a change put itself on the phones: the list with what is not on the phones yet; Add user empty and with its errors;
+  // The Users page's own flow, before a change put itself on the phones: the list with what is not on the phones yet; Add user empty and with its errors;
   // Edit; Remove (allowed, for one never published, and refused four ways); the add-phone page arrived at from the dialog. Adding, editing and removing in their one-step
   // form are the uauto rows above.
   ['users-flow-page', '/org/cedar-works/users', 'owner', [], {}, UF.page],
@@ -262,7 +262,7 @@ const PAGES = [
   ['users-flow-remove-original', '/org/cedar-works/users', 'owner', ['Remove Ada Front', ['wait', 300]], {}, UF.removeOriginal],
   ['users-flow-add-phone', '/org/cedar-works/phones/add?site=s1&user=u-102', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {},
     { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
-  // Call handling (BUILD-LOG 2026-12-17): "When someone calls" in Edit user (the organization's setting followed, Pat's own, a choice the phones would refuse, the Elevator, and the change put on
+  // Call handling: "When someone calls" in Edit user (the organization's setting followed, Pat's own, a choice the phones would refuse, the Elevator, and the change put on
   // the phones), "When nobody answers" on Call flows (alone, with people who have their own, going out, and asked about other waiting changes), and a site's own.
   ['calls-edit-inherit', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editInherit],
   ['calls-edit-own', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editOwn],
@@ -287,7 +287,7 @@ const PAGES = [
   ['calls-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, CR.sites],
   ['calls-site-dialog', '/org/cedar-works/sites', 'owner', ['Edit when nobody answers at Main office', ['wait', 600]], {}, CR.sites],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
-  // Many people at once (BUILD-LOG 2026-12-23): the wizard's last step empty, with three people, with errors, after a paste, with two sites; and Import users.
+  // Many people at once: the wizard's last step empty, with three people, with errors, after a paste, with two sites; and Import users.
   ...peopleFixtures(PHONE_SYSTEM),
   // the second way out for 911 (docs/911-SECOND-WAY-OUT.md, part 2)
   ['ways911-platform', '/platform/911', 'staff', [], {}, ways911Fixtures()], ['ways911-change', '/platform/911', 'staff', ['Second way out for Elevator, Main office, Cedar Works'], {}, ways911Fixtures()],

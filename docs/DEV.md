@@ -52,13 +52,42 @@ seconds): the whole suite passed 20 minutes beside other runs on 2026-12-23.
 
 ## The shell and the directory client are vendored
 
-- `web/src/shell/` comes from photon-ui: `node ~/projects/photon-ui/scripts/sync-vendored.mjs web/src` (never edit it here).
+- `web/src/shell/` comes from photon-ui: `node ../photon-ui/scripts/sync-vendored.mjs web/src --css --base --auth`, with the `photon-ui` repository beside this one (never edit it here).
 - `api/photonid_directory_client/` comes from `photonid/directory/client` (see its `VENDORED.md`); `tests/unit/test_vendored.py` fails if it was edited.
 
 ## Running the web app against a local API
 
 There is no local Postgres on the runner, so the API runs on LXC 800 (the smoke stack, or a compose project of your own). In development the
 web app can take a pasted token (`VITE_DEV_TOKEN_LOGIN=1`), never in a production build.
+
+## SIPp
+
+Calls in the engine tests are made by SIPp in a container on the test host: `scripts/sipp.sh build` once, then `scripts/sipp.sh` with a scenario from `sipp/scenarios/`. `engine/tests` uses a `sipp` on this
+machine for a few tests and skips them when there is none.
+
+## Testing rules
+
+- Every change ships with tests, and the coverage of the web, the calling package and the API only goes up.
+- **Critical modules stay at 100% branch coverage:** who may see or do what, row-level security, the document's validation, the compiler, everything that writes to an engine, 911, device enrollment, the
+  monitor's rules, alerts, tokens and the feed. The list in force is `api/tests/check_critical.py`; the gateway's is `gateway/scripts/cover-gate.sh`.
+- Every API route has a tenant-isolation test, and a site-scope test where scopes apply.
+- **Calls are tested with calls:** a routing rule has a SIPp scenario on staging or a scratch engine. "911 still passes while blocked" is a permanent test.
+- The compiler has golden tests: a document in, the exact FusionPBX objects out. Read the difference when they change.
+- GDMS, Yealink and Telnyx are tested against fakes built from the samples in `contract/` and their references.
+- A changed page gets screenshots at three sizes; the scanner is tested with a fake camera (`web/scripts/scanner-camera.mjs`).
+- No push runs CI. `scripts/test-all.sh` is the gate.
+- Say where something was verified: on the live engine, on staging, on a scratch engine, with a real phone, or in tests only.
+
+## Security must-haves
+
+- **Nothing PhotonVox does can block, delay or misroute 911.** Never dial 911, 933, 988, 112 or an N11 code in a test.
+- FreeSWITCH's event socket never leaves localhost. vox-agent accepts only its fixed operations, signed, over the management network.
+- FusionPBX's screens, its database and vox-agent are never reachable from the internet.
+- SIP passwords are random, never shown and can be changed. GDMS and carrier credentials are encrypted and never logged. A secret goes to a command on standard input, never on its command line.
+- International and premium calls are off by default. A caller ID is only ever a number the organization holds.
+- Every query and write to an engine names its domain. PhotonVox writes only the rows of the domains it manages.
+- Every change to a phone system, every action on a phone and every look by Photon staff is in the audit log.
+- No device holds a SIP credential; a device's key never leaves it; a signed-out device is refused within seconds; a push carries only what the incoming-call screen shows.
 
 ## The browser softphone in development
 

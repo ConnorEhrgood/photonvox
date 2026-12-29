@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The restore drill (BUILD-GUIDE Step 2; docs/ENGINE.md "Backup and restore"): a whole-engine backup of a scratch engine standing in for
+# The restore drill (docs/ENGINE.md "Backup and restore"): a whole-engine backup of a scratch engine standing in for
 # live-a (engine/live/backup_engine.sh, sealed to a throwaway drill certificate), moved off it, and restored onto a fresh scratch engine on an
 # internal network (no way out: never a carrier) by engine/live/restore_engine.sh, with each step timed. Then: every row of every table of
 # the restored engine against the source's (engine/scratch/snapshot.py; the gateways are expected to differ, switched off), the files, and

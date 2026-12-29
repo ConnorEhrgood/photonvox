@@ -1,7 +1,7 @@
 # Moving numbers in from another provider (porting)
 
-Written 2026-12-27. **The server side is built on branch `feature/porting`, and off: `NUMBER_TRANSFERS=true` switches it on.** Tested against the fake Telnyx only
-(`tests/fake_telnyx.py`); no real number has been asked for, and nothing is deployed. "Transfer" is the word people see; "port" is the word in the code.
+Written 2026-12-27. **Built, deployed on 2026-12-28 (per the deploy record), and off: `NUMBER_TRANSFERS=true` switches it on.** Tested against the fake Telnyx only
+(`tests/fake_telnyx.py`); no real number has been asked for. "Transfer" is the word people see; "port" is the word in the code.
 Telnyx's calls and field names are from its published API description (github.com/team-telnyx/openapi, `openapi/spec3.json`, read on 2026-12-27); where a guide says otherwise, the API description counts.
 Tried on 2026-12-27 in Telnyx's sandbox (`https://api-sandbox.telnyx.com/v2`: the same calls with the normal key, nothing bought or billed) with made-up numbers: check, create, look up by reference, change, papers, days, letter, comments, delete, cancel.
 **Sending could not be tried:** the sandbox refuses every order with "the requirements of the porting order are not met", names none that is missing, and has no way to bring about a refusal, a confirmed day or an arrival. It has no customer

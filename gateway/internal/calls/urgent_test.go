@@ -1,6 +1,6 @@
 package calls_test
 
-// An emergency call never waits behind the device's other requests (docs/A1-PLAN.md P6c; BUILD-GUIDE §8: nothing PhotonVox does may
+// An emergency call never waits behind the device's other requests (docs/A1-PLAN.md P6c; docs/DEV.md, "Security must-haves": nothing PhotonVox does may
 // delay 911). The session's worker takes a device's requests one at a time, and some wait on FreeSWITCH or vox-agent for seconds: a
 // transfer's result (with confirm-blind-transfer, until the target answers, up to 9 s), a park's look at the lot (up to 6 s), a cold
 // presence watch, a pickup's read of the lot. A 911 call, and every later request of it, take the session's urgent lane: each test sends

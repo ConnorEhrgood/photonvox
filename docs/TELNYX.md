@@ -1,7 +1,7 @@
 # PhotonVox and Telnyx: numbers, 911 and outside calls (backend, written 2026-12-21)
 
 Telnyx is a second carrier beside Hickory (HTC). It has an API, so PhotonVox orders numbers, registers their 911 address and reads them back itself.
-Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on production or an engine until the lead runs the steps in "Going live".
+Hickory's way is unchanged: an email, confirmed by hand. **Live since 2026-12-20/21 for one phone system, Photon's own office** ([LIVE-A.md](LIVE-A.md)); "Going live" is the steps for the next one.
 
 ## What is where
 - **Key and connection:** `carrier_connection` (migration 0024), one row, the API key sealed, platform-only (the API's database role has no privilege on it).

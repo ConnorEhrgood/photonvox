@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A whole-engine backup of a FusionPBX engine (BUILD-GUIDE Step 2; docs/ENGINE.md "Backup and restore"). Runs ON the engine, as root.
+# A whole-engine backup of a FusionPBX engine (docs/ENGINE.md "Backup and restore"). Runs ON the engine, as root.
 #   backup_engine.sh <out dir> [<certificate.pem>]
 # Makes <out dir>/engine-<hostname>-<UTC stamp>/ (mode 700):
 #   fusionpbx.dump[.enc]    pg_dump -Fc of the FusionPBX database: every domain, call history, SIP passwords and PINs

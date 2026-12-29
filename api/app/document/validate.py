@@ -155,7 +155,7 @@ def _called_back(doc: PhoneSystem) -> Set[str]:
 
 def _called_back_in_the_app_only(doc: PhoneSystem) -> Set[str]:
     """The users whose calls ring in the app only and whom a 911 call-back number rings directly. "App only" still lets the desk phone place calls,
-    911 included, so such a call-back could miss the phone that called 911 (BUILD-GUIDE §8; docs/A1-PLAN.md D10)."""
+    911 included, so such a call-back could miss the phone that called 911 (docs/DEV.md, "Security must-haves"; docs/A1-PLAN.md D10)."""
     return {u for u in _called_back(doc) if doc.users[u].ring == "app"}
 
 

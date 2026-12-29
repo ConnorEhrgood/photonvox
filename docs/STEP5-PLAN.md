@@ -1,4 +1,4 @@
-Plan for R1 Step 5 (PhotonVox side), 2026-12-11; WP0-WP11 built by 2026-12-12 (each package's "As built" notes are the spec where they differ); the staging verification (§6) not run yet
+**What this is today:** the build plan of the monitoring pane, the alerts and the PhotonConsole feed, all built and live since 2026-12-12; kept because code cites its sections as their specification (each package's "As built" notes win where they differ). Its schedule and open decisions are history. The build guide, the build log and the gate report it names are no longer in the repository. The staging verification (§6) was run up to S5's setup only.
 
 # PhotonVox R1 Step 5: the monitoring pane and PhotonConsole (build plan)
 
@@ -6,13 +6,13 @@ Made from two draft plans (one written for correctness first, one written for th
 drafts disagreed, the doubtful claims were checked against the repositories before choosing. Nothing was edited or run to write it. No host,
 engine or database was contacted.
 
-**Read with:** ARCHITECTURE §11a, §12, §14 and §18a; BUILD-GUIDE "Step 5", §3, §4 item 4, §5, §7 and §9; BUILD-LOG 2026-11-27 and 2026-12-11;
-DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
+**Read with:** ARCHITECTURE §11a, §12, §14 and §18a; [DEV.md](DEV.md);
+DEPLOY.md "The live engine"; DEMO.md; SPIKES.md §2b.
 
 **Constraints:**
 - **GDMS is not available.** There is no API key, and Step 4 waits for one. GDMS is therefore an optional second source. Everything here works
   without it, and when it arrives it adds information without changing any shape.
-- **PhotonConsole (`~/projects/photon`) is not changed.** §8 describes its side only as a proposal, which needs Connor's go-ahead (GATE 5).
+- **PhotonConsole (the `pol` repository) is not changed.** §8 describes its side only as a proposal, which needs Connor's go-ahead (GATE 5).
 - **Phase A1 is being built at the same time in the same repository.** It takes migrations 0011–0014 and adds app devices. Step 5 provides a
   hook for app devices and imports nothing from A1.
 - **Production belongs to Connor.** No command runs on `py`, on CT 600 or on any production instance without his go-ahead for that command,
@@ -1869,7 +1869,7 @@ and PhotonConsole's side. No migration (the chain stays 0011 → 0017 → 0015 �
   customer kind, which the schema lacked); severity `info` is a 933 call; `sites[]` also names a problem's site; the two-timezones sample's
   extension 101, used only by a softphone, reads `app_only` as the rules say it (`no_phone` before), in the sample and its two invalid
   copies. The README says how the route is tested and refuses.
-- **PhotonConsole's side is a proposal file only:** `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md` (§8 refined with what was built:
+- **PhotonConsole's side is a proposal file only:** `contract/console-feed/README.md`, "PhotonConsole's side" (§8 refined with what was built:
   every answer and what PhotonConsole does about it, the poller's timezone and cadence, the trunk names, the questions for Connor; the
   PhotonConsole facts read, read only, from branch `photonconsole` at 9c41c68). Nothing in `~/projects/photon` was changed. WP11 still
   owes §8's copy into the README (it can point to the proposal).
@@ -1978,7 +1978,7 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
   next deploy changes: 0015 and 0016, the `monitor` service, `OPS_ALERT_EMAIL`, `MONITOR_ALERTS` off by default; the runbook's step 3, P1
   and the chain with 0016; steps 9 and P6 install the repository's agent, 0.5.0 once `lead` is merged); OPERATIONS.md (§11, the monitor and
   alerts as they run; §3's settings; §5); DEV.md (Step 5's ports and test projects; the staging helpers); `.env.example` (the monitoring and
-  alert settings by name); `contract/console-feed/README.md` (§8's change, pointing to WP10's PHOTONCONSOLE-PROPOSAL.md as its copy of
+  alert settings by name); `contract/console-feed/README.md` (§8's change, as its copy of
   record). This plan's and `rules.py`'s and `classify.py`'s "agent 0.2.0" now say 0.3.0 or later (WP3 as built). **Not here:** ENGINE.md
   (what staging pings and runs is recorded after §6, by the lead: STEP5-STAGING S10) and the BUILD-LOG entry (the lead's, with §6).
 - **WP10's hand-off, the throttle** (`app/throttle.Throttle`, used by pairing, enrollment, the feed, Check now, door calls, the

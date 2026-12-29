@@ -1,6 +1,6 @@
 # The buttons on desk phones
 
-Written 2026-12-23. **Built on branch `feature/phone-buttons`, behind a setting that is off (`PHONE_BUTTONS`). Tested against the fake GDMS only: no real phone, engine or GDMS account has been
+Written 2026-12-23. **Built, deployed on 2026-12-27 (per the deploy record), behind a setting that is off (`PHONE_BUTTONS`). Tested against the fake GDMS only: no real phone, engine or GDMS account has been
 touched.** Section 7 is the list for the bench, and it comes before any customer.
 
 A page where people say what the buttons on the desk phones do: a colleague's status, speed dials, parked calls, voicemail, transfer, paging. For everybody, for a site, for a phone model, or for one

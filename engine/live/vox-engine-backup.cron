@@ -1,4 +1,4 @@
-# PhotonVox: the nightly whole-engine backup of a FusionPBX engine (docs/DEPLOY.md, "Connor's runbook", step 18). PROPOSAL: not installed anywhere.
+# PhotonVox: the nightly whole-engine backup of a FusionPBX engine (docs/DEPLOY.md, P9). NOT INSTALLED anywhere (docs/LIVE-A.md).
 # Installed as /etc/cron.d/vox-engine-backup on the engine (root:root 0644). Needs /root/photon-changes/backup_engine.sh and the suite's backup
 # certificate at /root/photon-changes/backup-cert.pem (DEPLOY.md P2 and P9): both parts are sealed as they stream, the key is never on the engine.
 # Reads FusionPBX (the whole script at low priority: nice 19, idle I/O); writes only /root/engine-backups (mode 700), keeping 7 nights.

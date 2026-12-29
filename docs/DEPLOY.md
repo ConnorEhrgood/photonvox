@@ -1,251 +1,144 @@
-# PhotonVox in production: the first deploy
+# PhotonVox in production: deploy, roll back, and the engine runbooks
 
-Prepared 2026-11-13 and **deployed the same evening** (see "Deployed" below). Hosting is decision 18 (ARCHITECTURE
-§16): PhotonVox's cloud runs on the shared Photon host until there are paying customers or the host gets tight; the PBX engines stay in the
-colo. GATE 1c and the write role were applied on 2026-11-13/14 and PhotonVox writes to the live engine: see "The live engine" below
-(the sections after this one describe the first deploy as it was planned and done).
+How PhotonVox gets onto the shared Photon host, how to go back, and the runbooks for each change on the live phone engine. Day-to-day operation (health,
+logs, kill switches, alerts) is [OPERATIONS.md](OPERATIONS.md); what is installed on the live engine is [LIVE-A.md](LIVE-A.md); the engine itself is
+[ENGINE.md](ENGINE.md).
 
-## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; steps 0-16 RUN 2026-12-12 and 13)
+**Production has real customers and real 911 behind it.** A deploy of the cloud, every command on CT 600 and every write to GDMS or a carrier needs the
+owner's approval, per command where a section says so. **Never dial 911, 9911, 988, 112 or an N11 code as a test**, and 933 only where the carrier has
+confirmed it.
 
-**State on 2026-12-22, from our notes:** steps 0 to 16 were run on the evening of 2026-12-12 (deploy 28cf04e, the write role's scope, agent 0.5.0, one
-sealed backup by hand, both changes for Hickory, the listen-in codes off). Step 18 (the nightly engine backup) is not installed. The demo's steps were
-done another way on 2026-12-21, on Photon Industries. Step 32 has not been run: no Hickory phone is converted. What is on the engine now:
-`docs/LIVE-A.md`. The text below is as it was written before the evening.
+| To do | Section |
+|---|---|
+| Ship a new version | [Deploy a new version](#deploy-a-new-version) |
+| Go back | [Roll back](#roll-back) |
+| Restore the database | [Restore](#restore) |
+| Keep a release's change away from a customer until a planned evening | [Holding an organization's changes](#holding-an-organizations-changes-publish_hold) |
+| What a release needs before, after and on the way back | "The December audit's release", "The second way out for 911", "Moving numbers in from another provider" |
+| Put a new customer on the live engine | [A new phone system on the live engine](#a-new-phone-system-on-the-live-engine-in-order) |
+| Alerts by email, the PhotonConsole feed | "Step 5's checkpoints A, B and C" |
+| Change something on CT 600 | "Blocks for the live engine" (R1 to P9), "The engine's database logins", "HUEPC" (H0 to H6, E1 to E5, G1, G2) |
+| Change over Hickory's phones | "Hickory fully managed", stages 1 and 2 |
+| The app's calling on the live engine | "GATE A1a" |
+| A host that has no PhotonVox yet | [Setting up a new host](#setting-up-a-new-host) |
 
-This is the one sequence to follow. It strings together the sections below (P1-P9, E1-E3, G1-G2, H4-H6, Step 4's steps 1-14), which
-keep the long explanations. Every step names its purpose, its command, what to expect, its undo, whether it is read-only, and when:
-
-- **[tonight]**: no customer impact; fine tonight (2026-12-12 is a Saturday).
-- **[quiet hour]**: changes what Hickory's phones do, or touches both domains: a weekday evening after Hickory Church's office has
-  closed. Never Saturday night or Sunday morning (services).
-- **[Connor]**: only Connor can do it (an account, a number, a decision).
-
-Every command on CT 600 goes through `py` and needs Connor's go for that command. Run from the runner, in a shell with:
+The commands run from the operator's machine, in a clean checkout of this repository, in a shell with:
 
 ```bash
 VOX='cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml'
 HUEPC=<Hickory Church's organization id>
 ```
 
-Where a step says "run block X", the exact commands are in that block further down this file; run it as written there.
-`… manage <command>` below is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`.
+`prod` is the ssh alias of the Photon host and `py` that of the Proxmox host; the live engine is its container CT 600, reached with `pct`.
+`… manage <command>` is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`. Files the runbooks keep outside the repository, on the
+operator's machine: `~/vox-takeover/data` (dry runs, checksums), `~/backups/ct600` (engine dumps), `~/.config/photonvox` and `~/keys` (secrets).
 
-| # | Step | Read-only | When |
+**"A quiet hour"** is a weekday evening after Hickory Church's office has closed. Never Saturday night or Sunday morning (services).
+
+## What is live
+
+From the deploy records; not read on the host when this was written.
+
+| Commit | Live since (UTC) | Schema | What it brought |
 |---|---|---|---|
-| 0 | Nothing left on CT 600 from the 2026-12-12 drill | yes | tonight |
-| 1 | `OPS_ALERT_EMAIL` in production's `.env` | no (one line) | tonight, Connor |
-| 2 | What is deployed now; a host backup; nothing publishing | yes (the backup writes a file) | tonight |
-| 3 | P1: deploy `main` | no (the app only) | tonight |
-| 4 | H0: HUEPC's drift | yes | tonight |
-| 5 | P2: the scripts onto CT 600 | no (files in /root/photon-changes) | tonight |
-| 6 | P3: the scoped role's check | yes | tonight |
-| 7 | P4: a dump before the grant change | yes for FusionPBX (writes a dump) | tonight |
-| 8 | P5: `gate-rw-scope` (the write role held to its own domains) | no | tonight |
-| 9 | P6: vox-agent 0.4.0, operations unchanged | no (agent restart) | tonight |
-| 10 | P9: one sealed engine backup by hand, to the NAS | yes for FusionPBX | tonight |
-| 11 | H5 and E2's dry run: what the two HUEPC changes would do | yes | tonight |
-| 12 | E1: the decision on HUEPC's 911 (made 2026-12-12: retire it, and a 9 before any number is accepted) | — | Connor |
-| 13 | Change 1: E2 + E3, Emergency-911 retired, 9 accepted before any number (911, 9911 and every call entirely PhotonVox's routes), and 211, 511, 611 and 811 routed (411 stays off) | no | quiet hour |
-| 14 | G1 + G2: the engine's global listen-in codes off, then the baseline | no (both domains) | quiet hour |
-| 15 | H4 (or P7): vox-agent may back up | no (agent restart) | tonight or with 16 |
-| 16 | Change 2: H6, the standard features without listen-in | no | quiet hour |
-| 17 | Optional calls on HUEPC (never 911/933/988) | — | quiet hour, Connor with Hickory's okay |
-| 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
-| 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
-| 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migrations 0018 and 0019: stage 2's command ships with it, inert until an operator runs it), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
-| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over: one phone the first evening, the others a day later, the main office last, the Elevator never ("The Hickory evenings, in order") | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
+| 8fa15f3 | 2026-12-24 04:32 | 0031 | The December audit's release. Hickory held with `PUBLISH_HOLD` |
+| 059aff2 | 2026-12-27 04:10 | 0034 | The second way out for 911, Yealink phones, phone buttons, the spreadsheet importer: all off |
+| **48eb4c0** | **2026-12-28 04:09** | **0035** | Number transfers, off |
 
-Steps 31 and 32 are the sections "Hickory fully managed, stage 1" and "stage 2" below (written 2026-12-13; they need step 13 first).
+To see what runs now: `curl -s https://api.vox.photonind.com/readyz` (`schema`, `expected`), and the commit of each container:
+`ssh prod 'docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" photonvox-api-1 photonvox-web-1'`.
 
-GATE A1a (the PhotonVox app's calling on live-a) is not in this runbook: it waits for Connor's decisions and has its own section, "Proposed
-for GATE A1a", below. Nor are Step 5's checkpoints B and C (alerts by email, the PhotonConsole feed's token): "Step 5's checkpoints A, B and
-C" below; checkpoint A is step 3 (with step 1 before it).
+- **Hickory's hold stands** until its 911 evening ("The December audit's release", below): the new 911 route waits there.
+- Images kept on the host as ways back: `before-911`, `before-next`, `before-porting` (beside `previous`, which every deploy moves).
+- Which features are off, and the setting of each: the flags list in the [README](../README.md#feature-flags).
 
-**0. (read) Nothing left on CT 600 or `py` from the 2026-12-12 drill** [tonight]. The drill's backup of live-a was streamed (`pg_dump -Fc`
-and the file tar to standard output through `pct exec`; the scripts write nothing on the engine), restored on LXC 800 and then deleted
-there and on the runner. This confirms it on the engine side, which no agent was allowed to read:
-`ssh py 'ls -la /tmp; pct exec 600 -- bash -c "ls -la /root/photon-changes /tmp /var/tmp; ls -d /root/engine-backups /var/lib/vox-agent/backups 2>&1"'`
-Expected: no file dated 2026-12-12 anywhere listed; `/root/photon-changes` holds only November's scripts, `*.pass` files and
-`fusionpbx-pre-*.dump`; both `ls -d` say "No such file or directory" (0.4.0 and P9 not yet run). Undo: none.
+## Deploy a new version
 
-**1. `OPS_ALERT_EMAIL` in production's `.env`** [tonight, Connor]. The deploy in step 3 starts Step 5's `monitor` service; without this
-address nobody is emailed when monitoring stops (`deploy.sh` warns). Check (prints a count, never the value):
-`ssh prod 'grep -c "^OPS_ALERT_EMAIL=." /opt/photon/vox/.env'` → `1` when set. To set it:
-`ssh prod 'cd /opt/photon/vox && cp -p .env .env.bak-20261212 && echo "OPS_ALERT_EMAIL=<address>" >> .env'`, then the check → `1`.
-Undo: `ssh prod 'cd /opt/photon/vox && cp -p .env.bak-20261212 .env'`.
+1. **Read what the release needs first.** A new migration, a new setting or a change that the next publish carries onto an engine has a section below. If the
+   next publish must wait for a planned evening, set [`PUBLISH_HOLD`](#holding-an-organizations-changes-publish_hold) before the deploy.
+2. **The gate:** `scripts/test-all.sh` on the commit ([DEV.md](DEV.md)). No CI runs on a push.
+3. **Before** (reads): `… manage busy` prints `0`; `… manage drift $HUEPC` shows nothing that was not there after the last deploy.
+4. **Deploy,** from a clean checkout of the commit that has the `photon-ui` repository beside it (`../photon-ui`: the script checks the vendored shell against it):
+   ```bash
+   git worktree add --detach ../photonvox-deploy origin/main
+   cd ../photonvox-deploy && git log -1 --oneline && scripts/deploy.sh
+   ```
+   It ships exactly that commit (`git archive`, then `rsync`; the host's `.env` is never overwritten), seals a dump of the database into
+   `/opt/photon/backups/vox-deploy/` (the newest five), keeps the running images as `photonvox-api:previous` and `photonvox-web:previous`, builds, prints whom
+   `PUBLISH_HOLD` holds, waits until nothing is being published, runs the migrations in the one-shot `migrate` service and starts `api`, `worker`,
+   `monitor` and `web`. The shared proxy is not touched.
+5. **The last line is the result.** Only `deployed <sha>` means deployed: every container runs that commit, the monitor is healthy and the site answers. The script
+   stops at the first failure and prints the way back.
+6. **After** (reads): `readyz` says `"ok": true` with `schema` equal to `expected`; `… manage show $HUEPC` says `ready`; `… manage drift $HUEPC` as in 3, but for
+   rows listed as `waiting`, which are the release's own change; `… manage check-911`; the other products on the proxy answer (the script prints them).
 
-**2. (read) What runs now, a host backup, nothing publishing** [tonight].
-`ssh prod 'cd /opt/photon/vox && docker inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" $(docker compose -f docker-compose.yml -f docker-compose.prod.yml ps -q web)'`
-→ the commit deployed now (write it down: step 3's undo). Then
-`ssh prod '/opt/photon/photonboard/scripts/backup-host.sh && ls -l "$(ls -1d /opt/photon/backups/2*/ | sort | tail -1)" | grep vox'` → a new
-folder holding `vox-db.dump.enc`; and `ssh prod "$VOX exec -T api python -m app.manage busy"` → `0`. Undo: none.
+**While the new version starts, the pages and the API are away,** about 20 to 25 seconds in the deploys so far; if a migration fails they stay away until the way back
+is run. Calls, 911 and voicemail do not need them. A deploy writes nothing to an engine.
 
-**3. P1: deploy `main`** [tonight]. Ships everything merged since the last deploy: A1's packages and migration 0011, Step 4's 0017 (GDMS,
-phones, enrollments) and the Phones pages, Step 5 (migrations 0015 and 0016, the new `monitor` service with alerts recorded and not sent,
-the pane, the PhotonConsole feed: "Step 5's checkpoints" below; this deploy is checkpoint A), add-domain (refused on live-a until step 26),
-the HUEPC branch (`import-routes`, `protect-unretire`, `standard-features`, the wider drift check, the publish's emergency read and row
-lock). It writes nothing on CT 600. **From this deploy until step 13, every publish of HUEPC is refused** (this includes the customer API's
-publish and restore for HUEPC's admins): the new read of the engine's own dial plans finds Emergency-911 taking 911 on a transfer. It is
-refused before anything is written (the version is `failed`, its error ends "refused before anything was written to the engine"; the engine,
-its cache and PhotonVox's record of it are untouched), but HUEPC cannot change a greeting or a user in the meantime. So deploy this when step 13
-is scheduled, or tell Hickory's admins; and nobody should publish HUEPC in between by hand. From a clean checkout beside `photon-ui` (deploy.sh needs `../photon-ui`; the main working tree had
-another session's uncommitted edit on 2026-12-12):
+## Roll back
+
+The way back is the images that ran before, started without `migrate`:
 
 ```bash
-git -C ~/projects/photonvox fetch origin
-git -C ~/projects/photonvox worktree add --detach ~/projects/photonvox-deploy origin/main
-cd ~/projects/photonvox-deploy && git log -1 --oneline && scripts/deploy.sh
+ssh prod "cd /opt/photon/vox && IMAGE_TAG=previous docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps api worker monitor web"
 ```
-Expected: the build, the migrate service's upgrades, `monitor running healthy`, `api 200`, `web 200`, board/account/console `200`, no
-`OPS_ALERT_EMAIL` warning, `deployed <sha>`. Then `ssh prod "$VOX exec -T api python -m app.manage show $HUEPC"` → state `ready`.
-Undo: **not a plain redeploy of the old commit.** The database is then at migrations (0015, 0016) the old code does not know, so the old
-commit's `migrate` service fails and `deploy.sh` stops there (the containers running when it stops are kept). The undo is a fix forward;
-if the app must go back anyway: deploy the old commit, then `ssh prod "$VOX up -d --no-deps api worker web"` to start its images without
-`migrate` (not rehearsed). Never `alembic downgrade` (step 5 of Step 4's list below explains what it drops). Remove the checkout after
-step 30 with `git -C ~/projects/photonvox worktree remove ~/projects/photonvox-deploy`.
 
-**4. (read) H0: HUEPC's drift** [tonight]: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"`
-Expected: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed` all `[]`; `engine_listen_in` lists
-`intercept-ext-polycom` (290) and `nb-conference` (345) (information only, until step 14). Anything else: a hand edit since the last
-publish; stop and look. Undo: none.
+- `migrate` is left out because the version before does not know the newer migrations and would fail on them. Its code runs on the newer schema as long as the
+  migrations only added things; each of 0027 to 0035 does. For the same reason `scripts/deploy.sh` on an older commit works only when no migration came in between.
+- **Never `alembic downgrade`.** It drops tables that hold records which must be kept: the 911 confirmations (0028), the signed transfer letters (0035).
+- A release that added a kind of problem or a setting in the phone system's document needs a step before the old images start: see "The way back" in that release's
+  section below, newest first.
+- The images kept under a name of their own (`IMAGE_TAG=before-porting`, for example) are started the same way.
+- If a migration changed data, the database has to go back too: the dump in `/opt/photon/backups/vox-deploy/`, restored as below.
+- This command has been tested against fakes (`scripts/deploy.sh`'s tests), not on the production host.
 
-**5. P2: the scripts onto CT 600** [tonight]: run block P2. Expected: the same three sha256 sums on CT 600 and on the runner. Undo: P2's.
+**To take PhotonVox off the host entirely:** remove `vox.caddy` from the proxy's sites, `caddy validate` and `caddy reload`,
+`docker network disconnect vox-edge photonboard-proxy-1`, then `docker compose -f docker-compose.yml -f docker-compose.prod.yml down`. The database's volume stays until
+it is removed on purpose.
 
-**6. (read) P3: the scoped role's check** [tonight]: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh check huepc.pbx-pa.photoninfra.xyz'`
-Expected: `photonvox_rw role: 1`, `the managed list: 0`, `tables with row security: none`, owners `fusionpbx`, `domains: 2`. Stop if any
-table already has row security. Undo: none.
+## Restore
 
-**7. P4: a dump before the grant change** [tonight; reads FusionPBX, writes one file]: run block P4. Expected: about 4 MB or more, the same
-sha256 on CT 600 and in `~/backups/ct600/`. Undo: none (a file).
+The nightly `vox-db.dump.enc` (or a deploy's dump), decrypted with the backup key, which is on neither machine, into a fresh `db`:
+`pg_restore -U photonvox -d photonvox --no-owner --clean --if-exists`, then the `.env` from the encrypted secrets.
+(pg_dump warns about circular foreign keys in TimescaleDB's own catalog; harmless.)
 
-**8. P5: the write role held to its own domains** [tonight; one transaction, no restart; FusionPBX's own login is a superuser and is not
-affected by row security]: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh apply huepc.pbx-pa.photoninfra.xyz'`
-Expected: 31 lines `ok`, no `FAIL`. Then step 4's drift (all `[]`) and PhotonConsole's read (P5 below) → `2`.
-Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh undo'` → `removed: row security on 0 of the ten tables, policies 0, list 0, function 0`.
+## Where it runs
 
-**9. P6: vox-agent 0.4.0 on CT 600, its operations unchanged** [tonight; a restart does not drop calls]: run block P6.
-Expected: `active`, then `'agent'` the repository's version (`agent/vox_agent.py`'s `VERSION`: 0.4.0 at e69aea2, **0.5.0 once Step 5's
-`lead` is merged**, which carries A1 P11's read-only `presence_in_domain` too), `'operations': ['cache/delete', 'check', 'live',
-'status']`, `'domains_limited': True`. Undo: P6's (the `.bak-20261212` copies).
+| What | Where |
+|---|---|
+| Host | The Vultr host `photon-infra-a` (`ssh prod`, user `deploy`), beside PhotonID, the directory, PhotonConsole and PhotonBoard |
+| Folder | `/opt/photon/vox` (owned by `deploy`); its `.env` exists only there (mode 600) and in the nightly encrypted backup |
+| Stack | Compose project `photonvox`: `db` (its own Postgres, volume `photonvox_db_data`), `migrate` (one-shot), `api`, `worker`, `monitor`, `web`. Files: `docker-compose.yml` + `docker-compose.prod.yml` |
+| Names | `vox.photonind.com` (the web app) and `api.vox.photonind.com` (the API), DNS only (grey cloud), pointing at the host (144.202.2.169) |
+| Proxy | The shared Caddy (`photonboard-proxy-1`), site file `deploy/caddy/vox.caddy`, network `vox-edge`, containers addressed as `vox-web` and `vox-api` (never `web`/`api`: another product's `api` shares the proxy's other networks) |
+| Engines | In the colo, reached over mgmtnet: the host is overlay peer `console-host`, 10.2.1.5; Docker masquerades the containers to it |
 
-**10. P9: one sealed engine backup by hand, then to the NAS** [tonight; reads FusionPBX at low priority]: run block P9 (the suite's
-backup certificate onto CT 600, `backup_engine.sh` into `/root/engine-backups`). Expected: the MANIFEST (FusionPBX 5.5.12, 2 domains, the
-counts, two parts sealed in pieces (`.enc.000`, one piece for each 512 MB) with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
+## Memory
 
-```bash
-d=$(ssh py 'pct exec 600 -- bash -c "ls -1d /root/engine-backups/engine-* | tail -1"'); n=$(basename "$d")
-mkdir -p -m 700 ~/backups/ct600/"$n"
-for f in $(ssh py "pct exec 600 -- ls $d"); do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
-chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc.*)
-```
-Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
+Measured idle, after a start, on 2026-11-13, when the host (3916 MB) had about 1950 MB available. The ceilings are in `docker-compose.prod.yml`:
 
-**11. (read) What the two HUEPC changes would do** [tonight].
-- Change 2's dry run (H5): `ssh prod "$VOX exec -T api python -m app.manage standard-features $HUEPC"` → 22 in `add`, `"details": 178`,
-  `"already_there": ["recordings"]`, **`"conflicts": []`**, 9 `excluded`, 5 `before_the_routes`. Any conflict or other counts: stop.
-- Change 1's dry run (E2's first command, with the 9 and 211/511/611/811; 411 stays off): `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101
-  --outside-prefix 9 --information on Emergency-911" > ~/vox-takeover/data/e2-dry-run.json`, then the summary command in E2 → **`new_rows` 18,
-  `changed_rows` 10** (the 10 are the 911 and 9 rows; the 18 are the new `photonvox.information` dial plan and its 17 details), **59 forms: 21
-  changed, 38 unchanged**, every form people dial listed before and after, 911 and 933 read from the engine's own dial plans, all 8 ok.
-  Nothing is written.
-Undo: none.
+| Container | Ceiling | Idle use |
+|---|---|---|
+| api | 256 MB | 76 MB |
+| worker | 160 MB | 66 MB |
+| db | 256 MB (+128 MB swap), `shared_buffers` 64 MB, 40 connections | 42 MB |
+| web | 32 MB | 5 MB |
+| migrate | 192 MB, runs once per deploy and exits | |
+| monitor (added 2026-12-12) | 128 MB | about 60 MB |
+| **Total** | **832 MB** (+192 during a deploy) | **about 250 MB** |
 
-**12. E1: the decision on HUEPC's 911** [Connor]. Decided 2026-12-12: retire Emergency-911, and users never have to dial 9 before dialing
-out (a valid number dialed without it goes out). The hand-built Emergency-911 is
-skipped on a call's first hunt (PhotonVox's `photonvox.emergency` route carries every dialed 911 today) but takes 911 and 9911 on any transfer
-within the domain (`*870` redial after 911, `*67911`, a blind transfer), with HUEPC's outbound caller ID instead of the 911 one; and 9911 and
-9933 (9 is the outside-line digit people at Hickory dial from habit) reach no dial plan today: the phone gets 480. So: retire Emergency-911,
-and set the site's outside-line digit to 9, which the compiler writes as an **optional** 9 in front of every outbound route (never required:
-a number dialed without it routes exactly as before; docs/ENGINE.md, "HUEPC: 911 with a 9", proves it form by form). **And (decided 2026-12-12, with no
-7-digit dialing) 211, 511, 611 and 811 routed, with or without that 9; and (decided 2026-12-13: 411 on its own switch, off for now)
-411 is NOT routed for Hickory** (docs/ENGINE.md, "HUEPC: the N11 numbers"; ARCHITECTURE decision
-34): 411 is usually charged per call by the carrier, which nothing here can count or cap, so it has a switch of its own and stays off until
-Connor turns it on (block E5, and the 411 caveat below E4). One change, one publish.
+A deploy builds the two images on the host (pip and `npm ci` + Vite: a few hundred MB for a minute or two), as PhotonConsole's deploy does.
+The watcher already alerts below 300 MB available. **The move to its own VPS** (decision 18) comes with paying customers, or when the host's
+available memory stays under about 800 MB.
 
-**13. Change 1: Emergency-911 retired, 9 accepted, and 211, 511, 611 and 811 routed (411 off), so 911 is PhotonVox's managed route only, 9911
-reaches it, and 211, 511, 611 and 811 go out** [quiet hour]. Run block E2 (dry run, then `protect-apply`), then block E3 (the publish with HUEPC's
-checksums before and after).
-**How to confirm the publish wrote nothing else:** step 11's dry run lists exactly 10 rows changed and 18 new (changed: Emergency-911's
-`dialplan_enabled`; the five PhotonVox routes' XML: block, emergency, national, service, toll_free; and the pattern of the four that have one,
-as a dial plan detail; new: the `photonvox.information` dial plan and its 17 details; no extension, number, menu, voicemail or ring group row),
-named one by one; E3's `diff` of the two checksum files shows **one line pair for `v_dialplans` and one for `v_dialplan_details`**, and
-`v_extensions`, `v_voicemails`, `v_destinations`, the menu tables and the ring group tables **identical**; the publish reports `"state": "ready"`
-and its checks all `"ok": true`, among them 911, 933, 9911 and 9933 read twice (`emergency, read`: from the plan; `emergency, live read`: from
-the engine's own dial plans, from every extension, on a first hunt and on a transfer), never dialed; drift all `[]`. If production's document
-differs from the one proved (an international country allowed, say), the dry run says so: more routes in the 10 changed rows (and the information route's rows are the same either way). (If the decision had been to leave
-it, there would be no publish; step 4's drift is the check.)
-Undo: block E3's undo (`protect-unretire`, the version before published again, one command on CT 600); drift `hand_built_changed` `[]` again.
-**Until this step is done, a publish of HUEPC is refused** (the live read finds Emergency-911 taking 911 on a transfer), before anything is
-written: nothing is put back because nothing was changed. **The undo is not a full return to the state before step 3**: it switches
-Emergency-911 on again, and the refusal applies again, so a publish of HUEPC (and step 16) waits for step 13 to be done again.
+## Reaching the engines
 
-**14. G1 + G2: the engine's global listen-in codes off** [quiet hour; both domains]. `*97<ext>` (intercept another extension's call, no
-PIN) and `*30<n>` (join conference n) are global dial plans reaching every domain, so HUEPC's features are not "without listen-in" until
-they are off. Run block G1 (its read first: both enabled, orders 290 and 345), then
-`ssh prod "$VOX exec -T api python -m app.manage watch-outside $HUEPC"` (G2). Expected: the two names and ids, the cleared cache files;
-drift `engine_listen_in` `[]`; `*97` alone still reaches voicemail. Undo: G1's (the same `update` with `true`, the same cache clear).
+- **mgmtnet** (the WireGuard overlay; its own repository): the host is the overlay peer `console-host`, 10.2.1.5, and Docker masquerades PhotonVox's containers to it.
+  The live engine accepts from that address alone: 5432 (the two database logins), 8781 (vox-agent) and 8782 (vox-gateway's admin port).
+- **Port 8780 on the live engine is PhotonConsole's status shim,** not PhotonVox's: vox-agent is on 8781 there and on 8780 on staging.
+- `Apply` (which writes upstreams and mail settings) is refused for the live engine; the roles' grants would refuse it too.
 
-**15. H4: vox-agent may back up** [tonight, or just before step 16; an agent restart]: run block H4 (`backup` added only). If Step 4's demo
-follows soon, run block P7 instead (step 26): it adds `backup`, `domain/add` and `domain/remove` in one go. Expected: `active`, the
-operations line. Undo: H4's (the `.bak-features-20261212` copy).
-
-**16. Change 2: the standard features without listen-in** [quiet hour; HUEPC's feature codes change; after step 13: with Emergency-911 still on,
-speed dial `*0` is one more transfer path into it, and every later publish of HUEPC is refused]:
-`ssh prod "$VOX exec -T api python -m app.manage add-standard-features $HUEPC"; echo "exit $?"`
-Expected: `exit 0`, `"outcome": "added"`, a backup (`<stamp>-pre-features-huepc…dump`, about 4.3 MB), `written` 22 dial plans and 178
-details, `cache cleared`, `"changed_elsewhere": []`; then drift all `[]` (`standard_changed` included). Exit 1 (`refused`/`undone`): nothing
-stays on the engine; exit 3 (`stuck`): run the undo. Run again: `"already added"`.
-Undo: `ssh prod "$VOX exec -T api python -m app.manage remove-standard-features $HUEPC"` → `"outcome": "removed"`, 22 removed; drift `[]`.
-
-**17. Optional calls on HUEPC** [quiet hour, Connor, with Hickory's okay; **never 911, 933 or 988**]: one desk phone to another; `*97`
-(voicemail); a call parked on `*5900` and picked up with the announced slot (`*5901`) from another phone. Undo: none.
-
-**18. The nightly sealed engine backup (proposal; not run anywhere)** [tonight once approved; needs steps 5 and 10]. Today live-a has no
-backup of its own beyond the dumps taken by hand. Proposed: `engine/live/vox-engine-backup.cron` on CT 600 (03:45 every night, P9's
-command at low priority, sealed to the suite's certificate, 7 nights kept in `/root/engine-backups`), and step 10's copy to the NAS run
-each morning from the runner.
-
-```bash
-ssh py 'pct exec 600 -- systemctl is-active cron'                       # read: cron runs on CT 600 (expected: active)
-scp engine/live/vox-engine-backup.cron py:/tmp/
-ssh py 'pct push 600 /tmp/vox-engine-backup.cron /etc/cron.d/vox-engine-backup --perms 0644 && rm /tmp/vox-engine-backup.cron && pct exec 600 -- cat /etc/cron.d/vox-engine-backup'
-```
-Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two parts in `.enc.NNN` pieces and MANIFEST) and
-`/var/log/vox-engine-backup.log`. Undo: `ssh py 'pct exec 600 -- rm /etc/cron.d/vox-engine-backup'`. Open: nothing alerts when a night's
-backup fails (the morning copy finds no new folder); the copy to the NAS is by hand until it has a scheduler (OPERATIONS O1).
-
-**Step 4's demo** (a real Photon organization beside HUEPC on live-a, a real HTC number, a GRP2602G enrolled by scanning). The detail is
-in "Step 4's demo on the live engine" below; these are its steps in this runbook's order. None changes HUEPC (each ends with its drift,
-0). They can run on any evening once Connor's items (19-22) are done.
-
-- **19. [Connor] The organization:** in the directory, Photon's own (or a demo) organization with **vox** on and a site at the address
-  where the demo phone will sit (its 911 address). Undo: switch vox off.
-- **20. [Connor or agent] The 911 address:** Platform → 911, or `ssh prod "$VOX exec -T api python -m app.manage set-911 <org> <site id>
-  <key> <street> <city> <state> <zip> <note>"`. Expected: validated. Undo: none needed (a record).
-- **21. [Connor] The HTC number:** routed by HTC to live-a's trunk like HUEPC's, its 911 address registered with HTC; staff assign it to
-  the organization (`PUT /platform/numbers/<number>`). Undo: unassign; HTC releases it.
-- **22. [Connor] GDMS:** organization "PhotonVox" (196883), root site "Photon" (836355); the go for the first GDMS writes.
-- **23. GDMS connected** [tonight]: `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod "$VOX exec -T api python -m app.manage gdms set"`
-  (standard input, never a command line), then `… manage gdms check` (read). Expected: names and lengths only, the check ok. Undo: `gdms off`.
-- **24. HUEPC's phones adopted** [tonight; read-only toward GDMS]: `… manage gdms adopt $HUEPC 836356 <its site id>`. Expected: each phone
-  and its extension. Undo: none needed (records only).
-- **25. How phones reach live-a** [tonight]: `… manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public name or
-  address HUEPC's phones use>`. Undo: `set-sip-access live-a outbound_proxy=`.
-- **26. P7: live-a allows adding domains** [tonight; an agent restart]: run block P7. Expected: the operations line with `backup`,
-  `domain/add`, `domain/remove`; `ReadWritePaths` and `StateDirectory` as P7 says. Undo: P7's.
-- **27. The phone system created in PhotonVox** [tonight; nothing on the engine]: Phone system → Start as the organization's owner;
-  `… manage show <org>` prints its domain (`<6 characters>.sip.photoninfra.xyz`). Undo: none needed.
-- **28. P8: the domain added** [tonight; HUEPC unchanged, proved by the command itself]: `… manage add-domain <org>`. Expected:
-  `"outcome": "created"`, a backup, written 23 dial plans and 186 details, agent told, `"changed_elsewhere": []`; then
-  `… manage drift $HUEPC` all `[]`. Undo: `… manage remove-domain <org>`.
-- **29. Build and publish the demo phone system** [tonight]: in the app (one user, the number ringing them, the site's 911). Expected:
-  `ready`, its checks ok (911 and 933 read, never dialed); HUEPC's drift `[]`; one internal call on HUEPC (101 → 100). Undo:
-  `… manage unpublish <org> <domain>`, then step 28's undo.
-- **30. [Connor] The enrollment test:** Add phones → scan the GRP2602G → user → Add; plug it in; the card goes Added → Online →
-  Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
-  (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
-
-## Holding an organization's changes (`PUBLISH_HOLD`; December audit, 2026-12-23)
+## Holding an organization's changes (`PUBLISH_HOLD`)
 
 For a release whose next publish changes something on an engine that has to wait for a planned evening. A deploy never writes to an engine, but
 **any publish after it takes the release's change along**, a customer's small edit too. `PUBLISH_HOLD` in the host's `.env` lists the organizations (ids,
@@ -301,7 +194,9 @@ ssh prod "cd /opt/photon/vox && IMAGE_TAG=before-911 docker compose -f docker-co
 then look at the Overview: what somebody saved after the publish is still in the draft, and nobody sends it by itself. The pages promised that it goes live after the
 maintenance, so publish it. Remove the `before-911` images some weeks later.
 
-## The December audit's release (written 2026-12-23, for the merge on branch `audit/vox`; NOTHING in it has been run)
+## The December audit's release (migrations 0027 to 0031)
+
+**Live since 2026-12-24 (8fa15f3), per the deploy record. Still to do: Hickory's publish in a quiet hour, below; its hold stands until then.**
 
 API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
 `alembic_version`) and **migration 0028** (what a phone tells about itself: the table `app_device_event`, four columns on `app_device`, the problem
@@ -356,14 +251,16 @@ addresses with the carrier (true before too; new is that it is said). Tell them 
 **While the new version starts, the pages and the API are away** (the old containers are replaced before the migrations run). If a migration fails they stay away until
 the way back that `deploy.sh` prints is run. Calls, 911 and voicemail do not need them.
 
-**The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
+**The way back:** the images before, without `migrate` ([Roll back](#roll-back): the migrations stay, the version before runs with them). One
 thing first: the monitor before has no words for the four new kinds of problem. So stop this release's monitor and worker, delete those problems, then
 start the images before: `ssh prod "$VOX stop monitor worker"`, `ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -c \"delete from problem where
 kind in ('change_stuck', 'app_dialer_failed', 'emergency_read_differs', 'carrier_balance_low')\""`. **Never `alembic downgrade`:** below 0028 it would drop `app_device_event`, which holds each person's kept
 confirmation of the 911 notice (it refuses while the table holds anything). A phone system
 published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
 
-## The second way out for 911 (written 2026-12-23, branch `feature/911-backup`; NOTHING in it has been run)
+## The second way out for 911 (migration 0032)
+
+**Live since 2026-12-27 (059aff2), per the deploy record; no site has a second way out.**
 
 What it is: docs/911-SECOND-WAY-OUT.md, part 2. It does nothing until staff set it for a site, so the deploy changes no phone system.
 
@@ -394,7 +291,9 @@ update phone_system_version set document = document
 delete from problem where kind = 'emergency_second_way';
 ```
 
-## Moving numbers in from another provider (written 2026-12-27, branch `feature/porting`; NOTHING in it has been run)
+## Moving numbers in from another provider (migration 0035)
+
+**Live since 2026-12-28 (48eb4c0), per the deploy record, and switched off.**
 
 What it is: docs/PORTING.md. Off by default, and nothing writes a transfer while it is off, so the deploy changes no phone system and sends Telnyx nothing.
 
@@ -402,8 +301,8 @@ What it is: docs/PORTING.md. Off by default, and nothing writes a transfer while
 after it. One setting: `NUMBER_TRANSFERS=false` (the default). It follows 0034.
 
 **The proxy, before it is switched on:** a signed letter can be 5 MB, and PhotonVox's Caddy file lets 2 MB through. `deploy/caddy/vox.caddy` now allows 6 MB on `/platform/transfers/*/papers/*` alone, and keeps these requests out of the
-proxy's access log: a paper's address has its file's name in it, often with the customer's. (Both tried with Caddy 2.11.7, the version on the host, and its log settings.) It is copied into place by hand, as at
-the first deploy (step 5 there: `scp`, `caddy validate`, `caddy reload`; never recreate the proxy; Connor's go). Without it, larger scans fail in the browser with no sentence of ours, and the names of letters and bills are in the proxy's log.
+proxy's access log: a paper's address has its file's name in it, often with the customer's. (Both tried with Caddy 2.11.7, the version on the host, and its log settings.) It is copied into place by hand, as in
+[Setting up a new host](#setting-up-a-new-host) (step 5 there: `scp`, `caddy validate`, `caddy reload`; never recreate the proxy; Connor's go). Without it, larger scans fail in the browser with no sentence of ours, and the names of letters and bills are in the proxy's log.
 
 **After the deploy, still off:** `readyz` says schema 0035. `manage drift` for every phone system shows what it showed before. Platform has no Transfers.
 
@@ -440,21 +339,20 @@ holds (Telnyx's with their 911 registration), its carrier override (Telnyx's rou
 them again from the number's registration). Not touched: GDMS (a SIP server made there for the old domain stays; the reset makes no GDMS call). Undo:
 none for the phone system itself (the document is gone with it); `audit_log` keeps the record.
 
-## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; A went out with the deploy of 2026-12-12; B and C are not in our notes). Connor's go for each
+## Step 5's checkpoints A, B and C
 
-Step 5 (the monitoring pane, alerts, the PhotonConsole feed) is merged on `lead` and ships with the next deploy of `main`. Its three
-checkpoints (STEP5-PLAN §4 and §9 #1) are therefore one deploy and two later switches. The runbook's shell (`VOX`, `HUEPC`) applies, plus
-`DB() { ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -tAc \"$1\""; }` for the reads below.
+Monitoring, alerts and the PhotonConsole feed. **A is live since the deploy of 2026-12-12. Whether B (alerts by email) was ever switched on is not in the records: read `MONITOR_ALERTS` first. C's token waits for PhotonConsole's side.** Each needs the owner's approval.
 
-**What the next production deploy changes (Step 5's part):**
-- **Migrations 0015 and 0016** (expand only: new tables, and new columns with defaults). The chain is 0010 → 0011 (A1) → 0017 (Step 4) →
-  0015 → 0016. Never `alembic downgrade` to undo a step (the runbook's step 3).
+For the reads below: `DB() { ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -tAc \"$1\""; }`.
+
+**What they consist of:**
+- **Migrations 0015 and 0016** (new tables, and new columns with defaults).
 - **A new service, `monitor`** (the API's image, `python -m app.monitor`; 128 MB ceiling in `docker-compose.prod.yml`, about 60 MB used;
   `deploy.sh` waits up to two minutes for it to be healthy, and fails otherwise). It reads every active engine: live-a (CT 600) through
   vox-agent (`status` every 30 s, `live` for HUEPC's domain every 15 s: both already allowed there) and its database as `photonvox_rw` (one
   connection at most, read only, cut at 15 s; 911 records every 60 s, usage figures every 300 s), and the demo's engine (CT 610) the same
   way. **Nothing is written to any engine** and no agent operation is added.
-- **Settings:** `OPS_ALERT_EMAIL` (set before the deploy: the runbook's step 1; without it `deploy.sh` warns and staff are told nothing),
+- **Settings:** `OPS_ALERT_EMAIL` (in the host's `.env`; without it `deploy.sh` warns and staff are told nothing),
   `MONITOR_ALERTS` **default `off`**: every alert email is recorded in `alert_mail` as not sent, with its words, and none goes out. Defaults
   that need no line: `ALERT_MAIL_STREAM=outbound`, `ALERT_PHONE_OR_SITE=false`, `WEB_URL=https://vox.photonind.com`. `MAIL_SINK` must stay
   unset (production refuses it).
@@ -464,7 +362,7 @@ checkpoints (STEP5-PLAN §4 and §9 #1) are therefore one deploy and two later s
   (each engine's health, gateways and stock, the monitor's health, failed alert emails, maintenance windows), the Phones page's extensions
   and an extension's page (Check now reads vox-agent's `live` once), Settings → Alerts and Settings → PhotonConsole connection.
 
-**Checkpoint A: the monitor and the pane** (the runbook's step 3, with step 1 before it). After the deploy, read only:
+**Checkpoint A: the monitor and the pane** (live). Read only:
 ```bash
 ssh prod "$VOX ps --format '{{.Service}} {{.State}} {{.Health}}' monitor worker"     # monitor running healthy; worker running healthy
 DB "select now() - last_cycle_at, host from monitor_state"                         # under 30 s
@@ -475,8 +373,7 @@ ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"                   
 ```
 Expected: live-a `ok` with its agent's version and about 7 registrations, read within a minute; the demo's engine `ok`. Then look at
 Hickory's Dashboard (Connor, or staff, audited). **Settings that wait for Connor's answers:** `manage set-monitor live-a pinging=internal`
-only once CT 600 is known to ping (§9 #2, #3); `manage set-monitor live-a trunk=htc:htc` once vox-agent 0.3.0 or later runs there (the
-runbook's step 9, P6); `manage set-monitor-db live-a` with `photonvox_ro` optionally (§9 #5). **The demo's engine** (`demo-sim`, CT 610,
+only once CT 600 is known to ping (§9 #2, #3); `manage set-monitor live-a trunk=htc:htc` once vox-agent 0.3.0 or later runs there (block P6); `manage set-monitor-db live-a` with `photonvox_ro` optionally (§9 #5). **The demo's engine** (`demo-sim`, CT 610,
 simulated: never mailed): it reads "this engine doesn't ping phones…" and its phones "working, not checked" until its pinging is recorded too
 (ARCHITECTURE §14: until checked, no profile is taken to ping). Once the lead's staging verification (STEP5-STAGING S10) has kept the pinging
 on staging's `internal` and ENGINE.md records it, with Connor's go: `ssh prod "$VOX exec -T api python -m app.manage set-monitor demo-sim
@@ -485,8 +382,7 @@ ping" line and its 22 phones read working (the conference room, 110, stays among
 demo-sim pinging=` (the line comes back; nothing is mailed either way). If S10 reverted staging's pinging instead, leave `demo-sim` as it is.
 **Way back:** the monitor alone:
 `ssh prod "$VOX stop monitor"` (the pane, the suite's home line and the feed say the status isn't available; the worker emails
-"monitoring stopped" to `OPS_ALERT_EMAIL`, then hourly) and `ssh prod "$VOX up -d monitor"` to start it again; the code: the runbook's
-step 3 undo (0015's and 0016's tables stay, unused).
+"monitoring stopped" to `OPS_ALERT_EMAIL`, then hourly) and `ssh prod "$VOX up -d monitor"` to start it again; the code: [Roll back](#roll-back) (0015's and 0016's tables stay, unused).
 
 **Checkpoint B: alerts by email.** Needs Connor first: who receives HUEPC's alerts (§9 #6), the email decisions (§9 7a, 7b) and WP1's
 departure (2) (a registration collapse reaches customers as each site's own problem, in neutral words), and a Postmark token on the
@@ -516,17 +412,17 @@ queued is not sent (the sender goes by the mode when it sends).
 
 **Checkpoint C: the PhotonConsole feed** (deployed with A: no migration, no service; PhotonConsole itself is unchanged until GATE 5).
 C1: an owner or admin of HUEPC (`vox.console.manage`) makes the token under Settings → PhotonConsole connection; it is shown once and is
-given to PhotonConsole only at GATE 5 (`contract/console-feed/PHOTONCONSOLE-PROPOSAL.md` §2, C3: kept encrypted there). To look at one
+given to PhotonConsole only at GATE 5 (it must be kept encrypted there). To look at one
 answer first (it holds HUEPC's extensions; delete it after): put `Authorization: Bearer <the token>` in a 0600 file on the runner, then
 `curl -sS -H @<that file> https://api.vox.photonind.com/integrations/console/v1/phone-systems > /tmp/huepc-feed.json` and check it with the
 contract README's "Checking one answer by hand". C2: GATE 5, PhotonConsole's change, its comparison week, the conversion in place and the
-retirement of `photon_ro` and the shim (the proposal; STEP5-PLAN §8, §9 #9; each CT 600 command its own go). **Way back:** revoke the token
+retirement of `photon_ro` and the shim (`contract/console-feed/README.md`, "PhotonConsole's side"; each CT 600 command its own go). **Way back:** revoke the token
 on the same page (the next poll gets 401); PhotonConsole's old poller keeps working until the conversion.
 
 ## The live engine (FusionPBX on CT 600, 10.10.0.21), since 2026-11-14
 
-**What is installed, with versions and dates: `docs/LIVE-A.md`.** Updated 2026-11-21 (audit VOX-B-19) and 2026-12-22. PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
-version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it away:
+**What is installed, with versions and dates: `docs/LIVE-A.md`.** PhotonVox manages one customer domain that was taken over in place (Hickory Church, "HUEPC") on the
+production FusionPBX, and the domains it added itself. What it can do there, and how to take it away:
 
 | What | Where | Can |
 |---|---|---|
@@ -552,9 +448,9 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
 
-## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, enabled on live-a since 2026-12-21, docs/LIVE-A.md)
+## Adding a domain to an engine
 
-A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
+Allowed on the live engine since 2026-12-21 ([LIVE-A.md](LIVE-A.md)). A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
 `upgrade.php --defaults` is never run again: on a copy of HUEPC it switched on eavesdrop and intercept there and changed 38 of its rows.
 
     python -m app.manage add-domain <organization id>        (and the first publish of a phone system whose domain is not on its engine)
@@ -582,17 +478,37 @@ domain identical (a snapshot of every table); the contract exactly, read by Fusi
 another FusionPBX version and for a name in use; an add whose agent step fails is undone by `photonvox_rw` itself. With calls:
 docs/ENGINE.md (23 of 23 the same as a domain seeded by `--defaults`).
 
-**Step 4's demo** ("Step 4's demo on the live engine", below) adds its domain this way: its step 9 is P2-P7 below, its step 10 creates the
-phone system in PhotonVox (nothing on the engine yet), and its step 11 is P8, `manage add-domain <Photon's organization id>`, then
-`manage drift <Hickory Church>` (0). The command replaces the manual seeding s4 first
-planned (a dump, the domain's row by hand, `--defaults` for every domain, HUEPC's fingerprints, the agent's domain list): it makes the
-backup, writes the domain's standard rows for that domain only, checks every other domain and tells the agent. Its rollback: `manage
-unpublish <org> <domain>`, then `manage remove-domain <org>`.
+**The rollback of a first publish:** `… manage unpublish <org> <domain>`, then `… manage remove-domain <org>`.
 
-## Production steps (prepared 2026-12-12; RUN that evening, but the nightly backup). Connor's go per command.
+## A new phone system on the live engine, in order
 
-Each command runs from the runner in `~/projects/photonvox` (on `main`). Reads first; then the scoped write
-role; then vox-agent 0.4.0 with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
+Another customer beside Hickory. None of these steps changes Hickory's phones: `… manage drift $HUEPC` reads the same after each.
+
+1. **The organization,** in the directory: **vox** switched on, and a site whose address is where the phones will physically be (its 911 address).
+   Undo: switch vox off.
+2. **The 911 address,** validated for each site: Platform → 911, or `… manage set-911 <org> <site id> <key> <street> <city> <state> <zip> <note>`.
+3. **The number.** Telnyx: [TELNYX.md](TELNYX.md) (`set-own-gateway`, `carrier-number-adopt`, `set-routing`). HTC: routed by HTC to the engine's trunk with its 911
+   address registered there, then assigned to the organization by staff (Platform, Number stock).
+4. **GDMS,** once for the installation: `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod "$VOX exec -T api python -m app.manage gdms set"`
+   (standard input, never a command line), then `… manage gdms check`. Undo: `gdms off`.
+5. **How phones reach the engine,** once for the engine: `… manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public name or address the phones use>`.
+   With an outbound proxy the new SIP domain need not resolve.
+6. **The phone system in PhotonVox:** Phone system → Start, as the organization's owner. Nothing is on the engine yet; `… manage show <org>` prints its domain
+   (`<6 characters>.sip.photoninfra.xyz`).
+7. **The domain:** `… manage add-domain <org>` (block P8 has what to expect). A first publish does it too when the domain is not there.
+8. **Build and publish** in the app: `ready`, every check ok (911 and 933 are read, never dialed). Undo: the rollback above.
+9. **The phones:** Add phones → scan → user → Add, then plug the phone in: Added → Online → Registered. Call the number, and call out. Undo: Remove on the card.
+
+What keeps the other domains safe: every row a publish writes carries its own domain's id, and the writer refuses a number another domain already answers; cache clears
+name only that domain's keys; no gateway, SIP profile or access list is touched and nothing is rescanned or restarted; Postgres refuses `photonvox_rw` a row of a domain it does not
+manage (P5). What is shared is the carrier's trunk.
+
+## Blocks for the live engine (R1 to P9)
+
+**Run on 2026-12-12 except the nightly backup; P7 on 2026-12-21 ([LIVE-A.md](LIVE-A.md)).** Kept for the next engine, for a rebuild and for doing one again: the expected
+output is what that run gave. Connor's go per command.
+
+Reads first; then the scoped write role; then vox-agent with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
 
 **R1 (read) HUEPC as it is today**, for docs/ENGINE.md's coverage and a rerun of the `--defaults` test on today's rows (offline, scratch):
 
@@ -621,14 +537,7 @@ CT600
 Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and recordings sizes (the engine backup's size); `fusionpbx
 (superuser)`, `photon_ro`, `photonvox_ro`, `photonvox_rw`, `postgres (superuser)`. Undo: none.
 
-**P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011, Step 4's 0017 and, since
-Step 5 merged, 0015 and 0016 after it (expand only: new tables, and new columns with defaults), and the monitor service starts beside the
-worker (Step 5's checkpoint A, below); this is also Step 4's step 5 below). After it a new phone
-system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P7 (the switch); HUEPC is not
-touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
-(the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
-takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`, but its `migrate` service fails on a database at migrations
-the old code does not know (0015, 0016): see the runbook's step 3.
+**P1** The version that needs the block is deployed first ([Deploy a new version](#deploy-a-new-version)).
 
 **P2 The scripts onto CT 600** (`/root/photon-changes`, where the takeover's are):
 
@@ -691,7 +600,7 @@ with SystemSession() as s:
     st = HttpAgent(i.agent[\"url\"], crypto.unseal(i.agent_secret_sealed)).status()
 print({k: st.get(k) for k in (\"agent\", \"fusionpbx\", \"operations\", \"domains_limited\", \"registrations\")})"'
 ```
-Expected: `active`; then `{'agent': '0.4.0' (0.5.0 once Step 5's `lead` is merged: the repository's VERSION), 'fusionpbx': '5.5.12',
+Expected: `active`; then `{'agent': <`VERSION` in `agent/vox_agent.py`; it was 0.4.0>, 'fusionpbx': '5.5.12',
 'operations': ['cache/delete', 'check', 'live', 'status'],
 'domains_limited': True, 'registrations': <about 7>}` (no secret printed). A call in progress is not dropped by the restart (2026-12-10).
 Undo: `ssh py 'pct exec 600 -- cp -p /opt/vox-agent/vox_agent.py.bak-20261212 /opt/vox-agent/vox_agent.py; pct exec 600 -- cp -p
@@ -715,12 +624,11 @@ status read then lists `backup`, `domain/add`, `domain/remove`. (The file is rew
 Undo: `ssh py 'pct exec 600 -- cp -p /etc/vox-agent.env.bak-add-20261212 /etc/vox-agent.env; pct exec 600 -- rm
 /etc/systemd/system/vox-agent.service.d/zz-add-domains.conf; pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent'`.
 
-**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox, which Step 4's step 10 below
-creates; this is Step 4's step 11):
+**P8 A domain added** (once the organization's phone system exists in PhotonVox):
 `ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage add-domain <organization id>'`
 Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (23, 186), agent told, `"changed_elsewhere": []`;
 then `manage drift <Hickory Church>` → 0. Anything else: the command has undone itself; the report says why. Undo after success:
-`manage remove-domain <organization id>` (after the phone system's own rows are off: s4's `unpublish`).
+`manage remove-domain <organization id>` (after the phone system's own rows are off: `manage unpublish`).
 
 **P9 The engine backup on CT 600** (reads FusionPBX; writes only the backup folder), sealed to the suite's backup certificate, then to the NAS:
 
@@ -735,11 +643,20 @@ seconds: the dump about a second). Then to the NAS (`pct pull` each of the three
 neither machine), or Connor's go for an unsealed one-off moved straight to a scratch engine on an internal network and deleted after
 (it holds HUEPC's real SIP passwords). Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
 
-**Not prepared here (proposals):** the nightly engine backup (P9's command from cron on CT 600, or pulled by the Vultr host's nightly
-backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
-"rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
+**The nightly sealed engine backup is not installed** ([LIVE-A.md](LIVE-A.md)): the live engine has only the backups taken by hand. `engine/live/vox-engine-backup.cron` is the
+job: 03:45 every night, P9's command at low priority, 7 nights kept in `/root/engine-backups`. It needs P2 and P9 first. To install it:
 
-## The engine's database logins, to only what they need (December audit 2026-12-22, VOX-B-16; NOT run). Connor's go per command.
+```bash
+ssh py 'pct exec 600 -- systemctl is-active cron'                       # read: cron runs on CT 600 (expected: active)
+scp engine/live/vox-engine-backup.cron py:/tmp/
+ssh py 'pct push 600 /tmp/vox-engine-backup.cron /etc/cron.d/vox-engine-backup --perms 0644 && rm /tmp/vox-engine-backup.cron && pct exec 600 -- cat /etc/cron.d/vox-engine-backup'
+```
+Expected the next morning: a new `engine-fusionpbx-<stamp>` folder (two parts in `.enc.NNN` pieces and MANIFEST) and `/var/log/vox-engine-backup.log`. Undo:
+`ssh py 'pct exec 600 -- rm /etc/cron.d/vox-engine-backup'`. Still missing: an alert when a night's backup fails, and a scheduled copy off the engine.
+
+## The engine's database logins, to only what they need (VOX-B-16)
+
+**Not run on the live engine as of 2026-12-22 ([LIVE-A.md](LIVE-A.md)).** Connor's go per command.
 Three separate changes, each one transaction, no restart, no call touched; any order; staging first where it has the login. `PG()` is
 `ssh py "pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -c $(printf %q "$1")"`.
 
@@ -759,7 +676,7 @@ drift <Hickory Church>` empty. If a publish ever fails with `photonvox_rw may no
 report it. Undo: `… gate-rw-commands.sh undo` → `triggers left 0`. FusionPBX's own pages write as before.
 
 **2. `photon_ro` (PhotonConsole) reads no SIP password.** It has `select` on the whole of `v_extensions`, and FusionPBX keeps the passwords there in
-plain text. PhotonConsole only counts the rows (`console/api/app/pollers/fusionpbx.py`).
+plain text. PhotonConsole only counts the rows (its FusionPBX poller).
 ```bash
 PG '\dp v_extensions'                                                                          # today: photon_ro=r on the table
 PG 'begin; revoke select on v_extensions from photon_ro; grant select (extension_uuid, domain_uuid, extension, enabled) on v_extensions to photon_ro; commit;'
@@ -779,20 +696,16 @@ PG 'begin; drop owned by kamailio_ro; drop role kamailio_ro; commit;'           
 `drop owned` also deletes tables the role owns: look first (`PG "select tablename from pg_tables where tableowner = 'kamailio_ro'"` → none).
 Undo: none that is worth having; a new login with a new password if container 601 is ever used.
 
-## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
+## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (H0 to H6, E1 to E5, G1, G2)
+
+**Run on 2026-12-12 and 13; 411 (E5) left off.** Kept for its undo steps and for the next phone system taken over in place. Connor's go per command.
 
 Two changes were decided on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features"). The review that followed
 found what changes the plan: **the hand-built Emergency-911 is skipped on a call's first hunt but takes 911 and 9911 on any transfer within
 the domain** (redial `*870` after a 911 call, `*67911`, `*679911`, `is_transfer`, a blind transfer, and speed dial `*0` once the features
 are added), sending HUEPC's outbound caller ID instead of the 911 one; and **live-a's global `*97<ext>` and `*30<n>` dial plans reach into
 other calls** in every domain. So: a decision on Emergency-911 first (E1-E3, replacing the old H1-H3, which `import-routes` now refuses),
-the global codes switched off (G1-G2), then the standard features (H4-H6). Each command runs from the runner in `~/projects/photonvox`, on
-`main` once `huepc/managed-911-features` is merged and deployed (P1). `VOX` and `HUEPC` as below; `<Hickory Church>` is its organization id.
-
-```bash
-VOX='cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml'
-HUEPC=<Hickory Church>
-```
+the global codes switched off (G1-G2), then the standard features (H4-H6). `<Hickory Church>` is its organization id.
 
 **H0 (read) drift 0 first:** `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"`
 Expected: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed` all `[]` (and `outside_changed` `[]` if a baseline is
@@ -896,7 +809,7 @@ ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
 refuses a version that was not published (a failed or queued one: "version N is failed, not one that was published"). Expected:
 `unretired`/`switch_on` with Emergency-911's id; `"state": "ready"` (9 checks); `Emergency-911`; drift all `[]` with `hand_built_changed` `[]`.
 On the restored copy: every row of every table as before E2, but for FusionPBX's dates (0 rows differ; the `photonvox.information` dial plan and its details are gone), every form as before (9911, 9933 and the eight N11 forms at
-480 again). Until HUEPC is retired again, a publish of it is refused (E1). **This is not a full return to the state before step 3** (step 13).
+480 again). Until HUEPC is retired again, a publish of it is refused (E1). **This is not a full return to the state before E2.**
 
 **E4 211, 511, 611 and 811 on their own** (optional: only when E2 was run without `--information on`, or after an undo that took them away; needs E3
 done; [quiet hour]; docs/ENGINE.md, "HUEPC: the N11 numbers", proves it as a second stage on the restored copy; 411 is not in it: E5). Dry run, apply, publish:
@@ -933,7 +846,7 @@ default for every phone system and off for Hickory**: with E2 as written, 411 an
 211, 511, 611 and 811 (on `calling.information`) go out. 211 and 511 and 811 are free calls in the usual case; 611 reaches the carrier's own
 service desk (all of this is general carrier practice: HTC's terms were not looked up). Whether HTC accepts any of the four as three digits
 on the trunk is not known: nothing was ever dialed to HTC from PhotonVox (the same is true of 988, 711 and 311, live since 2026-11-14), so the
-first call tells. Suggested check (Connor, with Hickory's okay, after step 13): 211 and 811 from a desk phone, with and without a 9; **not 611**
+first call tells. Suggested check (Connor, with Hickory's okay, after E3): 211 and 811 from a desk phone, with and without a 9; **not 611**
 (it would ring HTC's service desk); and, only after E5, 411 is the one that costs. A number the carrier does not take fails on that call alone:
 the phone gets a busy or an unavailable tone, nothing else changes.
 
@@ -1041,81 +954,9 @@ restored copy).
 - New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
   and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 
-## Step 4's demo on the live engine: the production steps (prepared 2026-12-12; done another way on 2026-12-21, on Telnyx: docs/TELNYX.md, docs/LIVE-A.md)
+## Hickory fully managed, stage 1: adding and removing a user with a phone
 
-The demo (planned 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
-vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
-**This is the first phone system PhotonVox builds itself on the live engine, beside HUEPC.** Nothing below has been run. Each step is
-**Connor** (only he can) or **agent** (an agent may run it after Connor's go for that step; commands on CT 600 go through `py` and need his go
-per command). Order matters.
-
-**What can touch HUEPC, and how each is contained:**
-
-| What | Touches HUEPC? | Containment |
-|---|---|---|
-| The publish's rows (extensions, voicemail, dial plans, destinations) | No: every row carries the new domain's uuid; a public (inbound) dial plan only for the new number, and the writer refuses a number another domain already answers | The drift check on HUEPC after (must stay 0) |
-| Cache clears | No: only the new domain's keys and the new number's `dialplan.public.*` entries | — |
-| Gateways, SIP profiles, access lists | No: live-a's upstreams are its own (`apply` is refused for it); the new routes use HTC's existing gateway by id; no rescan or restart | — |
-| **Adding the new domain** (`manage add-domain`, "Adding a domain to an engine" above; FusionPBX's `upgrade.php --defaults` is never run) | No: PhotonVox writes the domain's row and its standard rows itself, for that domain only | A backup through vox-agent first; one transaction that proves every other domain's rows unchanged; undone on any failure; HUEPC's drift after (0) |
-| The new domain's 911 route | Shares HTC's trunk, as HUEPC's does | The new number's 911 address must be on file with HTC before any call (step 3) |
-| vox-agent managing the new domain (0.4.0's `domain/add`: kept in its state directory beside `VOX_AGENT_DOMAINS`, which stays HUEPC's) | No change to HUEPC's checks or readings | `/etc/vox-agent.env` backed up before P7's switch; a restart does not drop calls (2026-12-10) |
-| Enrolling a phone | No: a new GDMS site and the new domain's SIP server; HUEPC's adopted phones are only read | Adopted phones refuse every change |
-| `photonvox_rw` writes every domain (audit VOX-B-1) | Possible only through a PhotonVox bug | `engine/live/gate-rw-scope.sql` (P5 above, step 9) makes Postgres refuse it; `add-domain` lists the new domain in `photonvox_managed_domain` itself |
-
-**The steps:**
-
-1. **Connor: the organization.** In the directory: Photon's own organization (or a demo one) with **vox** switched on, and a **site whose
-   address is where the demo phone will physically sit** (its 911 address). If the phone sits on Connor's home LAN (172.25.4.0/24, not a
-   business network), say so: the phone only calls out to public addresses (as HUEPC's phones do), but 911 then sends that home address.
-   Rollback: switch vox off.
-2. **Connor (or agent): the 911 address,** validated for that site (Platform → 911, or `manage set-911`). Rollback: none needed (a record).
-3. **Connor: a number from HTC,** routed by HTC to live-a's trunk like HUEPC's, and **its 911 address registered with HTC** at the site
-   (PhotonVox sends HTC the request after the first publish, decision 31; Connor confirms). Then staff assign it to the organization
-   (`PUT /platform/numbers/<number>`). Rollback: unassign; HTC releases the number.
-4. **Connor: GDMS.** The production organization is "PhotonVox" (196883); its API user's key is in `~/keys/gdms.env` (no `GDMS_ORG_ID` line, and
-   the account now sees three organizations, so add `GDMS_ORG_ID=196883` and `GDMS_ROOT_SITE_ID=836355` ("Photon"), or let the agent add them on
-   standard input). **The go for the first GDMS writes** (a site, a SIP server, an account, the device, line 1).
-5. **Agent: deploy** `main` by `scripts/deploy.sh` (P1 above; backup first, as every deploy). It carries everything on `main` since
-   2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.4.0 in the repository; A1's
-   migration 0011 and Step 5's 0015/0016 if merged by then), Step 4's migration 0017 (new tables only), the Phones pages and nginx's
-   `camera=(self)`, and add-domain (refused on live-a until P7, the switch at the end of step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused (its `migrate` fails on the newer database: the runbook's step 3).
-   **Never `alembic downgrade` to undo one step:** the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 → 0016 (Step 5), so A1's former database
-   switch `downgrade 0010` also drops the GDMS connection, sites, SIP servers and accounts PhotonVox made, its phones and enrollments
-   (the objects stay in GDMS with nothing tracking them) and Step 5's monitoring. A1 is switched off without a downgrade (A1-PLAN §16).
-6. **Agent: GDMS connected:** `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage gdms set'`
-   (the file goes through standard input, never a command line; the output lists names and lengths only), then `gdms check` (read only).
-   Rollback: `gdms off`.
-7. **Agent: HUEPC's phones adopted** (read only toward GDMS): `manage gdms adopt <Hickory Church org id> 836356 <its site id>`; the report
-   lists each phone and its extension; run again when the HT801 (701) has moved. Rollback: none needed (records only; nothing is sent to the
-   phones).
-8. **Connor gives / agent sets how phones reach live-a:** `manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public
-   name or address HUEPC's phones use>`. With an outbound proxy the new SIP domain (`<random>.sip.photoninfra.xyz`) need not resolve; or Connor
-   adds a `*.sip.photoninfra.xyz` record to live-a. Rollback: `set-sip-access live-a outbound_proxy=`.
-9. **Connor's go per command: the engine made ready to add domains,** P2-P7 above: the scripts onto CT 600, the scoped role's check, a
-   dump, the write role held to its own domains (`gate-rw-scope.sh apply`; `add-domain` needs its grant on `v_domains`), vox-agent 0.4.0,
-   and live-a's switch (`backup`, `domain/add`, `domain/remove`). HUEPC's drift 0 after each. Rollback: each step's undo there.
-10. **Agent: Photon's phone system created** in PhotonVox, nothing on the engine yet: Phone system → Start in the app as the organization's
-    owner (or `POST /tenants/<org>/phone-system`). PhotonVox places it on live-a (the active engine in its region) and picks its domain
-    (`<6 random characters>.sip.photoninfra.xyz`); `manage show <org>` prints it. `manage add-domain` (step 11) refuses an organization
-    with no phone system ("this organization has no phone system"). Rollback: none needed (a record in PhotonVox only).
-11. **Agent, after Connor's go: the domain added** (P8 above): `manage add-domain <Photon's organization id>` (a backup through vox-agent,
-    the domain's row and its 23 standard dial plans (FusionPBX's 32 without the 9 listen-in and unsure ones, `defaults.EXCLUDED`) for that domain only, proved to change no other domain, the agent told; undone by
-    itself on any failure), then `manage drift <Hickory Church>` 0. Do not skip to step 12 if it fails: a first publish adds the domain by
-    itself, without this step's separate check. Rollback: `manage remove-domain <org>` (step 12's rollback first if anything was published).
-12. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only
-    the new domain, its check calls stay inside the engine (911 and 933 are read, never dialed); then HUEPC's drift (0) and one internal test
-    call on HUEPC (101 → 100, as after the takeover). Rollback: `manage unpublish <org> <domain>` (every row PhotonVox wrote removed; the
-    domain's row and standard dial plans stay, empty), then `manage remove-domain <org>` (11's rollback).
-13. **Connor: the enrollment test** with the boxed GRP2602G and his phone: Add phones → scan → user → Add; plug the phone in on a network with
-    internet; watch the card go Added → Online → Registered; call the number; call out. Rollback: Remove on the card (deletes the device in
-    GDMS); the extension stays.
-14. **Optional, agent: GDMS's push** (`manage gdms push https://api.vox.photonind.com`; a GDMS change, Connor's go). Without it new phones are read
-    every 20 seconds anyway. Rollback: `gdms push` again (a new token) or remove the subscription in GDMS.
-
-**Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
-change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
-
-## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; deployed 2026-12-13, Hickory's phones adopted; the add-and-remove demo was made on another organization). Connor's go per command.
+**Live since 2026-12-13; Hickory's seven phones are adopted. The add-and-remove demo was made on another organization, not at Hickory.** Connor's go per command.
 
 Stage 1 (option 3, chosen 2026-12-13) is for demonstrating an add user/phone flow; the demo phone does not stay anywhere: it is
 enrolled and then removed. Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
@@ -1124,11 +965,11 @@ and stage 2 are one branch and deploy together:** the stage 2 command (`manage g
 35, docs/GDMS.md §4b, docs/ENGINE.md "Hickory fully managed". Hickory's organization is `HUEPC=1fe5a7d9-9b71-493c-a0a9-4ce5616a07ba`; its phone
 system `5c783ad9-13dc-481e-b3f7-25ad8701e1a0`. As above, `… manage <command>` is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`.
 
-**What has to be true first** (each is a step of Connor's runbook above; this section adds nothing to them):
+**What has to be true first:**
 
-- **Step 13 (E2 + E3) is done: Emergency-911 retired and the 9 accepted.** Until then every publish of HUEPC, this one included, is refused by the
+- **E2 and E3 are done: Emergency-911 retired and the 9 accepted.** Until then every publish of HUEPC, this one included, is refused by the
   read of the engine's own dial plans, before anything is written. Adding a user publishes HUEPC.
-- Steps 3 (the deploy) and 6-7 (GDMS connected, HUEPC's phones adopted: done 2026-12-13) are done. The demo phone is **not in another GDMS account**
+- GDMS is connected and HUEPC's phones are adopted (both since 2026-12-13). The demo phone is **not in another GDMS account**
   (error 30011 says so on the card), and **its serial matches its MAC** (30010).
 - **The phone's place.** A phone enrolled at Hickory's site sends Hickory's validated 911 address on a 911 call, wherever it really is. The add
   screen says so and asks you to confirm; PhotonVox has no way to limit one phone's calling (the document and the compiler have no per-user class:
@@ -1140,22 +981,21 @@ system `5c783ad9-13dc-481e-b3f7-25ad8701e1a0`. As above, `… manage <command>` 
 `… manage show $HUEPC` → `"adopted": true`, `status` `ready`, the latest version `ready`; `… manage drift $HUEPC` → `changed`, `missing`, `extra`,
 `hand_built_changed`, `standard_changed` and `outside_changed` all `[]` (the sixth list is there once G2's `watch-outside` baseline exists, as it does on live-a; the scratch proof was run with that baseline too); `… manage gdms check` → a token ok, three organizations, devices. Stop on anything else. Undo: none.
 
-**H2 Deploy this branch once it is on `main`** [tonight; no customer impact] (step 3's way: `scripts/deploy.sh` from a clean checkout beside `photon-ui`;
-its backup runs first). `migrate` runs **0018** (six new columns that default to empty or off: nothing the old code notices) **and 0019** (one new table, `password_rotation`, which holds nothing until stage 2's command is run; the system's own, the API's role has no policy on it). Expected: the build, `api 200`, `web
+**H2 The deploy** (done 2026-12-13). `migrate` runs **0018** (six new columns that default to empty or off: nothing the old code notices) **and 0019** (one new table, `password_rotation`, which holds nothing until stage 2's command is run; the system's own, the API's role has no policy on it). Expected: the build, `api 200`, `web
 200`, `deployed <sha>`; `… alembic current` (as `ssh prod "$VOX exec -T api alembic current"`) → `0019 (head)`; then H1 again. The Phones page now offers
 the warning and the confirmation; Hickory's seven adopted phones still say "Adopted" and "Changed only by Photon" and still refuse every change.
-Undo: the previous commit with `scripts/deploy.sh` (0018 only added columns with defaults and 0019 only added an empty table, so the old code runs on them; the runbook's step 3
+Undo: the previous commit with `scripts/deploy.sh` (0018 only added columns with defaults and 0019 only added an empty table, so the old code runs on them; [Roll back](#roll-back)
 explains why migrations are never downgraded).
 
-**H3 (read) The adoption is current** [tonight]: `… manage gdms adopt $HUEPC 836356 <Hickory's site id>` (read only toward GDMS: `site/list`,
+**H3 (read) The adoption is current:** `… manage gdms adopt $HUEPC 836356 <Hickory's site id>` (read only toward GDMS: `site/list`,
 `device/list`, `device/account/status`; nothing is sent to a phone). Expected: `matched` lists the seven phones (100-105 and 701), `unmatched` and
 `no_longer_in_gdms` empty. Undo: none (records only). *(A phone added at a site that holds adopted phones joins their GDMS site, "Hickory United
 EPC" (836356): it needs this record, which the 2026-12-13 adoption made.)*
 
-**H4 (optional, Connor's go per command) The engine's one password-reading function** [tonight; no restart, no phone, one `create function`]. **Needed only
+**H4 (optional, Connor's go per command) The engine's one password-reading function** [no restart, no phone, one `create function`]. **Needed only
 for the operator's conversion (`manage-phones`, stage 2 below: the old password must be read to be sealed for the undo) and for adding a second phone to a hand-built extension PhotonVox holds no password for and whose GDMS account is missing** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
 demo does not need it). **A removal does not need it** (2026-12-18: its new password is written unconditionally, without reading the old one; 207's removal stopped on 2026-12-17 for want of it). It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
-in `photonvox_managed_domain` (HUEPC, "adopted", once step 8's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
+in `photonvox_managed_domain` (HUEPC, "adopted", once P5's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
 with FusionPBX 5.5.12 and the live engine's roles (`engine/scratch/hfm.py up`: eight checks `ok`).
 
 ```bash
@@ -1241,7 +1081,9 @@ else while it is enrolled, use a demo site with its own validated address instea
 **What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
 Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
 
-## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOT run by 2026-12-22, nothing converted). Connor's go per extension.
+## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time
+
+**Not run as of 2026-12-22: no extension is converted.** Connor's go per extension.
 
 Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes its SIP password itself (the engine's, then GDMS's), the phone re-registers with it, and the phone is no longer
 "adopted", so remove, reassign and replace work on it through the normal flow. **It is the one step in this whole feature that changes what a live phone holds**, so it is: an operator command
@@ -1250,7 +1092,7 @@ given; with a dry run that shows exactly what would change; verified and, when t
 "Hickory fully managed", stage 2; the checks and the states: `api/app/phones/convert.py`. **Nothing was proved against the real GDMS** (see "What is unproven" there): the first extension is the proof, and
 the command is built to find out safely.
 
-### The Hickory evenings, in order (December audit 2026-12-22, VOX-B-4). NOT run. Where anything else in this file says another order, this one holds
+### The Hickory evenings, in order. Not run. Where anything else in this file says another order, this one holds
 
 **One phone on the first evening. The others at least a day later, one at a time, the main office (100) last. Never the elevator (701).** The change was never
 tried on the real Grandstream service, so the first phone is the test. While a phone changes over it stays registered and rings, but **a call from it is refused, 911 included**:
@@ -1302,7 +1144,7 @@ again. If it is still dark, `--undo`, and the evening ends there. The other phon
   the old password must be read to be sealed for the undo. Without it the dry run says so ("the engine would not say: is gate-ext-password.sh applied?") and nothing is changed.
 - vox-agent on CT 600 allows `status`, `cache/delete`, `check` and `live` (P6: `'operations': ['cache/delete', 'check', 'live', 'status']`): the rotation clears the extension's directory cache entry and
   reads who is registered and who is on a call.
-- GDMS connected (step 6) and HUEPC's phones adopted (H3): the rotation needs the phone's record, its account in GDMS, and its status.
+- GDMS connected and HUEPC's phones adopted (H3): the rotation needs the phone's record, its account in GDMS, and its status.
 - **A quiet hour** (a weekday evening after the office closed; never Saturday night or Sunday morning), someone who can see the phone's screen and, for the first one, **someone who can power-cycle it**.
   **Someone on site with another line to call 911 with** (a mobile): for the seconds the rotation takes, **a call placed from the phone being converted is refused, 911 included** (see S2). Never run it
   at a time when 911 from that phone could matter (someone alone in the building with only that phone). **Run it in `tmux`** (or `screen`) on the runner: a dropped SSH connection is caught and
@@ -1347,7 +1189,7 @@ re-registers once. It changes no dial plan, number, voicemail box, PIN or other 
 differs, that column). **The Elevator** (701, an HT801): do not convert it as part of the demo. If Connor decides to, run the dry run with `--elevator`, in a quiet hour with someone at the elevator's phone,
 and keep `--undo` ready.
 
-### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOT run by 2026-12-22). Connor's go per command.
+### Converting one Hickory phone so staff can manage it (not run by 2026-12-22). Connor's go per command.
 
 Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon." A phone converted by the steps below is PhotonVox's own: Phones > Remove
 resets it and changes the extension's password, and it shows no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
@@ -1369,7 +1211,7 @@ must still answer no rows except for phones converted by this branch's `manage-p
 1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo. (A removal never needs it: it writes its new password without reading the old one.) Each command needs Connor's approval: copy
    `engine/live/gate-ext-password.sh` and `.sql` to `py:/tmp`, push them to CT 600 `/root/photon-changes` (mode 0700), compare `sha256sum` with the local files, then `pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz`
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
-2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
+2. Migration 0022 is deployed, so the page knows the mark. Then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
 3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on for the first one
    (101 to 105); the rest at least a day later, one per run, 100 last, 701 never ("The Hickory evenings, in order", above: it also puts the church's address on the guard's list first).
 
@@ -1386,15 +1228,15 @@ phone must be set up again (a new Add phones) if it is wanted back. (A removal t
 **The Elevator** (701): `--elevator` is the operator's choice and the web never removes it. The operator's own `gdms remove-phone` refuses it too unless `--elevator` is given (it then deletes the device in GDMS and nothing else: no reset, no new password).
 Rollback of the deploy: the column is harmless; a fix-forward, as for any deploy past a migration.
 
-## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; RUN 2026-12-20 and 21). Connor's go per command.
+## GATE A1a: the PhotonVox app's calling on live-a (A0 to A9)
 
-**State on 2026-12-22:** A0 and A2 to A8 are done, with agent 0.6.0 and the public name **`live-a.gw.photonind.com`** (not the one proposed below); A1 was
-skipped, nothing listened. Calls work both ways, in the browser and on Android. The relay-only calls of A9 are not in our notes: make them at the next visit.
-What is installed: `docs/LIVE-A.md`. The text below is as it was written before.
+**Run on 2026-12-20 and 21:** A0 and A2 to A8 are done, with agent 0.6.0 and the public name **`live-a.gw.photonind.com`** (not the one proposed below); A1 was
+skipped, nothing listened. Calls work both ways, in the browser and on Android. **The relay-only calls of A9 are not in the records: they are still to be made.**
+What is installed: [LIVE-A.md](LIVE-A.md). The steps below are written as for an engine that has none of it, with the versions of that day. Connor's go per command.
 
 GATE A1a puts the app's calling on the live engine (CT 600, 10.10.0.21): the `apps` profile, coturn, vox-gateway and the agent's gateway
 secret (A1-PLAN §16). It changes nothing for HUEPC: HUEPC was taken over in place, so its lines are never app lines (D11); the first app line
-is a PhotonVox-built one (Step 4's demo organization, or the next customer). Staging (CT 610) has run all of it since L1 (ENGINE.md, "A1 on
+is a PhotonVox-built one (the first was Photon's own, 2026-12-21). Staging (CT 610) has run all of it since L1 (ENGINE.md, "A1 on
 staging"), with one thing it cannot show: **CT 600 is behind the colo's NAT** (FreeSWITCH's autonat) and staging is not, so TURN behind NAT
 is designed here but **unproven**; step A9's relay-only calls prove it before anyone but the proof's own devices enrolls.
 
@@ -1424,7 +1266,7 @@ runs them against a fake engine made to look like CT 600):
   with `ProxyJump py` in `~/.ssh/config`). Without one, each installer's remote part would have to be run through `pct exec` by hand.
 - The decisions in §17 that gate customers (not this install): #9 browser 911 before A4, #10 the spend breaker, #11-14, #19-21.
 
-Every command below runs from the runner in `~/projects/photonvox` on the commit to install, in the order of A1-PLAN §16. `CT600` is the
+Every command below runs from a checkout of the commit to install, in the order of A1-PLAN §16. `CT600` is the
 shell function `CT600() { ssh py "pct exec 600 -- bash -c '$1'"; }`; a **[window]** step changes what HUEPC's engine serves (a weekday
 evening after Hickory's office closes), a **[read]** step changes nothing. **HUEPC's test calls** end every window step that touches the
 engine (A1, A2, A3, A5, A6), before the next one starts, so a break shows at the step that caused it: inbound to each of HUEPC's numbers
@@ -1454,7 +1296,7 @@ keeps it in). Read first: `a1-check.sh`'s snmpd lines, and whether anything poll
 over mgmtnet only if an iptables line lets them; `CT600 'iptables -S INPUT | grep -c -- "--dport 161"'` → 0 means nothing can). Then:
 `CT600 'cp -p /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.bak-a1-20261212 && sed -i -E "s/^[[:space:]]*agent[Aa]ddress.*/agentaddress udp:127.0.0.1:161/" /etc/snmp/snmpd.conf && { grep -qE "^agentaddress udp:127.0.0.1:161$" /etc/snmp/snmpd.conf || echo "agentaddress udp:127.0.0.1:161" >> /etc/snmp/snmpd.conf; } && systemctl restart snmpd && ss -H -lnup | grep ":161 "'`
 Expected: snmpd on 127.0.0.1:161 only. Then HUEPC's test calls. Undo: `CT600 'cp -p /etc/snmp/snmpd.conf.bak-a1-20261212 /etc/snmp/snmpd.conf && systemctl restart snmpd'`.
-(CT 610 has the same snmpd; binding it is the lead's staging step, GATE-A1.md §4.)
+(CT 610 has the same snmpd: ENGINE.md, "A1 on staging".)
 
 **A2. The firewall lines, with the relay drop line and the nat lines** [window; no restart; HUEPC's traffic is not matched by any of them:
 the INPUT lines accept only ports A1 takes, the drop line only coturn's relay ports over `lo`, and the nat lines only UDP from coturn's
@@ -1522,19 +1364,19 @@ app registrations and calls end; internal untouched).
 
 **A7. vox-agent 0.5.0 with the gateway's secret** [an agent restart; calls are not dropped]. `agent/install.sh` always copies the
 repository's `vox_agent.py` and `vox-agent.service` and restarts, so this step also **upgrades the agent to 0.5.0** (P11's
-`presence_in_domain`), from 0.4.0 if the runbook's step 9 ran, else from what is there. A copy of the three files first:
+`presence_in_domain`), from what is there. A copy of the three files first:
 `CT600 'd=/root/vox-agent-backup-a1; mkdir -m 700 -p $d && cp -p /opt/vox-agent/vox_agent.py /etc/systemd/system/vox-agent.service /etc/vox-agent.env $d/ && ls $d'`
 Then `agent/install.sh root@10.10.0.21 <key> --gateway`.
 It writes `VOX_AGENT_GATEWAY_SECRET` (the same runner file the gateway got in A4) and `VOX_AGENT_GATEWAY_OPERATIONS=live`, keeping every
 other line (`VOX_AGENT_BIND=10.10.0.21:8781`, the operations, `VOX_AGENT_DOMAINS`). Each phone system with app lines must be in
 `VOX_AGENT_DOMAINS` (an add-domain does it for a new one): the agent refuses `live` for any other domain, so its park slots and presence
-would fail. Expected: `active`; then the runbook's status read (block P6's `HttpAgent(…).status()`) gives `'agent': '0.5.0'` with the
+would fail. Expected: `active`; then the status read (block P6's `HttpAgent(…).status()`) gives `'agent': '0.5.0'` with the
 operations and `domains_limited` as before; the gateway's presence then polls (`presence_poll_ok` once someone watches). Undo (the agent
 and its unit as they were, the secret's lines gone): `CT600 'd=/root/vox-agent-backup-a1; cp -p $d/vox_agent.py /opt/vox-agent/ && cp -p
 $d/vox-agent.service /etc/systemd/system/ && cp -p $d/vox-agent.env /etc/ && systemctl daemon-reload && systemctl restart vox-agent &&
 systemctl is-active vox-agent'` (`--gateway-off` alone removes the secret's lines but keeps 0.5.0).
 
-**A8. The cloud: migration 0011 (the runbook's step 3 if it has run), the web image, `set-gateway`** [tonight-safe: dormant until the
+**A8. The cloud: migration 0011 (deployed), the web image, `set-gateway`** [dormant until the
 last command]:
 - `VITE_GATEWAY_ORIGINS=wss://<public name>:8443` in production's `.env`, then `scripts/deploy.sh` (the web image's CSP and the softphone's
   list come from it). Expected: `smoke`-like checks pass; the softphone still shows nowhere (no instance has a gateway yet).
@@ -1557,7 +1399,7 @@ engine's settings by hand, then let the installer check and restart the gateway 
 runs `-check` over it; it refuses `--env`):
 `CT600 'cp -p /etc/vox-gateway.env /etc/vox-gateway.env.bak-a1-turn && sed -i "s/^VOX_GATEWAY_TURN_URLS=.*/VOX_GATEWAY_TURN_URLS=/" /etc/vox-gateway.env'`
 then `gateway/install.sh root@10.10.0.21 <key> --when-idle`. Devices then get STUN only (they reconnect after the restart), and a network
-that blocks UDP fails clearly; the NAT case goes back to the lead. Undo: the `.bak-a1-turn` copy back and the same install command.
+that blocks UDP fails clearly; the NAT case is then unsolved. Undo: the `.bak-a1-turn` copy back and the same install command.
 Then HUEPC's test calls, with 933 where the carrier supports it (Connor, from a desk phone, as for every engine change).
 
 **What a restart drops on CT 600, and the kill switches:** A1-PLAN §16's two tables, and OPERATIONS.md §9-10. In short: vox-gateway,
@@ -1565,163 +1407,67 @@ coturn and the `apps` profile drop only app calls; FreeSWITCH drops every call (
 out; `manage set-gateway live-a off`; `systemctl disable --now vox-gateway`; `apps-profile.sh undo`; `systemctl disable --now coturn` and
 `a1-firewall.sh undo`; the web image without `VITE_GATEWAY_ORIGINS`.
 
-## Deployed (2026-11-13, commit ba15639)
+## GATE 1c: PhotonVox's read-only role on the live engine
 
-Done as one phase: b1 applied the PhotonBoard change (photonboard fea8028, 2ee8ad3) and put the overlay and the new deploy, restore, backup
-and watch scripts on the host without recreating the proxy; id1 registered PhotonVox in PhotonID (project "PhotonVox", project ID
-399485154214543363 = `OIDC_AUDIENCE` = `VITE_OIDC_AUDIENCE_PROJECT`; client 399485154533310467; redirect `/auth/callback`; post-logout
-`/auth/signed-out` and `/`) and connected it to the directory (production directory 9c6cad9 with `vox`), appending its seven keys to the
-host's `.env`; then the steps below, in order.
+**Applied 2026-11-13/14.** Kept for the next engine.
 
-| Check | Result |
-|---|---|
-| Stack | `api`, `db`, `worker`, `web` running and healthy, `migrate` exited 0; no host ports |
-| Directory | the worker's first sync answered 200 and it published the role catalog (`PUT /v1/products/vox/roles` 200) |
-| Proxy | joined `vox-edge` with `docker network connect`; `caddy validate` then `caddy reload`; **not restarted** (still started 20:43:37Z) and kept its five networks; account.photonind.com answered 24 of 24 requests during the reload |
-| Certificates | both obtained on the first attempt (DNS checked on Google's and Cloudflare's resolvers first) |
-| Public | `vox.photonind.com` 200 with its CSP, deep links 200; `api.vox.photonind.com/healthz` 200; CORS for the app's origin; the directory's notice address refuses an unsigned request (401) |
-| Other sites | PhotonID, the directory (app and API), Console (app and API), Board (portal and API): all 200 |
-| Backup | run once by hand (22:13 UTC, 21 s): `vox-db.dump.enc` 111 KB in it beside the others; `vox/.env` goes into the encrypted secrets by the script's rule (not listable here without the private key) |
-| Watcher | checks PhotonVox's four containers; all running and healthy; its only problem is the host's pending reboot (before this deploy) |
-| Memory | api 76 MB, worker 65 MB, db 62 MB, web 4 MB; host 1710 MB available afterwards |
+`engine/live/gate-1c.sql` (the grants) and `engine/live/gate-1c.sh` (`check`, `apply`, `verify`, `undo`). The role `photonvox_ro` logs in
+from 10.2.1.5 only, is read-only by default (`default_transaction_read_only`, a 15-second statement timeout, 4 connections), and reads
+column by column: domains; extensions without their SIP password; voicemail boxes without their PIN; numbers; menus without their PIN;
+ring groups; upstreams by name only (no logins); call history without the raw XML/JSON, recordings or callers' network addresses. Nothing of
+FusionPBX's users; no dial plans until R2. No iptables or mgmtnet change. No restart: `pg_reload_conf()`.
 
-**Learned:**
-- **Create `.env` immediately before the stack starts.** The watcher keys on `/opt/photon/vox/.env`. The file existed about 15 minutes
-  before the containers did (it was waiting for id1's keys), so the 22:00 run mailed Connor "Container photonvox-… does not exist". The
-  22:15 run sent the recovery.
-- `scripts/deploy.sh` was committed without its execute bit; fixed.
-- The first `deploy.sh` run's public checks fail until the Caddy site exists (TLS alert), as the plan said.
-- An authoritative DNS query from the runner is not reliable (its UDP 53 is intercepted: even known names answer SERVFAIL). Check names
-  with DNS over HTTPS instead.
-
-**Later deploys:**
-- 2026-11-13 about 22:50 UTC, cd4ed49: sign-in on the suite's shared module (ph-auth). The API answered 503 through the proxy for about
-  20 seconds while it was recreated (Caddy's 15-second health check), then 200; Board, the directory and Console answered throughout.
-  Checked signed out in production (`web/scripts/signin-prod-check.mjs`): at 1440×900 and 390×844 a deep link goes straight to PhotonID's
-  sign-in form with redirect `/auth/callback`, one trip, no page of PhotonVox's own, no iframe. id1 drops the old `/` post-logout address.
-
-- 2026-11-13 about 22:36 UTC, 3a282eb: Photon staff from the directory, migration 0006. Backup first:
-  `/opt/photon/backups-manual/pre-vox-staff-20261113T223517Z/vox-db.dump` (mode 600, read back: 37 tables of data; outside `backups/`, so it
-  takes no rotation slot). `migrate` ran 0005 → 0006; api and worker healthy; Board, the directory and Console 200. Then id1 switched
-  PhotonVox on for the organization PhotonConsole uses: the worker's next pull (22:37) brought in Connor with `is_staff` and
-  `is_platform_admin` true (from the directory: platform administrator, partner Photon) and owner of that organization, one
-  `directory.staff_flags` audit event, cursor 22, no error. Signed out, a deep link still goes straight to PhotonID at 1440 and 390.
-
-- 2026-11-14 about 04:35 UTC, 6ff13a7 (protections for HUEPC, part P): backup first
-  `/opt/photon/backups-manual/pre-vox-protections-20261114T043315Z/` (vox-db.dump 128 KB, read back: 37 tables of data; vox.env), mode 600.
-  `.env` gained `OIDC_WEB_CLIENT_ID` (copied on the host from `VITE_OIDC_CLIENT_ID`) and `VITE_DIRECTORY_AUDIENCE_PROJECT`. `migrate` ran
-  0007 → 0009; api, worker and web healthy (about 20 s of 503 while the API's container became healthy, as before); Board, the directory,
-  Console and PhotonID 200. Staff count unchanged (1); HUEPC ready, version 1, adopted, drift 0; `/v1/summary` and the door-stations feed
-  401 without a token; signed out, a deep link goes straight to PhotonID at 1440 and 390. id1 told the summary is live.
-  (`signin-prod-check.mjs` takes a screenshot folder and runs from `web/`.)
-
-- 2026-11-14 about 14:41 UTC, 643f983 (photon-ui's sign-in, 2bceada, re-vendored for id1):
-  web only, no migration (0009), nothing on CT 600. api, worker and web healthy; Board, the directory and Console 200; HUEPC ready,
-  version 3. Signed out, a deep link goes straight to PhotonID at 1440 and 390. **As the QA account, a session begun without the
-  directory's audience** (its token refused by the directory, 401, and its stored scope without it, as the older app left them): on
-  reload it was dropped once, signed in again at once with the PhotonID session, and the switcher's request
-  (`/v1/me/apps?organization=guardtest`, from vox.photonind.com) answered 200 with the account's six products; reloading again made no
-  further trip (no loop). The QA account has no PhotonVox role, so it sees "No access to PhotonVox" and not the switcher itself.
-
-- 2026-12-10 about 15:37 UTC, 4937fb6 (the demo rollout; DEMO.md P1, P3-P5): no migration (production is at **0010**, read
-  in the database: the 2026-11-27 deploy did run it, so "no migration" there was wrong). Backup `/opt/photon/backups-manual/pre-vox-demo-20261210T153545Z/`
-  (38 tables of data). About 25 s of 503. api, worker, web healthy, no errors; HUEPC ready, version 3. Then the demo (photon-suite DEMO.md):
-  mgmtnet gateway `vox-staging` (CT 610, 10.2.2.3, brings 10.10.0.60/32; grant console -> tcp/5432, 8780; hub applied and confirmed; mgmtnet 80a6619),
-  CT 610's `wg-mgmt` (key made there), its iptables line and `pg_hba` line for 10.2.1.5 (backups `*.bak-20261210-*`), and on this host
-  `/etc/wireguard/wg-mgmt.conf` AllowedIPs += 10.10.0.60/32 (backup `.bak-20261210`; set live with `wg set` and a route). `manage add-instance demo-sim
-  vox-staging sipp-upstream=895b6ff4-... simulated` (instance c0b5a2bd), `set-agent demo-sim http://10.10.0.60:8780` (22 registrations seen), the dev
-  stack's demo removed first, then `manage demo seed demo-sim`: version 1 ready, 12 of 12 checks; no emergency number or carrier request for the demo.
-  The simulator restarted with the new logins (22 phones registered) and `reset` (5,488 calls back-filled). The production dashboard reads the demo.
-  **P2 done the same day (about 17:20 UTC):** on CT 600 the agent `eb232f10` -> `eccbea08` (backup
-  `vox_agent.py.bak-20261210`), `/etc/vox-agent.env` (backup `.bak-20261210`): operations `status,cache/delete,check,live`,
-  `VOX_AGENT_DOMAINS=huepc.pbx-pa.photoninfra.xyz` (audit VOX-B-3, -7 closed); restarted (the call in progress unaffected); `grant select
-  (voicemail_message_uuid, domain_uuid, voicemail_uuid, created_epoch, message_status) on v_voicemail_messages to photonvox_ro` (`photonvox_rw`
-  inherits it; undo: the matching `revoke`). Checked from production: Hickory's dashboard has every part (7 of 10 phones online, trunk ok,
-  voicemail counted). Rollback: the two backups and `systemctl restart vox-agent`.
-- 2026-11-27 about 20:21 UTC, 51b9510 (audit 2026-11-17 fixes, incl. VOX-A-1, and photon-ui 031c370): no migration, nothing
-  on CT 600. Checked first: `.env` has `OIDC_WEB_CLIENT_ID`; HUEPC ready, version 3, protections on, nothing queued or publishing; no
-  hours span past 24:00 in the draft or any published version. Backup `/opt/photon/backups-manual/pre-vox-audit-20261127T202014Z/vox-db.dump`
-  (mode 600, read back: 38 tables of data). About 20 s of 503 while the API became healthy; api, worker, web healthy, no error in the logs;
-  Board, the directory and Console 200. vox-agent on CT 600 is NOT reinstalled yet (VOX-B-3, -7: still open). (Noted afterwards
-  from the repository, production not read: 51b9510 contains migration 0010 and the dashboard as the home page, both committed after
-  643f983, and the compose `migrate` service runs before the API starts, so "no migration" is probably wrong: to confirm with
-  `alembic current` at the next deploy.)
-
-**Open:**
-- **Connor's first real sign-in:** PhotonVox now has his account and flags (PhotonVox switched on for PhotonConsole's organization,
-  2026-11-13), but nobody has signed in yet.
-- `PLATFORM_ADMIN_SUBS` is a fallback for one release: remove it in the next one.
-- GATE 1c and Step 1's adoption of the live domains.
-
-## Where it runs
-
-| What | Where |
-|---|---|
-| Host | The Vultr host `photon-infra-a` (`ssh prod`, user `deploy`), beside PhotonID, the directory, PhotonConsole and PhotonBoard |
-| Folder | `/opt/photon/vox` (owned by `deploy`); its `.env` exists only there (mode 600) and in the nightly encrypted backup |
-| Stack | Compose project `photonvox`: `db` (its own Postgres, volume `photonvox_db_data`), `migrate` (one-shot), `api`, `worker`, `web`. Files: `docker-compose.yml` + `docker-compose.prod.yml` |
-| Names | `vox.photonind.com` (the web app) and `api.vox.photonind.com` (the API), DNS only (grey cloud), pointing at the host (144.202.2.169) |
-| Proxy | The shared Caddy (`photonboard-proxy-1`), site file `deploy/caddy/vox.caddy`, network `vox-edge`, containers addressed as `vox-web` and `vox-api` (never `web`/`api`: another product's `api` shares the proxy's other networks) |
-| Engines | In the colo, reached over mgmtnet: the host is overlay peer `console-host`, 10.2.1.5; Docker masquerades the containers to it |
-
-## Memory
-
-The host has 3916 MB, about 1950 MB available (2026-11-13), 520 MB of swap in use. Measured in the rehearsal (idle, after start):
-
-| Container | Ceiling | Idle use |
-|---|---|---|
-| api | 256 MB | 76 MB |
-| worker | 160 MB | 66 MB |
-| db | 256 MB (+128 MB swap), `shared_buffers` 64 MB, 40 connections | 42 MB |
-| web | 32 MB | 5 MB |
-| migrate | 192 MB, runs once per deploy and exits | |
-| **Total** | **704 MB** (+192 during a deploy) | **about 190 MB** |
-
-A deploy builds the two images on the host (pip and `npm ci` + Vite: a few hundred MB for a minute or two), as PhotonConsole's deploy does.
-The watcher already alerts below 300 MB available. **The move to its own VPS** (decision 18) comes with paying customers, or when the host's
-available memory stays under about 800 MB.
-
-Seen while measuring (for the suite's OPERATIONS, not changed here): PhotonConsole's five containers have no memory ceilings, and the host
-watcher's container list covers PhotonBoard and PhotonID only (not PhotonConsole or the directory).
-
-## Rehearsed
-
-`scripts/rehearse-deploy.sh` runs the whole deploy on LXC 800 with nothing of production and removes it afterwards (20 checks, passing
-2026-11-13): the stack with the prod overlay, healthy, migrations run, no host ports; a stand-in for the shared proxy (the same `secure`
-snippet and `import sites/*.caddy`, already serving another site) joined to `vox-edge` with `docker network connect`, `caddy validate`,
-`caddy reload`; the other site answered throughout, the proxy was not restarted and kept its other network; `vox.photonind.com` serves the app
-with its Content-Security-Policy, deep links work, the API's health, CORS for the app's origin, a 3 MB body refused by the proxy; the backup's
-dump line (110 KB on an empty database, over the script's 4 KB sanity check).
-GATE 1c's script was rehearsed on staging (13 checks, a second apply refused, undo, staging's `pg_hba` restored byte for byte).
-
-## What needs Connor before the first deploy
-
-1. **DNS:** `vox.photonind.com` and `api.vox.photonind.com`, A records to 144.202.2.169 (and AAAA if the other names have one), grey cloud.
-2. **PhotonID:** an application for PhotonVox (PKCE, no secret): redirect `https://vox.photonind.com/auth/callback`, post-logout
-   `https://vox.photonind.com/`. Its client ID and project ID go in `.env` (`VITE_OIDC_CLIENT_ID`, `VITE_OIDC_AUDIENCE_PROJECT`,
-   `OIDC_AUDIENCE`). Connor's PhotonID subject in `PLATFORM_ADMIN_SUBS`.
-3. **The directory (GATE 1b):** `vox` in its catalog and PhotonVox connected (`python -m app.manage connect-product vox` in the directory's
-   API container, on the same host). In production the API refuses to start without `DIRECTORY_CLIENT_ID`, `DIRECTORY_CLIENT_SECRET` and
-   `DIRECTORY_NOTICE_SECRET`. The secrets can go straight from that command into PhotonVox's `.env` on the host without being shown.
-4. **The PhotonBoard change** (`deploy/proposals-photonboard.patch`, applies cleanly to photonboard `8f30b18`; a PhotonBoard repo change):
-   - `docker-compose.vox-edge.yml`: keeps the proxy on `vox-edge` whenever it is recreated. **Without it, the next PhotonBoard deploy
-     recreates the proxy without `vox-edge` and PhotonVox answers 502** (the directory's incident earlier today).
-   - `deploy-photon-host.sh` and `restore-host.sh`: include that overlay when `vox.caddy` exists (as for the directory); the deploy also
-     checks `vox.photonind.com`.
-   - `backup-host.sh`: `vox-db.dump.enc` (encrypted like the others, with the same size check) and `vox/.env` in the encrypted secrets.
-   - `photon-watch.sh`: PhotonVox's four containers, when it runs on the host.
-   - `deploy/caddy/sites/vox.caddy.example`.
-5. **Go-ahead for the host steps below** (production).
-
-Not needed for the first deploy: GATE 1c (only when Step 1's adoption is built), the Postmark token for voicemail email, the Google key for
-text-to-speech, the mgmtnet change (none: see "Reaching the engines").
-
-## The first deploy (exact commands, from the runner, in this order)
+Each command needs approval; 3 and 5 are read-only.
 
 ```bash
-# 1. The PhotonBoard change on the host, WITHOUT a PhotonBoard deploy (its deploy recreates the proxy). After it is committed in photonboard:
-scp ~/projects/photonboard/docker-compose.vox-edge.yml prod:/opt/photon/photonboard/
-scp ~/projects/photonboard/scripts/{backup-host,deploy-photon-host,restore-host,photon-watch}.sh prod:/opt/photon/photonboard/scripts/
+# 1. Copy the two files to the Proxmox host's /tmp.
+scp engine/live/gate-1c.sh engine/live/gate-1c.sql py:/tmp/
+# 2. Into CT 600's /root/photon-changes (where the block route's SQL is kept), then remove the copies on py.
+ssh py 'pct exec 600 -- mkdir -p /root/photon-changes && pct push 600 /tmp/gate-1c.sh /root/photon-changes/gate-1c.sh && pct push 600 /tmp/gate-1c.sql /root/photon-changes/gate-1c.sql && rm /tmp/gate-1c.sh /tmp/gate-1c.sql'
+# 3. Read-only: photon_ro's line for 10.2.1.5 (the new line goes under it), the firewall rule, listen_addresses, no photonvox_ro yet, the 10 tables.
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh check'
+# 4. The change: pg_hba line (a copy kept as pg_hba.conf.before-gate-1c), the role with a generated password (photonvox_ro.pass, mode 600), reload, verify.
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh apply'
+# 5. Read-only, any time later: the same checks.
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh verify'
+# Undo: removes the role and the line, reloads.
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh undo'
+```
+
+`apply` refuses to start if photon_ro's line is not there or `photonvox_ro` already exists, and stops on the first error (then `undo`).
+The password is used once: entered in PhotonVox (Platform → Instances, sealed with `SECRETS_KEY`), then the file is deleted. The first real
+login from the host is PhotonVox's own health check for the instance.
+
+## Android sign-in with PhotonID
+
+Register the app in PhotonID first (the steps are in [A3-SIGNIN.md](A3-SIGNIN.md) section 5), then set `OIDC_APP_CLIENT_IDS=<its client id>` in the
+host's `.env` and recreate `api` only (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api`). No web rebuild, no
+migration. Empty (the default): the app signs in with a pairing code only. Roll back by emptying the line and recreating `api`.
+
+## Telnyx (second carrier): see docs/TELNYX.md
+
+Migration 0024, `manage carrier-set telnyx`, `set-own-gateway`, `carrier-number-adopt` and `set-routing` put a phone system on Telnyx; nothing there is run by a deploy.
+
+## Setting up a new host
+
+What a host needs once before `scripts/deploy.sh` works on it. Run on the Photon host on 2026-11-13. `scripts/rehearse-deploy.sh` runs the whole of it on the test host, with a stand-in
+for the shared proxy and nothing of production, and removes it afterwards.
+
+**First:**
+1. **DNS:** `vox.photonind.com` and `api.vox.photonind.com`, A records to the host, grey cloud (DNS only).
+2. **PhotonID:** an application for PhotonVox (PKCE, no secret): redirect `https://vox.photonind.com/auth/callback`, post-logout `https://vox.photonind.com/auth/signed-out` and
+   `https://vox.photonind.com/`. Its client id and project id are `VITE_OIDC_CLIENT_ID`, `OIDC_WEB_CLIENT_ID`, `VITE_OIDC_AUDIENCE_PROJECT` and `OIDC_AUDIENCE` in `.env`.
+3. **The directory:** `vox` in its catalog and PhotonVox connected (`python -m app.manage connect-product vox` in the directory's API container). In production the API refuses to start
+   without `DIRECTORY_CLIENT_ID`, `DIRECTORY_CLIENT_SECRET` and `DIRECTORY_NOTICE_SECRET`.
+4. **The shared proxy and the host's scripts** are the `photonboard` repository's: `docker-compose.vox-edge.yml` keeps the proxy on `vox-edge` whenever it is recreated (**without it the next
+   PhotonBoard deploy leaves PhotonVox answering 502**), and its `backup-host.sh`, `restore-host.sh`, `deploy-photon-host.sh` and `photon-watch.sh` know PhotonVox.
+
+**Then, in this order:**
+
+```bash
+# 1. PhotonBoard's overlay and host scripts, from a photonboard checkout beside this one, WITHOUT a PhotonBoard deploy (its deploy recreates the proxy).
+scp ../photonboard/docker-compose.vox-edge.yml prod:/opt/photon/photonboard/
+scp ../photonboard/scripts/{backup-host,deploy-photon-host,restore-host,photon-watch}.sh prod:/opt/photon/photonboard/scripts/
 
 # 2. The network and the folder.
 ssh prod 'docker network create --label photon.product=vox vox-edge && mkdir -m 750 /opt/photon/vox'
@@ -1750,75 +1496,19 @@ ssh prod '/opt/photon/photonboard/scripts/backup-host.sh && ls -l "$(ls -1d /opt
 ```
 
 `caddy validate` failing stops step 5 before the reload: nothing changes for the other sites. Caddy gets the two certificates by itself
-once DNS points at the host (step 1 of the go-ahead list before any of this).
+once DNS points at the host.
 
-**Later deploys:** `scripts/deploy.sh` alone (a clean tree; the host gets exactly the commit; `.env` never overwritten or deleted;
-migrations run in the one-shot `migrate` service before the API and worker start; the proxy is not touched). Since 2026-12-22 (December audit,
-OPS-5) it first makes a sealed dump of the database (`/opt/photon/backups/vox-deploy/`, the newest five) and keeps the images that run as
-`photonvox-api:previous` and `photonvox-web:previous`; it stops at the first failure and says `deployed <sha>` only when every container runs
-that commit and the site answers. Its last line is the thing to look at: anything but `deployed <sha>` is not deployed. **The first deploy with
-this script** finds images without a commit label: the dump is then named `…-unknown`, and that is fine.
+**Worth knowing:** create `.env` immediately before the stack starts: the host's watcher goes by that file and mails that the containers are missing. Check new names with DNS over HTTPS when
+the network you are on answers DNS itself.
 
-**Rollback:** the images that ran before, which `deploy.sh` prints when a check fails:
-`ssh prod "cd /opt/photon/vox && IMAGE_TAG=previous docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps api worker monitor web"`.
-It leaves out `migrate`, which would fail on migrations the old commit does not know; the old code runs on them as long as they only added
-things. *(Tested against fakes, not on a real host.)* The previous commit with `scripts/deploy.sh` works only when no migration came in between.
-When a migration changed data, the database has to go back too: the dump in `/opt/photon/backups/vox-deploy/`, restored as below (it needs the
-backup key, which is Connor's). To take PhotonVox off the host entirely: remove `vox.caddy`, validate and reload
-Caddy, `docker network disconnect vox-edge photonboard-proxy-1`, `docker compose -f docker-compose.yml -f docker-compose.prod.yml down` (the
-volume stays until it is removed on purpose).
+## Names used elsewhere
 
-**Restore:** the nightly `vox-db.dump.enc` (decrypted with the backup key, which is on neither machine) into a fresh `db`:
-`pg_restore -U photonvox -d photonvox --no-owner --clean --if-exists`, then the `.env` from the encrypted secrets.
-(pg_dump warns about circular foreign keys in TimescaleDB's own catalog, as for PhotonConsole's dump; harmless.)
+Code comments and the older plans ([A1-PLAN.md](A1-PLAN.md), [STEP5-PLAN.md](STEP5-PLAN.md)) name some of these runbooks differently:
 
-## Android sign-in with PhotonID
-
-Register the app in PhotonID first (the steps are in [A3-SIGNIN.md](A3-SIGNIN.md) section 5), then set `OIDC_APP_CLIENT_IDS=<its client id>` in the
-host's `.env` and recreate `api` only (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api`). No web rebuild, no
-migration. Empty (the default): the app signs in with a pairing code only. Roll back by emptying the line and recreating `api`.
-
-## Telnyx (second carrier): see docs/TELNYX.md
-
-Migration 0024, `manage carrier-set telnyx`, `set-own-gateway`, `carrier-number-adopt` and `set-routing` put a phone system on Telnyx; nothing there is run by a deploy.
-
-## Reaching the engines
-
-- **mgmtnet: no change.** The existing grant `console → gateway:fusionpbx` on tcp/5432 and tcp/8780 is from the host's overlay address
-  10.2.1.5, and PhotonVox's containers leave the host as that address. The live engine's iptables already accept 10.2.1.5 on 5432
-  (PhotonConsole's `photon_ro`). Proposal for the mgmtnet repo: the `console` group's description ("reads the FusionPBX ... and nothing else")
-  should name PhotonVox too, or PhotonVox gets its own group when it moves to its own VPS (a new peer and address, then a grant of its own).
-- **Port 8780 on the live engine is PhotonConsole's status shim.** vox-agent (Step 2) needs another port there (8781): a grant change and
-  an iptables rule for 10.2.1.5, in Step 2.
-- **GATE 1c**, below: the read-only role and its `pg_hba` line.
-- The live engine is registered in PhotonVox as **monitored only**. Apply (which writes upstreams and mail settings) must never run against
-  it; Step 1 builds that refusal, and the role's read-only defaults and grants would refuse the writes anyway.
-
-## GATE 1c: PhotonVox's read-only role on the live engine (for Connor's approval)
-
-`engine/live/gate-1c.sql` (the grants) and `engine/live/gate-1c.sh` (`check`, `apply`, `verify`, `undo`). The role `photonvox_ro` logs in
-from 10.2.1.5 only, is read-only by default (`default_transaction_read_only`, a 15-second statement timeout, 4 connections), and reads
-column by column: domains; extensions without their SIP password; voicemail boxes without their PIN; numbers; menus without their PIN;
-ring groups; upstreams by name only (no logins); call history without the raw XML/JSON, recordings or callers' network addresses. Nothing of
-FusionPBX's users; no dial plans until R2. No iptables or mgmtnet change. No restart: `pg_reload_conf()`.
-
-Each command needs approval; 3 and 5 are read-only.
-
-```bash
-# 1. Copy the two files to the Proxmox host's /tmp.
-scp engine/live/gate-1c.sh engine/live/gate-1c.sql py:/tmp/
-# 2. Into CT 600's /root/photon-changes (where the block route's SQL is kept), then remove the copies on py.
-ssh py 'pct exec 600 -- mkdir -p /root/photon-changes && pct push 600 /tmp/gate-1c.sh /root/photon-changes/gate-1c.sh && pct push 600 /tmp/gate-1c.sql /root/photon-changes/gate-1c.sql && rm /tmp/gate-1c.sh /tmp/gate-1c.sql'
-# 3. Read-only: photon_ro's line for 10.2.1.5 (the new line goes under it), the firewall rule, listen_addresses, no photonvox_ro yet, the 10 tables.
-ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh check'
-# 4. The change: pg_hba line (a copy kept as pg_hba.conf.before-gate-1c), the role with a generated password (photonvox_ro.pass, mode 600), reload, verify.
-ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh apply'
-# 5. Read-only, any time later: the same checks.
-ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh verify'
-# Undo: removes the role and the line, reloads.
-ssh py 'pct exec 600 -- bash /root/photon-changes/gate-1c.sh undo'
-```
-
-`apply` refuses to start if photon_ro's line is not there or `photonvox_ro` already exists, and stops on the first error (then `undo`).
-The password is used once: entered in PhotonVox (Platform → Instances, sealed with `SECRETS_KEY`), then the file is deleted. The first real
-login from the host is PhotonVox's own health check for the instance.
+| They say | It is |
+|---|---|
+| "the way back" | [Roll back](#roll-back), and "The way back" in the release's own section |
+| "Proposed for GATE A1a", "step A1" to "step A9" | "GATE A1a", above |
+| "the Step 4 demo" | [A new phone system on the live engine](#a-new-phone-system-on-the-live-engine-in-order) and the rollback of a first publish before it |
+| "the runbook's change", "step 13" | E2 and E3 |
+| "copy step" | A0 (the app's files), P2 (the scripts) |

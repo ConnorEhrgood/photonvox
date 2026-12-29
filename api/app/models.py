@@ -1,12 +1,12 @@
 """PhotonVox data model.
 
 The first block is the **directory copy**: organizations, sites, people and their effective access as the PhotonID directory sent them
-(`~/projects/photon-suite/ARCHITECTURE.md` §5). Only the sync (the system role) writes it; everything else reads it. The organization is still
+(ARCHITECTURE.md §5 of the photon-suite repository). Only the sync (the system role) writes it; everything else reads it. The organization is still
 called a tenant here, holding the directory's organization id, so RLS and code read like the sister products. The four kinds arrive in any order,
 so there are no foreign keys between them (PhotonGuard learned this, its migration 0002).
 
 The second block is PhotonVox's own: the audit log, the engines (instances), phone systems with their versions, what each publish wrote on its
-engine (engine objects, engine secrets) and emergency locations. Phones and the rest arrive with the build steps that need them (BUILD-GUIDE §5). Every tenant-owned table has `tenant_id` and a row-level security policy from the migration that creates it; tests/api/test_rls.py
+engine (engine objects, engine secrets) and emergency locations. Phones and the rest are in the migrations that brought them. Every tenant-owned table has `tenant_id` and a row-level security policy from the migration that creates it; tests/api/test_rls.py
 fails if one does not.
 """
 from __future__ import annotations
@@ -257,7 +257,7 @@ class EngineSecret(Base):
 
 class EmergencyLocation(Base):
     """A site's emergency (911) address (ARCHITECTURE §11). A site gets no phones until one is validated. R1 validates by hand: an admin enters
-    it, Photon staff check it and register it with the upstream (a staff queue), until HTC's process is known (BUILD-GUIDE GATE 3b)."""
+    it, Photon staff check it and register it with the upstream (a staff queue), until HTC's process is known (ARCHITECTURE §22)."""
     __tablename__ = "emergency_location"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)

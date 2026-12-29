@@ -1,6 +1,6 @@
 # PhotonVox and Yealink phones
 
-Written 2026-12-23, reviewed 2026-12-24. **Built on branch `feature/yealink`, behind a setting that is off (`YEALINK_PHONES`). No real phone and no Yealink account has been used
+Written 2026-12-23, reviewed 2026-12-24. **Built, deployed on 2026-12-27 (per the deploy record), behind a setting that is off (`YEALINK_PHONES`). No real phone and no Yealink account has been used
 yet**: section 9 is the list for the bench, and nothing here goes to a customer before it is done.
 
 **In short.** PhotonVox writes a Yealink phone's settings itself and serves them over HTTPS from an address only that phone has. Yealink's cloud is used for

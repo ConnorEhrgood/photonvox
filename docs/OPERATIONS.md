@@ -6,7 +6,7 @@ that run on an engine: **vox-gateway** (§9) and **coturn** (§10), and Step 5's
 2026-12-12 (A1-PLAN P12); the exact production steps stay in [DEPLOY.md](DEPLOY.md), the engines in [ENGINE.md](ENGINE.md), the design in
 [ARCHITECTURE.md](ARCHITECTURE.md), [A1-PLAN.md](A1-PLAN.md) and [STEP5-PLAN.md](STEP5-PLAN.md).
 
-**State on 2026-12-22, from our notes:** the cloud, Step 5's monitor and the app's calling run in production. The live engine has vox-gateway, coturn, the
+**State on 2026-12-22, per the deploy records (not read on the hosts):** the cloud, Step 5's monitor and the app's calling run in production. The live engine has vox-gateway, coturn, the
 `apps` profile and the Telnyx trunk since 2026-12-20: [LIVE-A.md](LIVE-A.md) says what is installed there, which version, and from which file. Where the
 sections below still say "GATE A1a" for the live engine, that gate was passed on 2026-12-20 and 21. Alerts are recorded and not sent until checkpoint B
 (DEPLOY.md).
@@ -27,10 +27,10 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
 
 ## 2. Deploy and roll back
 
-- **The cloud (vox-api, worker, monitor, web):** `scripts/deploy.sh` from a clean checkout beside `photon-ui` (DEPLOY.md, runbook step 3).
+- **The cloud (vox-api, worker, monitor, web):** `scripts/deploy.sh` from a clean checkout beside `photon-ui` ([DEPLOY.md](DEPLOY.md), "Deploy a new version").
   It backs up first, builds, runs migrations in the one-shot `migrate` service, starts the rest and waits for health. **Rolling back is not
   a plain redeploy** once a newer migration ran: the old commit's `migrate` fails on a database it does not know; fix forward, or start the
-  old images without `migrate` (DEPLOY.md step 3). Never `alembic downgrade` to undo a step: the chain is 0010 → 0011 (A1) → 0017 (Step 4)
+  old images without `migrate` (DEPLOY.md, "Roll back"). Never `alembic downgrade` to undo a step: the chain is 0010 → 0011 (A1) → 0017 (Step 4)
   → 0015 (Step 5) and on, so a downgrade also drops later steps' tables.
 - **What a build contains** (December audit VOX-A-10): every image is named by digest and every Python package by version and hash
   (`api/requirements.lock`, `requirements-dev.lock` for the tests; the web has `package-lock.json`), so a commit built again gives the same packages, or
@@ -94,7 +94,7 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
   dump of its own before every deploy (`/opt/photon/backups/vox-deploy/` on the host, the newest five; since 2026-12-22, before that it only
   said so here). Restoring it brings back every app device, link, pairing code and `gateway_push` row. After a restore the next push carries
   `revision = max(previous + 1, unix ms)`, so the gateway takes it even though the restored rows hold an older revision (A1-PLAN D3).
-- **The engines:** `engine/live/backup_engine.sh` (sealed to the suite's certificate) and the proposed nightly cron (DEPLOY.md step 18). The
+- **The engines:** `engine/live/backup_engine.sh` (sealed to the suite's certificate) and a nightly cron that is not installed (DEPLOY.md, P9). The
   `apps` profile's rows are in FusionPBX's database, so an engine backup carries them; `apps-profile.sh` keeps its own JSON backup of what it
   read before each `apply` and `undo`.
 - **vox-gateway keeps no backup of its own, and needs none.** Its state (`/var/lib/vox-gateway`: each domain's registry envelope exactly as
@@ -370,3 +370,19 @@ Platform, Transfers (docs/PORTING.md; only while `NUMBER_TRANSFERS` is on). The 
 - **"Somebody, or PhotonVox itself, is working on this transfer right now":** one at a time. It is free again after five minutes at the latest.
 - **What is kept:** the signed letters, sealed with `SECRETS_KEY` (two years at least: the rule about moving numbers; nothing deletes them yet, and §12's clean-up doesn't know them). The account number and the PIN are gone when a transfer is over.
   A transfer is in the nightly dump like everything else; without `SECRETS_KEY` its letters can't be opened.
+
+## 16. The app's calling: accepted limits and what is not proven
+
+From the security review and the staging proofs of the gateway (2026-12-12).
+
+**Accepted as it is:**
+- A socket that has not signed in yet counts against `VOX_GATEWAY_MAX_SESSIONS` for up to 10 s. A distributed attack from about a thousand addresses could keep new app devices out. Connected devices and
+  desk phones are not touched.
+- Every device of an organization is told every extension's state (number and available, ringing, on a call or offline; never a name or a caller), across sites. Names come from `GET /me/directory`, which
+  follows a person's sites.
+- The time a pairing request takes hints at whether a code exists. Codes have 2^40 values, live 15 minutes and are rate-limited.
+- vox-api and the gateway would follow a proxy set in their environment (`HTTP_PROXY`). None is set.
+
+**Not proven on an engine, as far as the records say:** `limit_max` with three browsers and an ICE restart after a dropped network (A1-PLAN §12.8, proof 14), the web softphone end to end against a real gateway
+(proof 15), 200 devices at once, desk phones' and carrier legs' presence, and **calls that can only go through the relay behind the live engine's NAT** (DEPLOY.md, step A9). Everything about 911 in the gateway is
+proven by tests only, by rule.

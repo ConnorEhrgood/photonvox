@@ -1,12 +1,13 @@
 # PhotonVox phase A1 plan: gateway, engine and browser softphone
 
-**Status:** Plan for phase A1, 2026-12-11. Built since (2026-12-11/12): P0-P11 with P6b and P6c, each section's "Built" notes saying
-where the build differs; P12's report is [GATE-A1.md](GATE-A1.md). On staging M1 is reached and M2's proofs 1-13 pass but one check
-(GATE-A1.md §3).
+**What this is today:** the build plan of the gateway, the calling engine and the browser softphone, all built and live; kept because code and contracts cite its sections as their specification. Its schedule, gates and open decisions are history. The build guide, the build log and the gate report it names are no longer in the repository.
+
+**Status:** built 2026-12-11/12, P0-P12 with P6b and P6c; each section's "Built" notes say where the build differs. On staging M1 passes 9 of 9 and M2's proofs 1-13 and 16 pass
+49 of 49 (2026-12-12). Not proven, and accepted as it is: OPERATIONS.md §16.
 
 **Read first:**
 - [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a) and decisions 20–28
-- [BUILD-GUIDE phase A](BUILD-GUIDE.md#phase-a-the-photonvox-app-r2-architecture-18a), plus §7 (testing) and §8 (security)
+- [DEV.md](DEV.md), "Testing rules" and "Security must-haves"
 - [SPIKES §2](SPIKES.md#2-phase-a-spikes-a0-the-photonvox-apps-calling-started-2026-12-11) (2a–2d, the A0 spikes on staging)
 
 **Decisions of 2026-12-11:**
@@ -1220,15 +1221,15 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
   - DEPLOY.md "Proposed for GATE A1a", with the proposal files of §16.
 - The GATE A1 report follows BUILD-GUIDE §11.
 
-**Built (2026-12-12, branch `a1/p12`, on `a1/p6c`).** The report is [GATE-A1.md](GATE-A1.md): what was built, the tests, what was verified on
+**Built (2026-12-12, branch `a1/p12`, on `a1/p6c`).** The report is the GATE A1 report (no longer in the repository): what was built, the tests, what was verified on
 staging and what only in tests (with L1's and L2's numbers), what Connor is asked; its Appendix A signs §15.1 line by line, Appendix B the
 threat model, Appendix C the security review of the whole A1 diff. Where the build differs from the list above:
 - **Fixed by the review**, each with a test that fails on the code before it: the gateway's public port kept idle connections that never
   upgraded (no keep-alive there now, `TestThePublicPortKeepsNoIdleConnection`); a public name no device could sign for passed `-check`
   (a DNS name or an IP address with a port of 1-65535 now, `TestEachRefusal`); TURN behind CT 600's NAT (below). Accepted or open items are
-  in GATE-A1.md's Appendix C (unauthenticated sockets before `connect`, presence across sites for Connor, staging's SIPp passwords on a
+  in the GATE A1 report's Appendix C (unauthenticated sockets before `connect`, presence across sites, staging's SIPp passwords on a
   command line, pairing timing, proxy variables).
-- **Fixed by the review of P12** (2026-12-12; GATE-A1.md Appendix C, items 4-9), each with a test that fails on the code before it: the
+- **Fixed by the review of P12** (2026-12-12; the GATE A1 report Appendix C, items 4-9), each with a test that fails on the code before it: the
   public port still had no cap on connections before their upgrade, each held up to `ReadHeaderTimeout` (now at most 20 per address and
   1,000 in all, more closed at accept: `limits.Listener`, `TestThePublicPortCapsConnectionsBeforeTheUpgrade`); `a1-firewall.sh apply`
   without the public address removed coturn's nat line while coturn relied on it (now refused while `/etc/turnserver.conf` names an
@@ -1255,10 +1256,10 @@ threat model, Appendix C the security review of the whole A1 diff. Where the bui
   (what CT 610 holds, its ports, that it serves production's demo, what a restart drops) and a line under production (nothing of A1 on CT
   600); DEPLOY.md's "Proposed for GATE A1a" (A0-A9, in §16's order, each with its undo); BUILD-GUIDE's status. SPIKES §2e and BUILD-LOG were
   the lead's (L0, L1, L2) and are unchanged.
-- **Done when, as run (2026-12-12):** see GATE-A1.md §2 for the numbers: `make test-gateway` (vet, `-race`, the 100% gate), `make
+- **Done when, as run (2026-12-12):** see the GATE A1 report §2 for the numbers: `make test-gateway` (vet, `-race`, the 100% gate), `make
   test-calling` (with the testbed's e2e), `make test-web`, `pytest engine/tests`, `pytest agent/tests`, and `COVERAGE=1 scripts/remote-test.sh`
   on LXC 800 (`photonvox-test-p12`) all pass; `govulncheck` clean; `gateway/scripts/build.sh` gave the same SHA-256 twice. Run again after the
-  fixes to the review of P12 (GATE-A1.md §2).
+  fixes to the review of P12 (the GATE A1 report §2).
 
 ### P13: optional, non-gating
 
@@ -3011,7 +3012,7 @@ Colleagues' states change within 3 s for ringing, on a call and back, for desk p
 
 ### 15.1 Checklist
 
-Sign each line with its test or evidence. *(Signed by P12, 2026-12-12: [GATE-A1.md](GATE-A1.md), Appendix A, gives each line's tests and
+Sign each line with its test or evidence. *(Signed by P12, 2026-12-12: the GATE A1 report, Appendix A, gives each line's tests and
 staging evidence. Every line has evidence; three hold an open part, marked here.)*
 
 **Gateway:**
@@ -3020,11 +3021,11 @@ staging evidence. Every line has evidence; three hold an open part, marked here.
 - [x] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate. *(The caps hold before the upgrade too since P12's review: 20 connections per address, 1,000 in all.)*
 - [x] Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic.
 - [x] Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential.
-- [x] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`. *(Open part: §12.8 item 6's probe, an unauthenticated REGISTER and INVITE to `apps` answered 401/407, is not recorded in the docs; the render's tests and every L1/L2 call running as its extension are the evidence: GATE-A1.md Appendix A.)*
+- [x] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`. *(Open part: §12.8 item 6's probe, an unauthenticated REGISTER and INVITE to `apps` answered 401/407, is not recorded in the docs; the render's tests and every L1/L2 call running as its extension are the evidence: the GATE A1 report Appendix A.)*
 - [x] Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership.
 - [x] Limits with the emergency exemption (generated test); auto-answer refused.
 - [x] Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets.
-- [x] TURN: opaque usernames, short-lived credentials; coturn denies every peer but FreeSWITCH (L2 #11). *(Open part: the allocation toward 10.10.0.80 was not automated; TURN behind NAT, production only, is unproven: GATE-A1.md Appendix C #3.)*
+- [x] TURN: opaque usernames, short-lived credentials; coturn denies every peer but FreeSWITCH (L2 #11). *(Open part: the allocation toward 10.10.0.80 was not automated; TURN behind NAT, production only, is unproven: the GATE A1 report Appendix C #3.)*
 - [x] Unit hardening; static `-trimpath` build; `go.sum`; `govulncheck` clean or recorded.
 
 **vox-api:**
@@ -3076,7 +3077,7 @@ A1a"; behind CT 600's NAT coturn takes `--external-ip` and two nat lines: P12 "B
   (`install.sh` refuses without it);
 - snmpd on CT 600 (and CT 610) answers community `public` on every address, as FusionPBX's installer leaves it; only iptables keeps it
   in. Bind it to 127.0.0.1 (`agentAddress udp:127.0.0.1:161`) or drop the community, in the same window *(CT 600: DEPLOY.md A1; CT 610:
-  the lead's staging step, GATE-A1.md §4)*;
+  the lead's staging step, the GATE A1 report §4)*;
 - a DEPLOY.md section "Proposed for GATE A1a" with the read-only checks first (free ports, `-i lo`, fail2ban `ignoreip`, the dial string identical to staging's, `mod_opus` present, `show calls count`), then one change at a time with its undo and test calls (inbound to each HUEPC number, outbound, 933 where supported).
 
 **Order on a new instance** (the gateway before the `apps` profile: the profile's confirm-blind-transfer keeps a park's transferor, and
@@ -3143,7 +3144,7 @@ only a gateway from P6c on hangs it up; P6c review, 2026-12-12):
 | 17 | The time of any FreeSWITCH restart on CT 610 (it takes the production demo down) | Avoided if `start` works; else a quiet hour he names |
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
 | 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
-| 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) *(L2 #9 recorded what a ring group and a page did for an app-only person on staging, as `prove-apps.sh` notes; the results are not in the docs yet: open for the lead, GATE-A1.md §3)* | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
+| 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) *(L2 #9 recorded what a ring group and a page did for an app-only person on staging, as `prove-apps.sh` notes; the results are not in the docs yet: open for the lead, the GATE A1 report §3)* | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
 | 21 | `set-gateway <instance> off` (the instance's kill switch) signs every app device there out, because the gateway's DELETE tells each one to wipe its key. It is refused while a user rings "app only" or "desk only", unless `reset-ring` republishes them ringing everywhere first, and while a version is being published there. It forgets the gateway before the DELETEs, so a DELETE that fails is not retried by running `off` again; the gateway is then stopped by hand (P3) | Confirm |
 
 ## 18. Not in A1

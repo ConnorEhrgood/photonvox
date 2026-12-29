@@ -13,7 +13,7 @@ points, their history and the rules on them. It adds points per door station now
   `Retry-After` past it, cached answers included).
 - **Refusals:** 401 for no token, an unknown or a revoked one, or an organization the directory removed; 403 for a token of another
   product (PhotonEntry's `vox:entry`, which this one is on PhotonEntry's routes); 400 for a `timezone` none of the organization's sites
-  has. PHOTONCONSOLE-PROPOSAL.md §1 says what PhotonConsole does about each.
+  has. "PhotonConsole's side" below says what the reader does about each.
 - **Served only from PhotonVox's stored readings** (the monitor's snapshots). Answering never reads an engine.
 - **`timezone`** must be one of the organization's sites' timezones; the main site's is the default (the timezone most of the published
   document's users and doors are in). PhotonConsole passes its own site's timezone, so its day and month windows match exactly.
@@ -32,7 +32,6 @@ points, their history and the rules on them. It adds points per door station now
 | `figures.py` | The figures worked out in Python from engine rows, with PhotonConsole's semantics: what PhotonVox's usage SQL (WP5) must equal |
 | `check.py` | The rules JSON Schema cannot say (the tenant id, an ok source that is fresh, counts that must agree, no IPv4 or IPv6 address and no full number, the windows) |
 | `invalid/` | Invalid answers, each a valid sample with one defect; `invalid/index.json` says what is wrong and which check refuses it |
-| `PHOTONCONSOLE-PROPOSAL.md` | PhotonConsole's side, as a proposal only (STEP5-PLAN §8, GATE 5): what PhotonVox serves, and the source, poller and conversion PhotonConsole would build |
 
 The test is `api/tests/unit/test_console_feed_contract.py` (`cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_console_feed_contract.py`).
 The route that serves it (WP10) is `api/app/routes/console.py`, built by the pure `api/app/monitor/feed.py`: `tests/unit/test_console_feed.py`
@@ -194,12 +193,20 @@ only if an organization ever has several phone systems, `phone_system_id`.
 - **The tenant check:** `check_linked(body, tenant_id)` refuses a document whose `consoleTenantId` is missing or names another tenant.
   `readings_for` refuses another contract version. Both raise `FeedError`, whose words are meant for the person who set the source up.
 
-## PhotonConsole's side (STEP5-PLAN §8; a proposal, GATE 5)
+## PhotonConsole's side (not built)
 
-STEP5-PLAN §8 asked for its PhotonConsole change to be copied here at WP11. WP10 refined it against what was built and against
-PhotonConsole's own code (read only), so the copy of record is **[PHOTONCONSOLE-PROPOSAL.md](PHOTONCONSOLE-PROPOSAL.md)**: where it and §8
-differ, it is the newer word. Nothing in `~/projects/photon` is changed by Step 5; the change waits for Connor's go-ahead (GATE 5). In short,
-on PhotonConsole's branch `photonconsole` (its next migration 0034):
+The feed is served; PhotonConsole (the `pol` repository) does not read it yet and still polls FusionPBX itself. What a reader does with each answer:
+
+| Status | When | PhotonConsole |
+|---|---|---|
+| 200 | A document. `phoneSystems` is empty while the organization has no phone system | `check_linked`, then the readings; none for an empty list |
+| 400 | `timezone` is not one of the organization's sites' timezones (the detail lists them) | Ask without `timezone` (the main site's), and say so on the source: "PhotonVox has no site in <timezone>" |
+| 401 | No token, an unknown or revoked one, or an organization the directory removed | "PhotonVox refused the token. Make a new one in PhotonVox (Settings → PhotonConsole connection)." |
+| 403 | A token of another product (PhotonEntry's) | "This token is for another product. Make one in PhotonVox under Settings → PhotonConsole connection." |
+| 429 | More than 30 a minute on this token | Wait `Retry-After` (30 s); nothing is written meanwhile |
+| 5xx, a timeout | PhotonVox is down or restarting | The next poll; the stale rule fires on its own |
+
+Null means not known: no reading is written for it, never false or 0. What the change there consists of:
 - **C1** `photonvox` in `IntegrationType` and `DeviceType`, and the migration adding both enum values (outside a transaction).
 - **C2** `PHOTONVOX_URL` (`https://api.vox.photonind.com`, through the shared Caddy; https only).
 - **C3** a `photonvox` source in the catalog and its creation: the token checked with one fetch and `check_linked`, kept encrypted, never
@@ -209,7 +216,7 @@ on PhotonConsole's branch `photonconsole` (its next migration 0034):
 - **C5** the web's source picker and labels.
 - **C6** a week side by side on HUEPC's tenant, every difference sorted as timing, intended (the list below) or unexplained; then the
   existing `photon_pbx` device converted **in place**, so its points keep their ids, history and rules.
-- **C7** GATE 5: seven days with no unexplained difference.
+- **C7** Done when seven days pass with no unexplained difference.
 - **C8** afterwards, each CT 600 command approved on its own: `photon_ro`, its `pg_hba` line, the shim and its firewall rule and grant go;
   PhotonConsole's FusionPBX poller goes.
 

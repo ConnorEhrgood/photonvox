@@ -29,7 +29,7 @@
 #     Nothing else the host sends to its public address is touched (SIP, media to other ports: P12 review). The relay ports, not coturn's
 #     user, name coturn's packets: the lines go in before coturn is installed, when its user does not exist yet.
 #     engine/coturn/install.sh --external-ip refuses to install without both. UNPROVEN on staging (no NAT there).
-# The anchor is vox-agent's accept for 8781 from 10.2.1.5 (BUILD-LOG 2026-11-14, part A); A1's lines go right after it, and it must come
+# The anchor is vox-agent's accept for 8781 from 10.2.1.5 (added 2026-11-14); A1's lines go right after it, and it must come
 # before FusionPBX's `-i lo -j ACCEPT` (the drop line would see nothing after it). Never iptables-save (fail2ban's and the event guard's
 # chains would be written into the file). Paths and the media address can be given in the environment (MEDIA_IP, RULES_V4, SWITCH_CONF)
 # for engine/tests; on CT 600 the defaults are right (TURN_CONF too: coturn's configuration).

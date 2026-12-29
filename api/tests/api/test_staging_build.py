@@ -1,4 +1,4 @@
-"""BUILD-GUIDE Step 3's build test, against the real staging engine (run only with VOX_STAGING_E2E=1; engine/staging/build-test.sh runs it,
+"""The document-to-engine build test, against the real staging engine (run only with VOX_STAGING_E2E=1; engine/staging/build-test.sh runs it,
 then proves the result with SIPp calls). Everything an integrator does goes through the API exactly as the web app's screens send it:
 the wizard (a site and its 911 address, the main number and a template, 30 people pasted), the second site (Sites), three more numbers
 (Numbers), a ring group for the second site (Call flows), Photon staff validating both addresses, Publish. The worker then publishes to the

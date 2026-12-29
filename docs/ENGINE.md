@@ -313,7 +313,7 @@ would not change. A fresh export (docs/DEPLOY.md, R1) lets this run again on tod
 
 The first publish of a phone system adds its domain before it puts anything on the engine, the spoken greetings included (`publish.ensure_domain`, called by the service before the greetings and again by `publish`): vox-agent takes a sound only for a domain it manages, and `domain/add` is what makes it managed (2026-12-21: the first publish with a menu failed with HTTP 400 on `/v1/sound` when the greetings went first).
 
-## Backup and restore (BUILD-GUIDE Step 2; 2026-12-12)
+## Backup and restore (2026-12-12)
 
 - `engine/live/backup_engine.sh <out dir> [<certificate>]`, on an engine as root: `pg_dump -Fc` of the FusionPBX database, a tar of
   FusionPBX's and FreeSWITCH's configuration, voicemail and faxes, recordings and greetings, the Lua scripts, and what runs beside
@@ -373,10 +373,10 @@ FusionPBX, and engine-wide settings, profiles and access lists. What a publish w
 rows (Emergency-911 among them; PhotonVox's own emergency route would then carry 911, with the same caller IDs since the protections),
 the menu's settings the document has no words for (direct dial, its short greeting, 5 s timeout, 3 tries, ringback), the numbers' hold
 music, the extensions' caller ID names, hold music and 701's ring time, and the greetings' audio (in the engine backup only). Emergency-911
-is not taken under management as planned: it carries 911 on a transfer (next section), and Connor decides first between retiring it and
-leaving it watched as it is.
+is not taken under management as planned: it carries 911 on a transfer (next section), and it was retired instead
+(DEPLOY.md E2-E3, run 2026-12-12/13).
 
-## HUEPC: the 911 route and the standard features (2026-12-12; code and proofs, nothing run on live-a)
+## HUEPC: the 911 route and the standard features (proved 2026-12-12; run on live-a 2026-12-12/13)
 
 Two changes decided on 2026-12-12, built on branch `huepc/managed-911-features` and proved on the **restored copy of live-a**
 (scratch engine `vox-scratch-huepc` on LXC 800, from that day's real backup, on an internal network with the HTC gateway switched off and
@@ -409,8 +409,8 @@ How the code sees it now: `compare.outbound` reports both hunts (`…; on a tran
 includes the engine's global dial plans; `fusionpbx.emergency_read` fails a publish whose kept hand-built dial plan takes 911, 933 or 9911
 (with 9 or a site's prefix) before the emergency route (`kept_before_emergency`); `import-routes` refuses to keep such a dial plan.
 
-**Connor's decision, before anything else on HUEPC's 911 (DEPLOY.md E1-E3):**
-- **Retire it** (recommended): `protect-apply <HUEPC> Emergency-911` beside the five retired in November (retiring is additive since this
+**The two ways there were; it was retired (DEPLOY.md E1-E3, run 2026-12-12/13):**
+- **Retire it** (done): `protect-apply <HUEPC> Emergency-911` beside the five retired in November (retiring is additive since this
   fix; before, it replaced the list and the next publish would have deleted those five), then a publish switches it off (1 row updated,
   nothing else). Proved on the copy: the publish updated exactly that row, the post-publish check 7 of 7, drift 0, and then 911, `*870`
   after 911 and `*67911` all took `photonvox.emergency` (emergency caller ID); 9911 and `*679911` reach nothing. Undo: `protect-unretire`
@@ -527,13 +527,13 @@ How the two routes differ (the generated one runs on a first hunt; the hand-buil
   `watch-outside` (its baseline taken after the command) reports them changed if a FusionPBX upgrade switches them back on. The install
   domain (`pbx-pa.photoninfra.xyz`, context `10.10.0.21`) has eavesdrop and both intercepts on, but no extension: nothing can dial them.
 
-## HUEPC: 911 with a 9, and Emergency-911 retired (2026-12-12; code and proofs, nothing run on live-a)
+## HUEPC: 911 with a 9, and Emergency-911 retired (proved 2026-12-12; run on live-a 2026-12-12/13)
 
 Both were decided on 2026-12-12 (1: 9-911; 2: retiring Emergency-911), with this rule about the 9: users do not have to dial 9 before
 dialing out, and a valid number dialed goes out. Built on branch `hickory/prefix-911`
 from `main` at a921d18; proved on a scratch engine (`vox-scratch-p911`, LXC 800, a closed network, `engine/scratch/prefix911.py`), with
 FreeSWITCH's own dial plan log and SIPp phones registered inside it. CT 600, production's PhotonVox, staging (CT 610), DNS and GDMS were not read
-or changed. Production steps: docs/DEPLOY.md, step 13 and blocks E1-E3.
+or changed. Production steps: docs/DEPLOY.md, blocks E1-E3.
 
 ### What the compiler does with an outside-line prefix (read, then proved)
 
@@ -573,7 +573,7 @@ writes no outbound route there). Until a system is published again, its drift ch
 what the last publish wrote (the manifest's fingerprints), and this PhotonVox writes it differently. That is no hand edit, so the phone system stays
 "ready" (docs/DEPLOY.md, "The December audit's release").
 
-### The second way out for 911 (2026-12-23, branch `feature/911-backup`; not deployed, not on staging)
+### The second way out for 911 (2026-12-23; deployed 2026-12-27, set for no site; not proved on staging)
 
 The whole of it, with the staging plan: docs/911-SECOND-WAY-OUT.md, part 2. What is on an engine:
 - **One more dial plan per number**, only where a site or line has a second way: `photonvox.emergency-<digits of its 911 number>`, order 99, on the same pattern,
@@ -803,7 +803,7 @@ to place a call unless the network is internal, the engine has no default route 
 - **Removed after the proof:** the engine, its network, the dump copy, the sealed snapshots with SIP passwords, the test database and image.
 
 
-## HUEPC: the N11 numbers (2026-12-13; code and proofs, nothing run on live-a)
+## HUEPC: the N11 numbers (proved 2026-12-13; on live-a since 2026-12-13, but 411, which is off)
 
 Decided 2026-12-12: the N11 numbers are added, with no seven-digit dialing. So 211, 511, 611 and 811 are dialable from Hickory
 Church's phones, like 988, 711 and 311 are, with a 9 optional in front as for every route (9211 works as a habit and is never required).
@@ -811,7 +811,7 @@ Church's phones, like 988, 711 and 311 are, with a 9 optional in front as for ev
 switch of its own, off by default and off for Hickory, and turns on later with one more command (DEPLOY.md, E5). Decision 33 had left all five
 unrouted (411 and 611 by decision, the others until a later decision); ARCHITECTURE decision 34 now routes the four and holds 411 back behind its own
 switch. Seven-digit dialing is not added and nothing else about how any other form routes changes (the table below is the proof). Production
-steps: docs/DEPLOY.md, step 13 (E2-E3 with `--information on`) or block E4, and E5 for 411; branch `hickory/n411` (the first version, one switch
+steps: docs/DEPLOY.md, E2-E3 with `--information on` or block E4, and E5 for 411; branch `hickory/n411` (the first version, one switch
 for all five, was `hickory/n11`, merged at ec3a52a and never deployed).
 
 ### The design, and why
@@ -980,7 +980,7 @@ nowhere.
 
 ### Proofs, on the copy
 
-All of it from one run of `engine/scratch/n411.py run` (the script is the first N11 proof, `engine/scratch/n11.py` before the 411 split, grown by three stages, itself derived from `prefix911.py`: the same engine, SIPp phones,
+All of it from one run of `engine/scratch/n411.py run` (the script is the first N11 proof, since replaced, grown by three stages, itself derived from `prefix911.py`: the same engine, SIPp phones,
 snapshots and history replay, its own network `vox-scratch-n411` at 172.31.74.0/24 and engine `vox-scratch-n411`) with the real operator commands
 in the order of the runbook, in `api/tests/api/test_scratch_n411.py`; results kept on the runner in `~/vox-n411/results/` (mode 700 folder, files
 600, no secrets): `results.json` (with `facts`) and `before-after-table.md`. The script's assessment printed 25 of 25 held. The engine was the
@@ -1047,10 +1047,10 @@ holds 119 tables. Closed network, gateways off and unloaded, no call left the en
   or `directory_assistance` key only when that option is given.
 - A document or draft from the first N11 branch that says `information: true` means the four without 411 (see the migration rule).
 
-## Hickory fully managed (2026-12-13; code and proofs, nothing run on live-a or in the real GDMS)
+## Hickory fully managed (2026-12-13; stage 1 is live since that day, stage 2 not run by 2026-12-22)
 
 Decided 2026-12-13 (option 3), so that an add-user and add-phone flow can be demoed; the demo phone does not stay anywhere: it is enrolled and
-then removed. Branch `hickory/full-management`, built from `main` at 28cf04e in `photonvox-wt/hfm`. Decision 35 (ARCHITECTURE.md), the GDMS side in
+then removed. Branch `hickory/full-management`, built from `main` at 28cf04e. Decision 35 (ARCHITECTURE.md), the GDMS side in
 docs/GDMS.md §4b, the production steps in docs/DEPLOY.md ("Hickory fully managed, stage 1"). Two stages, two sets of commits: **stage 1 enrolls and
 removes phones on the taken-over phone system, touching no existing phone or extension; stage 2 (below) takes over the SIP passwords of
 Hickory's ten hand-built extensions, one at a time.**
@@ -1232,7 +1232,7 @@ as they were. The command assumes none of it: it **verifies, and restores when i
 | **A call in progress** on the extension refused the run (`nobody is on a call on this extension`, 2 call legs) and the call stayed up; 0 rows differ. The Elevator (701) is refused without `--elevator`, also with nothing changed | yes |
 | **Converted for good** (then `--finalize`): 1 row of 120 tables differs from before the whole proof, that password column; the old password is refused; the managed password registers on a **new phone** (200); the phone is no longer adopted, so Remove deleted it through the normal flow and Add put a phone back on the same user **reusing the account PhotonVox now holds, with no GDMS edit**; drift all empty after every step | yes |
 
-### Stage 2, result: a converted phone is a normal phone (2026-12-17, branch `hickory/normal-tenant`; nothing run on live-a or in the real GDMS)
+### Stage 2, result: a converted phone is a normal phone (2026-12-17; proved on a scratch engine, not on live-a or in the real GDMS)
 
 Decision 35 said that after a conversion "the normal flows apply". The audit of `f8e4a90` found that was half true: `adopted` was cleared, so the badge and the refusal went, but the phone was still "not enrolled" (a
 Remove deleted the device only: no reset, no new password, the GDMS account left behind), the extension still read "original" (no user removal), and the page's other restrictions keyed off the whole phone system.
@@ -1271,7 +1271,7 @@ a phone (it counts its registration down, fetches what GDMS holds, registers wit
 **To run the proof again** (from the runner, in a checkout; the 2026-11-13 pg_dump): `engine/scratch/hfm.py up <dump>` (a minute), `engine/scratch/hfm.py run <results folder>` (about 7 minutes; prints
 which things held), `engine/scratch/hfm.py down` (everything removed). It refuses to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.
 
-## The Users page: add, edit and remove one user (2026-12-13, branch `ui/users-flow`)
+## The Users page: add, edit and remove one user (2026-12-13)
 
 Hickory Church's organization had no easy add-user flow. Before this the Users page only imported rows pasted from a spreadsheet;
 the one-at-a-time path was hidden in Phones > Add phones ("A new user"). A person changes the **draft**, and the phones get it at a **publish**. Since 2026-12-14 (branch
@@ -1326,7 +1326,7 @@ counting what waits, and a Publish button in the header).
 - **Not done:** removing a published user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
   extension; the removal of a published user whose box cannot be read is allowed (as in a phone's removal).
 
-## Call handling, phase 0: golden rows, stable box numbers, the call-behavior harness (2026-12-17, branch `callrules/w0`; nothing run on live-a or in production)
+## Call handling, phase 0: golden rows, stable box numbers, the call-behavior harness (2026-12-17; proved on a scratch engine)
 
 Groundwork for `docs/CALL-HANDLING-PLAN.md` (its ten decisions are recorded at the end of that file): nothing in it changes a call, a row or a screen for any phone system that exists today.
 
@@ -1394,7 +1394,7 @@ and is not touched (decision 10: voicemail to email and transcription are a sepa
 Not proven here (wave 1's, as the plan's section 7 says): that a ring time written by the compiler takes effect through a publish; the busy/offline/DND outcomes of any rule PhotonVox writes; a rule against a person's `*72`;
 loops; 911 and 933 with every rule set; set, publish, clear, publish (the put-back); drift. The harness gives them the phones, the calls and the readings.
 
-## Call handling, wave 1: the rules, the one resolver, the rows (2026-12-17, branch `callrules/w1`; nothing run on live-a or in production)
+## Call handling, wave 1: the rules, the one resolver, the rows (2026-12-17; proved on a scratch engine)
 
 The backend of `docs/CALL-HANDLING-PLAN.md` phase 1, with its ten decisions (end of that file). The screens are the next wave; this one is the document, the resolver, the compiler, the rows, the writer, the validator, the API
 and the proofs on a scratch engine.
@@ -1503,7 +1503,7 @@ group or menu the clone replaces shows as a problem to fix, as a person left poi
 number, group or door pointed at a taken-over domain's menu still gets `menu-<key>` from `transfer()` (the existing builder; found while proving a rule to Hickory's menu; not changed here because it would change the takeover's "understanding" report and
 the golden rows).
 
-## Call handling, wave 2: the screens (2026-12-17, branch `callrules/w2`; nothing run on live-a or in production)
+## Call handling, wave 2: the screens (2026-12-17; proved on a scratch engine)
 
 The screens of `docs/CALL-HANDLING-PLAN.md` phase 1 on top of wave 1's document, resolver and rows. The one rule held throughout: **the web app never works out what a setting resolves to.** Every sentence, every "this comes from ..." and every refusal is the API's, made by `app/document/calls.py` (`effective_calls`), the same function the compiler reads.
 

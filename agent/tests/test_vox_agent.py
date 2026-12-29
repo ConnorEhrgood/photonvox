@@ -1400,7 +1400,7 @@ def test_the_installers_gateway_options_are_checked_before_anything_is_touched(t
     assert not (tmp_path / "engine" / "opt").exists()
 
 
-# ---- the last few branches (every line of the agent is covered: docs/BUILD-GUIDE §7) ----
+# ---- the last few branches (every line of the agent is covered: docs/DEV.md, "Testing rules") ----
 
 def test_a_session_with_no_time_left_fails_before_connecting():
     cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_ESL": "127.0.0.1:9"})

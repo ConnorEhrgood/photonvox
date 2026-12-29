@@ -1,4 +1,4 @@
-// The Users page's add, edit and remove flow (BUILD-LOG 2026-12-13), for scripts/screenshots.mjs, shaped as api/app/routes/phone_system.py answers:
+// The Users page's add, edit and remove flow, for scripts/screenshots.mjs, shaped as api/app/routes/phone_system.py answers:
 // GET /tenants/t1/phone-system with `unpublished` (what the draft holds that the phones do not have), PUT .../draft, GET .../users/{key}/removal,
 // POST .../publish and GET .../versions. `ps` is the page's base phone system; each state is a table of fixtures laid over the defaults (a function: a fresh
 // table for each screenshot, for the states that remember what was done).

@@ -1,9 +1,9 @@
 # PhotonVox for Android (A3, native Android first)
 
-**Status:** built and integrated (branch `a3/int`, 2026-12-20): the skeleton and contract (M0), the seven Kotlin modules (section 9), the pairing link (10), the app (11), the push path (A3-PUSH.md) and the integration fixes (12). **Why now:** a native Android
+**Status:** built (2026-12-20); how to build and run it is in [apps/mobile/README.md](../apps/mobile/README.md): the skeleton and contract (M0), the seven Kotlin modules (section 9), the pairing link (10), the app (11), the push path (A3-PUSH.md) and the integration fixes (12). **Why now:** a native Android
 softphone that can be demoed, sideloaded as an APK, before the store accounts (GATE A3a) exist. This file is the scope, the layout and the
-contract that four lanes then build on in parallel. The design it implements is [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a)
-(decisions 20-28), BUILD-GUIDE "A3: mobile, with push", [A1-PLAN §7](A1-PLAN.md#7-device-identity-and-enrollment) (device identity, pairing),
+contract of the app. The design it implements is [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a)
+(decisions 20-28), [A1-PLAN §7](A1-PLAN.md#7-device-identity-and-enrollment) (device identity, pairing),
 §11 (`@photonvox/calling`) and §6 (the wire contract). iOS is not started: `apps/mobile` has no `ios/`.
 
 ## 1. Scope of the demo
@@ -232,7 +232,7 @@ There is no emulator and no `/dev/kvm` here: nothing runs on a device until Conn
 | Jest | the fakes (`fakes.ts`: every module, with WebCrypto signing), `adapters.ts` (key maker, key store, transport, `routeDeviceState`), config, `App` over the fakes and over `stubNative()` (every module says `not_implemented`, the app still renders), and **contract-drift**: contract.ts against the Kotlin sources (module names, `@ReactMethod` names and `Promise` argument, events, registration) and against this file | `npm test` |
 | JVM | Gradle `testDebugUnitTest`: JUnit for the pure logic, Robolectric for the glue, a TLS WebSocket server for PVSocket (section 9), the emergency-label and ringback rules | `android/app/src/test/` |
 | Build | `assembleDebug`: Kotlin compiles, manifests merge, the Metro bundle is built and compiled by Hermes, the APK packs | `make test-mobile` |
-| Not provable here | a call on a phone, Telecom, the Keystore's StrongBox path, pinning against the real gateway, push | GATE A3 on real devices (BUILD-GUIDE A3 "Done when") |
+| Not provable here | a call on a phone, Telecom, the Keystore's StrongBox path, pinning against the real gateway, push | real devices |
 
 A lane proves its Kotlin the same way: logic that does not need a framework (DER to P1363, the pin match, the audio-route mapping) goes in
 plain classes with JUnit tests; the module is thin glue. Call flows are proven in JS with `fakes.ts` driving `CallingEngine`.
@@ -268,7 +268,7 @@ The code lives in `src/auth/` (PKCE, discovery, the code exchange, the line sear
 
 ## 7. Rules for every lane
 
-This file stays at most 470 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
+This file stays at most 470 lines (a Jest test checks). Work on your own branch; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
 `packages/calling`; never log or display a key, signature, token or code; 911 is never delayed, refused or sent over ACTION_CALL (`route()`
 decides, `openDialer` hands off); every new native method goes into contract.ts, the Kotlin stub, `fakes.ts` and this file together.
 
@@ -282,7 +282,7 @@ Nothing blocks the demo on Firebase or the stores. For **the demo** Connor needs
    reaches the gateway.
 3. **A decision:** `targetSdk` 37 (as built) or 36 for the demo APK: the demo script builds 36 (section 6); 37 needs a runtime local-network request first.
 
-To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 22), and later to ship:
+To **switch on ringing a killed app** (ARCHITECTURE decision 22), and later to ship:
 
 4. **A Firebase project** with an Android app `com.photonind.vox` (add the debug keystore's SHA-1); its `google-services.json` goes into
    `apps/mobile/android/app/` (never committed).

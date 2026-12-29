@@ -1,7 +1,7 @@
 # A3 push: waking the Android app for a call (lane G)
 
-**Status:** built 2026-12-20 on branch `a3/g`; tested against a fake FCM and token endpoint, not against Google (no Firebase project yet,
-GATE A3a items 4 and 5). Design: [ARCHITECTURE §18a "Calls that ring when the app is closed"](ARCHITECTURE.md#calls-that-ring-when-the-app-is-closed-decision-22)
+**Status:** built 2026-12-20; on the live engine's gateway since 2026-12-22 ([LIVE-A.md](LIVE-A.md), from the records). The tests run against a fake FCM and token endpoint, not
+against Google. Design: [ARCHITECTURE §18a "Calls that ring when the app is closed"](ARCHITECTURE.md#calls-that-ring-when-the-app-is-closed-decision-22)
 (decision 22) and [A3-ANDROID.md](A3-ANDROID.md); the contracts are [calling/v1](../contract/calling/v1/README.md) (the push signing string)
 and [gateway/v1](../contract/gateway/v1/README.md) (the registry's `push`, the status's `push`).
 

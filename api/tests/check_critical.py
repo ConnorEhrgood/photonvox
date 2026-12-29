@@ -1,4 +1,4 @@
-"""Fails unless every CRITICAL module has 100% line and branch coverage (docs/BUILD-GUIDE §7): anything that decides who may see or do what.
+"""Fails unless every CRITICAL module has 100% line and branch coverage (docs/DEV.md, "Testing rules"): anything that decides who may see or do what.
 Run after a coverage run:  python tests/check_critical.py /tmp/cov.json   (scripts/remote-test.sh does with COVERAGE=1)."""
 import json
 import sys

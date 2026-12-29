@@ -221,7 +221,7 @@ def ringing(d, apps=True):
 
 def test_app_only_is_refused_for_a_user_whom_their_own_911_call_back_number_rings():
     """A user's caller ID is what their 911 calls show, so the PSAP calls it back. Ringing it in the app only could miss the desk phone that
-    called 911 (the desk phone still places calls under "app only"): BUILD-GUIDE §8."""
+    called 911 (the desk phone still places calls under "app only"): docs/DEV.md, "Security must-haves"."""
     own = {"users__u-pastor__ring": "app", "users__u-pastor__caller_id": "+17245550123"}   # his direct number, which rings him
     assert ringing(doc(**own)) == [("users.u-pastor.ring", *CALLBACK)]
     assert ringing(doc(**{**own, "users__u-pastor__ring": "desk"})) == []                   # desk phones ring: the call-back reaches them

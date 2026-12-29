@@ -1,4 +1,4 @@
-// The Users page when a change puts itself on the phones (BUILD-LOG 2026-12-14), for scripts/screenshots.mjs, shaped as api/app/routes/phone_system.py answers:
+// The Users page when a change puts itself on the phones, for scripts/screenshots.mjs, shaped as api/app/routes/phone_system.py answers:
 // GET /tenants/t1/phone-system with `unpublished`, PUT .../draft, DELETE .../users/{key}, POST .../publish (with `based_on`) and GET .../versions. `ps` is the
 // page's base phone system. Each state is a function (a fresh table for each screenshot), because what it answers changes as the page acts: the draft is as it was until
 // the change is saved, a publish once asked for is listed with the state the row wants (running, on the phones, failed), and from then on what waits is as `live` says.

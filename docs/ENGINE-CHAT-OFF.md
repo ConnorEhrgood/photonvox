@@ -56,7 +56,7 @@ Rules while doing it:
 Set up in the shell you work from:
 
 ```bash
-KIT=~/projects/photonvox/engine/live/chat-off
+KIT=<a checkout of this repository>/engine/live/chat-off
 L() { ssh py 'pct exec 600 -- bash -s'; }     # runs what it is given on standard input, as root in CT 600
 ```
 

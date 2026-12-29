@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SIPp on LXC 800, for the engine tests against staging (BUILD-GUIDE Steps 0.6–0.7). Everything lives in /root/vox-test/sipp there; every
+# SIPp on LXC 800, for the engine tests against staging (docs/DEV.md, "SIPp"). Everything lives in /root/vox-test/sipp there; every
 # container is named vox-sipp-<name> (Call-IDs carry the name and the time: SIPp is always process 1 in its container), labeled com.photonvox.owner=photonvox-tests, and removed when it exits. Never prunes anything globally.
 #   scripts/sipp.sh build                     sync sipp/ and build the image photonvox-sipp:3.6.1
 #   scripts/sipp.sh start <name> <sipp args>  run in the background (the upstream, an answering phone)

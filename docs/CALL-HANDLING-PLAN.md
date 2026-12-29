@@ -1,15 +1,12 @@
 # Call handling plan: voicemail, unanswered calls, ring time
 
-Design only, 2026-12-17. No code changes. Written from three independent proposals (engine, screens, safety and takeover), the repo at
-`origin/main` 8b6531b, and a read-only look at a scratch FusionPBX 5.5.12 / FreeSWITCH 1.11.1. **Nothing here was observed on a live call
-yet.** Section 7 says what gets proven, and where, before anything ships. Production, including Hickory, was not read.
-
-Note on sources: the screens proposal and the safety proposal reached this synthesis cut off in places. Where this plan states something as
-the safety view, it comes from the facts and from the engine proposal, not from a full safety write-up.
+The design of call handling, with the reasons. **Built:** the rules, their one resolver and the engine rows (`api/app/document/calls.py`; ENGINE.md, "Call handling, phase 0", "wave 1") and
+the screens (ENGINE.md, "Call handling, wave 2"), on `main` and deployed; code comments cite the sections here. Phase 4 of section 7 is not built; section 7's last part says what the proofs changed. Written
+2026-12-17 against FusionPBX 5.5.12 and FreeSWITCH 1.11.1; where it and ENGINE.md differ, ENGINE.md says what was built and proved.
 
 ## 1. The goal
 
-The goal, for the demo on Monday 2026-12-21 while Hickory Church keeps running live:
+While Hickory Church keeps running live:
 
 1. Set, per user and per organization or site, **whether a user has voicemail at all**.
 2. Set **where an unanswered call goes** (also busy, also phone offline), instead of or as well as voicemail: another extension, a shared
@@ -265,4 +262,4 @@ Ten decisions, numbered as other documents cite them.
 7. Outside numbers as destinations are not in this work; owners and admins only, audited, within the person's call class, owner-approved per customer, in a later phase.
 8. A read-only report of Hickory's current non-default call timeouts and forwards (call timeouts, forwards set by hand) is used when it exists (`~/vox-callrules/hickory-differences.json`, never committed), so the put-back risk can be sized before phase 1 ships to Hickory; otherwise the zero-row design above stands on its own.
 9. Stable stored shared-mailbox numbers (`Box.number`) go in phase 0, a document shape change with no behavior change.
-10. Voicemail to email and transcription are a separate design (`docs/VOICEMAIL-EMAIL-PLAN.md`, to come), not built yet. Whether FusionPBX's own email is the best route is open; transcribed voicemails are close to a must. Nothing in call handling builds email. Whether outgoing mail (SMTP) is set up on the demo engine and on Hickory's is also open (the 2026-11-13 inventory found none on Hickory); voicemail to email and missed-call email wait on it.
+10. Voicemail to email and transcription are a separate design (not on `main`, not built). Whether FusionPBX's own email is the best route is open; transcribed voicemails are close to a must. Nothing in call handling builds email. Whether outgoing mail (SMTP) is set up on the demo engine and on Hickory's is also open (the 2026-11-13 inventory found none on Hickory); voicemail to email and missed-call email wait on it.

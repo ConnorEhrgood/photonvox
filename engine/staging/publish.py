@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a phone-system document to the staging engine with PhotonVox's adapter (BUILD-GUIDE Step 3), as the worker does (vox-agent on the
+"""Publish a phone-system document to the staging engine with PhotonVox's adapter as the worker does (vox-agent on the
 engine, reached through an SSH tunnel standing in for the management network), except that the records PhotonVox would keep are files:
   - the manifest of what was written: engine/staging/.state/<name>.manifest.json (not in git), so the next publish can remove what left;
   - new SIP passwords and PINs: ~/.config/photonvox/staging-secrets.json (mode 600; staging test values, never printed).

@@ -1,4 +1,4 @@
-# Inventory of the live phone system (BUILD-GUIDE Step 0.2)
+# Inventory of the live phone system
 
 Read-only scripts that answer ARCHITECTURE §22 question 9 about the live FusionPBX. **Written, never run by an agent** (`setup.sh` and `compare.sh`, 2026-12-22, by nobody yet): Connor runs them, or
 approves each run (suite rules: read-only production checks need his go-ahead too).

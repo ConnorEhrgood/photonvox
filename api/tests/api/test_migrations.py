@@ -78,7 +78,7 @@ CHANGED = {# 0033 added a check on phone (which makes; the downgrade drops it).
            "0028": {("problem", "ck_problem_kind")},
            # 0024 added three checks on held_number (the downgrade drops them): not a widened rule, so they are listed to be left out of the comparison.
            "0024": {("held_number", "ck_held_number_state"), ("held_number", "ck_held_number_e911_status"), ("held_number", "ck_held_number_e911_provider")}}
-# Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
+# Numbers held by work on other branches (STEP5-PLAN §7): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
 # merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
 HELD_ELSEWHERE = {"0012", "0013", "0014"}
 # Every revision merged on main, and the one it follows: never changed again. A merge adds its own line.

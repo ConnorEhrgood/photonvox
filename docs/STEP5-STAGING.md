@@ -1,18 +1,18 @@
-Checklist for the lead (STEP5-PLAN §6), written 2026-12-12 by WP11 on branch `s5/wp11`; NOTHING in it has been run. Staging (CT 610) and LXC 800 only, never CT 600
+Runbook for proving the monitoring pane and alerts on a real engine (STEP5-PLAN §6). S1 to S4 and S5's setup were run on 2026-12-12; S5 onward has not been run. Staging (CT 610) and LXC 800 only, never CT 600
 
 # Step 5's staging verification: S1-S10, command by command
 
 STEP5-PLAN §6 says what each step proves and its "done when"; this file says how, with the exact commands, what to expect, and each step's
-way back. Every command runs from the runner in the merged tree (`lead`, WP1-WP11), in one shell that has run the preamble below. The
+way back. Every command runs from a checkout of `main`, in one shell that has run the preamble below. The
 helpers it uses were written for it and tested without a host: `api/scripts/dev_s5_seed.py` (`scripts/dev-stack.sh seed-s5`; unit tests,
 and API tests on LXC 800), `engine/staging/step5/` (`phones.sh`, `monitor.yml`, `calls.sql`, `records.sql`, `usage_check.py`;
 `engine/tests/test_step5_staging.py`, which also runs `calls.sql` and `records.sql` on a scratch PostgreSQL), and `scripts/demo-dashboard.sh
-s5` (S9). None of them has met the engine yet: where one fails, fix it and say so in the BUILD-LOG. Where a step departs from §6 it says
+s5` (S9). Only S1 to S5's setup has met the engine: where a helper fails, fix it. Where a step departs from §6 it says
 so: S3 (`set-monitor staging`, not `demo-sim`), S8 (written call records before the comparison) and S9 (the test organization's pane, not
 the demo's).
 
 **Before starting** (STEP5-PLAN §6):
-- **Announce it.** Production's demo pane reads staging's agent (DEPLOY 2026-12-10), so S2 and S7 show there; A1's staging pieces share
+- **Announce it.** Production's demo pane reads staging's agent (since 2026-12-10), so S2 and S7 show there; A1's staging pieces share
   CT 610 (its gateway reads `live`; its SIPp desk phones register on `internal`).
 - Profile changes by rescan, never a restart (the restart of 2026-12-11 hung). End one call with `uuid_kill <uuid>`, never `hupall`.
 - `scripts/staging-check.sh` before S1, and again after S2, S3, S7 and S10 (OPERATIONS.md §5). Its guard checks must pass every time.
@@ -21,7 +21,7 @@ the demo's).
 **Preamble** (paste once per shell):
 
 ```bash
-cd ~/projects/photonvox-wt/lead
+cd <a checkout of this repository>
 S() { ssh -i ~/.ssh/vox_staging root@10.10.0.60 "$@"; }
 PSQL="cd /tmp && runuser -u postgres -- psql -d fusionpbx -qtAX -v ON_ERROR_STOP=1"
 DEV='cd /root/vox-dev && docker compose -f docker-compose.yml -f docker-compose.dev-lxc.yml'
@@ -72,7 +72,7 @@ for r in json.load(sys.stdin).get("rows") or []: print(r.get("uuid"), r.get("b_u
 U1=<the a-leg uuid printed>; U2=<its b_uuid>
 S "$PSQL -c \"select xml_cdr_uuid, coalesce(leg, 'a'), direction from v_xml_cdr where xml_cdr_uuid in ('$U1', '$U2')\""
 ```
-**Expected:** `$U1` is a row with leg `a`. If it is, WP5's 911 match can use the channel's id (BUILD-LOG); if not, the fallback stays
+**Expected:** `$U1` is a row with leg `a`. If it is, WP5's 911 match can use the channel's id; if not, the fallback stays
 (the same phone system and extension, starts within 60 s). Way back: none (reads).
 
 ## S2. The simulator that answers OPTIONS (WP3's image `:2`)
@@ -117,7 +117,7 @@ S "rm -f /var/cache/fusionpbx/$H.configuration.sofia.conf && fs_cli -x 'sofia pr
 every one `Reachable`; `scripts/staging-check.sh` passes. Then on the dev PhotonVox (after S5's first two steps have brought it up):
 `ssh lxc800 "$DEV exec -T api python -m app.manage set-monitor staging pinging=internal"` (it prints the settings: `pinging_profiles`
 `["internal"]`, `app_profiles` `["apps"]`, `required_profiles` `["internal"]`, `live_every_s` 15). **Departs from §6 S3**, which names
-`demo-sim`: that instance is production's (DEPLOY.md, 2026-12-10), and the dev stack's demo was removed before the demo moved there, so
+`demo-sim`: that instance is production's (DEMO.md), and the dev stack's demo was removed before the demo moved there, so
 the dev stack's instance on CT 610 is `staging` (`dev_entry_seed.py`), the one S5's organization uses. Production's `demo-sim` gets the same
 setting only with checkpoint A, after S10 keeps the pinging (DEPLOY.md). Whether the rescan applied the interval
 shows only in S5's measured time: if S5 measures P near 30 s more than expected, the rescan did not apply it, and a profile restart needs
@@ -131,7 +131,7 @@ ssh lxc800 "$DEV exec -T api python -m app.manage set-monitor staging pinging="
 
 ## S4. vox-agent on CT 610: read first, probably nothing to do
 
-GATE A1's final build left vox-agent **0.5.0** on staging (GATE-A1.md; ENGINE.md still says 0.4.0, the install before it). 0.3.0 and
+GATE A1's final build left vox-agent **0.5.0** on staging (ENGINE.md still says 0.4.0, the install before it). 0.3.0 and
 later carry Step 5's facts (`operations`, `domains_limited`, `calls`; the three-way `ping`; channels' `profile`; 7 s reads), so no install
 is needed if it reports 0.3.0 or later. Read it through the dev stack's API container (the secret stays sealed there, never printed):
 ```bash
@@ -338,7 +338,7 @@ Revoke the token:
 ## S9. The pane at three sizes: Step 5's test organization (fictional data only, never Hickory's)
 
 **Departs from §6 S9**, which shoots "the dev PhotonVox's demo pane": the dev stack has no demo. Its demo was removed before the demo was
-seeded in production on 2026-12-10 (DEPLOY.md), and seeding it again on the dev stack would publish `demo.vox.test` to CT 610, which is
+seeded in production on 2026-12-10 (DEMO.md), and seeding it again on the dev stack would publish `demo.vox.test` to CT 610, which is
 production's demo domain; `scripts/demo-dashboard.sh` alone would stop at the demo's missing phone system. So S9 shoots the Step 5 test
 organization (fictional: "Step 5 test (dev)", s5.vox.test), whose pane the monitor has been filling since S5. Run it before S10 (the
 phones still up, the monitor still on):
@@ -369,27 +369,19 @@ The Step 5 test organization stays in the dev stack's database, unpublished (as 
 interval (S3's way back) and `set-monitor staging pinging=internal`; either way record in ENGINE.md what staging's `internal` pings and at
 what interval, and its agent version (0.5.0). If the pinging is kept, production's `demo-sim` instance (which reads this engine) still says
 "this engine doesn't ping phones" until `set-monitor demo-sim pinging=internal` is run there: that is DEPLOY.md's checkpoint A, with
-Connor's go, never part of this checklist. Then the BUILD-LOG entry (§6 "done when"): each measured time, P, the email counts, S8's
+Connor's go, never part of this checklist. Then write into ENGINE.md what §6 "done when" asks: each measured time, P, the email counts, S8's
 `equal: N figures` (and that S8 proves the outbound, total and peak figures and the extension counts, not inbound
 minutes per trunk), S9's departure (the test organization's pane, not the demo's), S1's answers (pinging, the ping statuses, the User-Agents, the uuid match), and what this proves on staging and what
 stays unproven on CT 600 (its pinging, its HTC leg's channel name, agent 0.3.0 or later there: STEP5-PLAN §9 #2-#4).
 
-## Run notes, 2026-12-12 (S1-S5 setup; the run is paused at S5)
+## What S1 to S5's setup showed on the engine (2026-12-12)
 
-- **S1 found pinging OFF on staging**, not on as this file expected: `internal` has no `all-reg-options-ping` row and `nat-options-ping` is
-  disabled, so the "Reachable" in `sofia xmlstatus` was FreeSWITCH's default. S3's "pinging off" branch also has to INSERT
-  `all-reg-options-ping` (there is no row to enable). Done with `ping-mean-interval=15`; `sofia profile internal rescan` applied both without
-  a restart (OPTIONS to the demo's phones about once a second, answered).
-- **S2** done (demo simulator on image `:2`, 22 registrations, all `Reachable`). **S4**: vox-agent 0.5.0, nothing to install.
-- **S5's phones on the routed network cannot work** (two traps): Docker's routed mode blocks inbound traffic to unpublished ports, and
-  staging treats a private address outside the local subnet as behind NAT, so FreeSWITCH pings the REGISTER's source port, not the Contact.
-  `phones.sh` now puts its containers on LXC 800's own address (10.10.0.80, the demo's way) with one answer and one register port per group
-  (5301-5303, 5311-5313). With that, 301, 302, 303 and 350 register, read `Reachable` and the monitor's Main office reads `ok`.
-- **Open:** the two Annex phones (321, 322) register (401, then 200; `show registrations` lists them) and are pinged (`count 3`,
-  `Reachable`), but then drop out of `sofia xmlstatus profile internal reg` within about 30 s, so the monitor reads the Annex offline. The
-  cause is not found (the engine's log says nothing at that moment; `SQLite is BUSY` warnings appear). Not yet tried: whether it is the
-  second user from one source port, or the 300 s re-register loop. **S5 onward (cable pull, uplink, blindness, feed, 911 record) has NOT
-  been run.**
-- **Left on CT 610 / LXC 800 as of this note:** `internal`'s two ping rows (back up: `~/backups/ct610/internal-profile-settings-*.csv`;
-  way back in S3), the simulator on `:2`, the dev stack at this commit with the monitor service and `set-monitor staging pinging=internal`,
-  Step 5's test organization `s5.vox.test` with six phones, baseline fingerprint `~/backups/ct610/step5-before.txt`. S10 removes them.
+- **Pinging was off on staging,** not on as S3 expects: `internal` had no `all-reg-options-ping` row and `nat-options-ping` was disabled, so the "Reachable" in `sofia xmlstatus` was
+  FreeSWITCH's default. S3's "pinging off" branch also has to INSERT `all-reg-options-ping` (there is no row to enable). With `ping-mean-interval=15`, `sofia profile internal rescan` applied both
+  without a restart.
+- **S2:** 22 registrations on the simulator's image `:2`, all `Reachable`. **S4:** vox-agent 0.5.0, nothing to install.
+- **S5's phones can't sit on Docker's routed network:** that mode blocks inbound traffic to unpublished ports, and staging treats a private address outside its own subnet as behind NAT, so
+  FreeSWITCH pings the REGISTER's source port and not the Contact. `phones.sh` therefore puts its containers on LXC 800's own address, with one answer port and one register port per group.
+- **Unexplained:** the two Annex phones (321, 322) register and are pinged, then drop out of `sofia xmlstatus profile internal reg` within about 30 s, so the monitor reads the Annex offline.
+  Not tried: whether it is the second user from one source port, or the 300 s re-register loop.
+- **The setup may still be in place** on CT 610 (`internal`'s two ping rows; S3's way back) and LXC 800 (the simulator on `:2`, the organization `s5.vox.test`): look before starting. S10 removes it.

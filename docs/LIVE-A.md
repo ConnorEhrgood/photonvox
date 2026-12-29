@@ -1,8 +1,7 @@
 # live-a: what is on the live engine (CT 600)
 
-One page to repair or rebuild it from. Written 2026-12-22 for the December audit (VOX-B-9), because the files in this repository still said
-"nothing has been run" about things that were running. **Everything here is from our notes of 2026-12-12 to 2026-12-22, not read from the
-engine.** The first run of the script at the end turns it into facts; until then treat a line as "should be".
+One page to repair or rebuild it from. **Everything here is from the records of the changes made between 2026-12-12 and 2026-12-22, not read from the
+engine: nothing on this page is verified.** The first run of the script at the end turns it into facts; until then treat a line as "should be".
 
 The rule: **whoever changes something on live-a changes this page and the saved record in the same hour** (last section).
 

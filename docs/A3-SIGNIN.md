@@ -1,6 +1,6 @@
 # Signing in to the Android app with PhotonID (A3)
 
-**Status:** the server side is built (this file's sections 1-4); the app side is in `apps/mobile/src/auth/`. Nothing here is deployed. A person
+**Status:** the server side is built (this file's sections 1-4); the app side is in `apps/mobile/src/auth/`. Whether production has it switched on (`OIDC_APP_CLIENT_IDS`) is not recorded. A person
 taps **Sign in**, signs in with PhotonID in the phone's browser, and the app has their line with no code. The pairing code keeps working.
 
 ## 1. How it works

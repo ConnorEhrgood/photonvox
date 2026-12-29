@@ -682,7 +682,7 @@ Calling.outside: bool = false      # may calls go to outside numbers at all: an 
 
 - Not a member of a ring group in the first step: that is another road through FusionPBX (its ring group script dials an outside member by itself, without our caller ID and our limits). "The group, then the
   cell phone" covers most of it. Second step, below.
-- Never a door station's outcome (it needs the "#" that opens the door proved on an outside call: BUILD-LOG) and never a paging member.
+- Never a door station's outcome (it needs the "#" that opens the door proved on an outside call, which it is not) and never a paging member.
 - `then` may not lead back to an outside number: one is enough, and the loops stay easy to see.
 
 ### Rules (`app/document/validate.py`, critical)

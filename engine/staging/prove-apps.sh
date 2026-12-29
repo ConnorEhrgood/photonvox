@@ -12,7 +12,7 @@
 # build): the desk phones here give phone-answer.xml's answer_delay, which an older image's scenario lacks, and SIPp then exits at once (a
 # FAIL line says so). The devices' profiles are ~/.config/photonvox/a1-devices/<name>, paired here once (a code piped from `manage
 # pairing-code`, never shown).
-# Never dials 911, 933, 988, 112 or an N11 (BUILD-GUIDE §8): every number a proof dials passes `safe` first, and device.mjs refuses them on
+# Never dials 911, 933, 988, 112 or an N11 (docs/DEV.md, "Security must-haves"): every number a proof dials passes `safe` first, and device.mjs refuses them on
 # its own. The emergency rules are proven against the gateway's in-process fakes only. scripts/staging-check.sh runs at the start (a
 # failure stops everything before a call) and again at the end, whatever happened: a failure then is a failed run (exit 1). The SIPp
 # containers are removed at the end; the devices' profiles stay (`device.mjs <name> forget` removes one).

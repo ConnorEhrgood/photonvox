@@ -1,6 +1,6 @@
 import { NotYet } from '../components/ui'
 
-// Pages whose features come in later steps (docs/BUILD-GUIDE.md §6). Each says plainly that it is not built and what it will hold, so nobody
+// Pages whose features come in later steps (docs/ARCHITECTURE.md, "Built and not built"). Each says plainly that it is not built and what it will hold, so nobody
 // mistakes an empty page for a phone system that is failing.
 
 export const TemplatesPage = () => (

@@ -1,14 +1,25 @@
 # PhotonVox — architecture
 
-**Status:** design, revision 2, 2026-11-13, with §18a (the PhotonVox app, phase A) added the same day. Nothing of the product is built
-(BUILD-GUIDE Step 0's skeleton is). Revision 2 follows the product direction of the same day (below), which takes priority over revision 1
-wherever they differ. The live phone system (FusionPBX in LXC 600, `10.10.0.21`) was **not read or touched**:
-facts about it come from `photon/docs/fusionpbx-integration.md`, PhotonConsole's code and the suite documents; whatever they do not say is a
-question in §22. The build is driven by [BUILD-GUIDE.md](BUILD-GUIDE.md). §14 (monitoring) was brought to what Step 5 built on 2026-12-12
-(STEP5-PLAN WP11).
+**Status:** the design of record. Most of it is built and live; what is not is listed under "Built and not built" below. Written 2026-11-13 and kept since: a section that was brought up to what was
+built says so, and where a section here and a topic document (the list is in the [README](../README.md#the-documents)) differ, the topic document is right about today and this one about why. What is
+not known yet is in §22.
 
-Suite-wide topics (PhotonID and organizations, the rules for working on Photon, conventions, hosting, networks, the ASN plan) are in
-`~/projects/photon-suite/ARCHITECTURE.md` and `OPERATIONS.md`; read them first.
+Suite-wide topics (PhotonID and organizations, conventions, hosting, networks) are in the `photon-suite` repository, `ARCHITECTURE.md` and `OPERATIONS.md`; read them first.
+
+### Built and not built
+
+| Part | State |
+|---|---|
+| Instances, the document, the compiler, publish and drift (§5-§8) | Built, live |
+| Photon trunking on HTC, 911 per site, call blocking, the N11 numbers (§9, §15a) | Built, live. A second carrier (Telnyx): built, live for one phone system ([TELNYX.md](TELNYX.md)) |
+| Taking over a hand-built domain in place (§17) | Done for the first customer; its extensions' passwords are not taken over yet ([DEPLOY.md](DEPLOY.md), stage 2) |
+| GDMS and enrollment by barcode (§12, §13) | Built, live ([GDMS.md](GDMS.md)). Yealink phones: built, off ([YEALINK.md](YEALINK.md)) |
+| The monitoring pane, alerts, the PhotonConsole feed (§14) | Built, live; alerts are recorded and not sent by default; PhotonConsole does not read the feed yet |
+| The PhotonVox app (§18a): browser and Android | Built; on the live engine since 2026-12-20. No release build of the Android app exists ([ANDROID-RELEASE.md](ANDROID-RELEASE.md)). iOS, macOS and Windows: not started |
+| 911 from devices without cellular (§18a) | Not built |
+| Templates and bulk import (R1) | Two templates (`api/app/document/templates.py`) and the import of a customer from a spreadsheet: built, the importer off ([MOVE-OVER.md](MOVE-OVER.md), part 9) |
+| The daily spend limit (§15b) | Not built |
+| Customer-owned (partner) trunks, the standby engine at DC10, the SIP edge (§16a), texting, metering, the CDR copy | Not built |
 
 **Product direction (2026-11-13):** PhotonVox is a UI that makes deploying phone systems extremely fast for integrators using the platform.
 It integrates tightly with Photon's FusionPBX instance(s) and with Grandstream GDMS, giving a single pane of glass for monitoring and phone
@@ -22,7 +33,7 @@ can set up their own VoIP trunks, but Photon is the primary trunking provider, t
 
 **Decisions 1–28 were decided as recommended, except decision 23, which was changed (the native handoff
 on cellular devices, automatic location elsewhere);
-the row below is the decided version. Decisions 29 (call blocking), 30 (text-to-speech: Google Chirp 3 HD) and 31 (911 addresses per number) were added and decided the same day; decisions 32 to 35 came later (32 the takeover in place, 33 and 34 the service codes and N11 numbers, 35 Hickory fully managed).** The BUILD-GUIDE follows them. Changing one means changing it here first, with the owner's agreement.
+the row below is the decided version. Decisions 29 (call blocking), 30 (text-to-speech: Google Chirp 3 HD) and 31 (911 addresses per number) were added and decided the same day; decisions 32 to 35 came later (32 the takeover in place, 33 and 34 the service codes and N11 numbers, 35 Hickory fully managed).** Changing one means changing it here first, with the owner's agreement.
 
 | # | Decision | Why | § |
 |---|---|---|---|
@@ -678,7 +689,7 @@ Acknowledging a problem (with a note), snoozing a site (at most a week) and an e
 never staff's, and never 911's. `MONITOR_ALERTS` is `off` (recorded, not sent: the default), `staff` (every email to staff only: the shadow
 week; an organization's 911 email also goes to the extra addresses it has set) or `on`. The fraud breaker's alert is reserved for Step 2.
 
-### PhotonEntry (door stations; photonaccess docs/VOX.md, contract/vox/, agreed with a1 2026-11-14)
+### PhotonEntry (door stations; the photonaccess repository's docs folder and contract/vox/)
 
 - **Doors** in the document (`doors`): a name, a site, an extension and a flow (a user or a ring group, open and after hours on the site's
   calendar; never a menu, which would take the "#", nor voicemail). The engine gives a door no voicemail and the toll_allow `door:<extension>`
@@ -714,7 +725,7 @@ week; an organization's 911 email also goes to the extra addresses it has set) o
   other systems and runs any custom rules a customer wants ("if the lobby phone is offline after hours, page the on-call tech"). PhotonConsole
   never polls FusionPBX or GDMS; PhotonVox never grows a rule engine.
 - **PhotonConsole's change** (a `photonvox` poller replacing `photon_pbx`, point keys kept): a PhotonConsole code change, with Connor's go-ahead
-  (BUILD-GUIDE Step 5, GATE 5); the proposal is `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md`. Its `photon_ro` database access and the
+  (not made); what it has to do is in `contract/console-feed/README.md`, "PhotonConsole's side". Its `photon_ro` database access and the
   shim are retired after it.
 - Photon's own platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token: it is a later
   feed with its own scope, `vox:platform:read`, that only platform staff can issue (STEP5-PLAN §9 7g).
@@ -757,7 +768,7 @@ A **Call blocking** page in each organization's settings, for the partner (all i
   (from the upstream's attestation and a reputation feed) after that.
 
 Also: SIP over TLS and SRTP where the model supports it; secrets at rest with Fernet (`SECRETS_KEY`); CPNI rules for call records; a written
-procedure for lawful requests; RLS, tenant-isolation tests on every route, critical modules at 100% branch coverage (BUILD-GUIDE §7).
+procedure for lawful requests; RLS, tenant-isolation tests on every route, critical modules at 100% branch coverage ([DEV.md](DEV.md), "Testing rules").
 
 ### 15b. The daily spend limit: design (December audit, November's VOX-B-8; nothing of it is built)
 
@@ -836,9 +847,9 @@ with the sentence, and 911's route is read from the engine, never dialed.
 
 ---
 
-## 16a. A SIP edge in front of the instances (proposed 2026-12-12, not decided)
+## 16a. A SIP edge in front of the instances (a design, not built)
 
-**Proposal 36.** Nothing here is built or scheduled, and §16 stands until Connor decides.
+Nothing here is built or scheduled; §16 is what stands.
 
 ### Today
 
@@ -858,7 +869,7 @@ protection (§17a). With one instance and one customer that is proportionate: an
 - **Routing** by SIP domain (phones, trunk customers) and by number (upstreams) to the instance that holds the phone system. PhotonVox
   writes that table from placement (§5), through an agent with fixed operations as on the engines.
 - **Upstreams connect to the edge**, not to each instance: one HTC trunk however many instances there are.
-- **Customers' own PBXs on PhotonVox Trunking** (PRICING.md) end on the edge, which holds their channel and call-rate limits and cleans up
+- **Customers' own PBXs on PhotonVox Trunking** (a trunk sold without a phone system; not built) end on the edge, which holds their channel and call-rate limits and cleans up
   their headers. They never register to FusionPBX directly.
 - **The edge takes the internet's noise** (scanners, floods, malformed requests), and an engine can be restarted, rebuilt or replaced behind
   it.
@@ -1062,7 +1073,7 @@ The reports stay out of git (they name domains); these are the findings as count
 | Toll-fraud exposure | **all 10 extensions have no call class (`toll_allow`) set**; voicemail PINs are 4 digits (the decided length: kept); SIP passwords are all 16+ characters; call forwarding off everywhere; no international calls in 90 days. **Outbound routes: 2 enabled, both North American only** (the operator read them, 2026-11-13; the second run's "international" was the inventory script counting the `\+1` of a North American pattern, since fixed), so **international dialing is not possible today**, call class or not. **Since 2026-11-13 a block route `Block-premium-and-Caribbean` (order 45, before the HTC routes)** hangs up with `CALL_REJECTED` and logs a warning for 900 numbers, NXX 976 and 21 high-cost Caribbean area codes (242 246 264 268 284 345 441 473 649 658 664 721 758 767 784 809 829 849 868 869 876); US territories (340, 787 and others), toll-free and ordinary North American numbers still pass. Tested with FreeSWITCH's regex; the regenerated dial plan holds it (SQL kept on CT 600 in `/root/photon-changes`). It is the hand-built form of §15a's block route |
 | Provisioning, email, recording | FusionPBX provisioning not in use; voicemail to email not in use, and the mail settings have no SMTP host; call recording not in use |
 | Protection | fail2ban and FusionPBX's event guard running; iptables policy DROP with 35 rules; NAT by FreeSWITCH's autonat. Listening: SIP on 5060 (internal), 5080 (external), 5082 (`htc`), web 80/443, and also PostgreSQL, SNMP, mail, the event socket and the status shim (whether only on private addresses, and what the firewall lets through, is not in the report) |
-| **Backups** | At the inventory, Proxmox had no backup job for the container, and the only backup was FusionPBX's own daily job on the same disk (21 MB). **Since 2026-11-13 a Proxmox backup of CT 600 runs nightly** (02:15, keep 3) to the node's local storage, and **is copied nightly to the NAS** (01:30 Pacific, kept 30 days, each copy checked with zstd), so the backups are off the node. Not yet drilled: a restore onto staging (BUILD-GUIDE Step 2) |
+| **Backups** | At the inventory, Proxmox had no backup job for the container, and the only backup was FusionPBX's own daily job on the same disk (21 MB). **Since 2026-11-13 a Proxmox backup of CT 600 runs nightly** (02:15, keep 3) to the node's local storage, and **is copied nightly to the NAS** (01:30 Pacific, kept 30 days, each copy checked with zstd), so the backups are off the node. Not yet drilled: a restore of that backup onto staging |
 | Container 601 ("kamailio") | stopped; unused |
 | **PhotonVox's access (Step 7, 2026-11-13)** | Backups before anything: a protected snapshot vzdump of CT 600 and a `pg_dump` of `fusionpbx` (on CT 600 and the NAS). GATE 1c applied: role `photonvox_ro` from 10.2.1.5 only, read-only, every non-secret column of 15 tables (dial plans included); 20 secret columns unreadable. Write role `photonvox_rw` (Step 7's step 3): from 10.2.1.5 only, a member of photonvox_ro, insert/update/delete on the nine tables PhotonVox writes and nothing else, no secrets readable. No vox-agent yet |
 | **Taken over in place (Step 7, 2026-11-14 00:02 UTC)** | HUEPC (Hickory Church) is managed by PhotonVox: version 1 published with no row changed (fingerprints identical, drift empty), test calls passing (internal, the menu, a carrier loop through HTC). 15 objects adopted (47 rows); 72 hand-built rows untouched and watched, among them the outbound routes, the block route and the Emergency-911 route. Rollback kept ready for a week (the domain's rows from the pre-publish dump; the vzdump with Connor) |
@@ -1077,7 +1088,7 @@ The reports stay out of git (they name domains); these are the findings as count
 - **§15 on the live engine:** the routes are North American only, so international is closed, and the block route (2026-11-13) stops premium
   and high-cost Caribbean numbers. What remains for Step 2: call classes with `toll_allow` on every extension, and the block route generated
   by PhotonVox (§15a) in place of the hand-built one. The unused VoIP.ms gateway is gone (2026-11-13).
-- **§16 Stage 1:** the nightly backup now leaves the node (to the NAS); what remains is the rebuild drill (BUILD-GUIDE Step 2), restoring it
+- **§16 Stage 1:** the nightly backup now leaves the node (to the NAS); what remains is the rebuild drill (ENGINE.md, "Backup and restore": done on a scratch engine), restoring it
   onto staging.
 - **§9 and §5:** upstream gateways belong in the instance's global scope, generated by PhotonVox, never inside a customer's or the test domain.
 
@@ -1107,8 +1118,7 @@ The fixes on the live engine are handled separately; nothing here changes it.
 who are mobile-first or softphone-first, and customers on traditional desk phones should have a nice, integrated, branded companion. This
 replaces revision 1's "white-label softphone first" and moves the mobile softphone out of R3.
 
-**Decided 2026-12-11:** start it now, beside R1's remaining steps, and keep it **its own app**, not a module of the suite's Photon app (the
-2026-11-14 plan in `~/projects/photonapp` that folded it in is superseded; photon-suite ARCHITECTURE §6). Progress: BUILD-GUIDE phase A.
+**Decided 2026-12-11:** start it now, beside R1's remaining steps, and keep it **its own app**, not a module of the suite's Photon app (photon-suite ARCHITECTURE §6). What is built: "Built and not built", at the top.
 
 ### What it is
 
@@ -1370,7 +1380,7 @@ they are kept with the organization's audit log (retention as for 911 records, �
 6. **Abort:** any real emergency at the PSAP, any confusion about whether a call is a test, or a call reaching the wrong PSAP stops the test
    (the last is a finding to fix before anything else).
 7. **Record:** date, PSAP, call-taker's first name if given, each call's callback number and location as seen, the notifications, problems found,
-   in `docs/911-TESTS.md`; problems become fixes before the next release.
+   in a file 911-TESTS under docs/ (none exists yet: no such call was made); problems become fixes before the next release.
 
 ### Branding (decision 24)
 
@@ -1489,70 +1499,28 @@ and application ids under Photon's reverse domain (`com.photonind.vox`). Repo `p
 
 ---
 
-## 22. Open questions (only Connor can answer)
+## 22. Not known yet
 
-**GDMS and phones**
-1. Does Photon have a GDMS account already (PhotonConsole's notes mention Grandstream endpoints "via GDMS")? Are HUEPC's phones in it? May
-   PhotonVox use it, with an API Developer key and a dedicated API user?
-2. Which Grandstream models will Photon stock for R1? A couple of boxed units of each for the barcode and provisioning tests.
-3. Does Photon buy phones as a GDMS channel (distributor features) or ordinarily?
+What the design depends on and nobody has established. The numbers are the ones other sections and documents use; what was settled is gone from the list.
 
-**HTC** (what R1 needs; what HTC cannot do decides whether another upstream is needed now)
-4. Numbers: can Photon hold a stock of HTC numbers? How are numbers ordered (API or by hand, how fast)? Numbers outside HTC's area, and
-   toll-free?
-5. Porting in to HTC: process and timing.
-6. E911: answered in part (decision 31: Hickory keeps each number's address by hand; PhotonVox sends a request per change). Still open: the
-   address (email or portal) Hickory wants requests sent to, its usual turnaround, whether it can check an address against the 911 database
-   before use (MSAG), 933 support, and how 911 will be routed after HTC's softswitch moves to Ashburn.
-7. CNAM (caller-ID name) updates; per-number failover destinations; delivering to two addresses (an instance and its standby).
-7a. For proposal 36 (§16a): can HTC deliver all of Photon's numbers to one pair of addresses (the edge in the colo and at DC10) instead of
-    per instance, and accept Photon's calls from that pair?
-8. Texting (R3): does HTC offer SMS/MMS and 10DLC registration?
+**HTC (Hickory Telephone, the first upstream)**
+- **4.** Whether Photon can hold a stock of HTC numbers, how they are ordered and how fast; numbers outside HTC's area; toll-free.
+- **5.** Porting in to HTC: the process and the time it takes. (Numbers can be moved in to Telnyx: [PORTING.md](PORTING.md).)
+- **6.** 911 addresses: Hickory keeps each number's address by hand and PhotonVox sends a request per change (decision 31). Not known: the address requests go to (`HTC_E911_EMAIL` is empty), the usual
+  turnaround, whether an address can be checked before use (MSAG), and how 911 is routed after HTC's softswitch moves to Ashburn.
+- **7.** Caller-ID name updates; per-number failover destinations; delivering to two addresses. **7a.** For §16a: delivering all of Photon's numbers to one pair of addresses, and taking calls from it.
+- **8.** SMS/MMS and 10DLC registration.
+- **23.** Whether HTC answers **933** (the address readback) for the taken-over numbers. Until it is known, 911 there is proven on staging and by comparing rows only.
 
-**The live system**: question 9 is **answered by the inventory of 2026-11-13 (§17a)**. Still open from it: how the phones are provisioned (by
-hand, or GDMS: question 1); whether anyone outside Photon uses FusionPBX's screens. (Premium and high-cost Caribbean numbers: answered, blocked
-since 2026-11-13, §17a.)
+**The live system**
+- **22.** Whether the first customer's staff sign in to FusionPBX's own screens. (Question 9, what the live engine is, was answered by the inventory: §17a.)
 
-**The business**
-10. Photon's regulatory standing for selling voice (§19): what it holds, what HTC covers, and who to ask.
-11. The first templates to build (which kinds of customers come first), and how many phone systems are expected in year one.
-12. Budget: the PhotonVox VPS later (decision 18: with paying customers); any upstream beyond HTC; the Google Cloud project for speech (decision 30, §8a lists what to create). (Postmark: already on the paid tier.)
+**The product**
+- **10.** What Photon needs to hold to sell voice (§19).
+- **11.** Which further templates to build. Two exist.
 
-**The PhotonVox app** (phase A, §18a)
-13. Photon's legal entity name and its **D-U-N-S number** (both stores' organization accounts need them; getting one can take weeks). Does Photon
-    already have an Apple Developer or Google Play account?
-14. **911 from devices without cellular** (decision 23, part 2): does **HTC** handle any of it: 911 calls carrying a per-call location (coordinates
-    with uncertainty, or a civic address), numbers registered at users' home addresses, or routing to a national emergency call relay center
-    (ECRC)? If not, may Photon contract a 911 provider for these calls (Bandwidth, Intrado, RedSky or another, after research), and is there one
-    Photon already deals with?
-14a. **Which carriers support 933 on wireless** (research to confirm; layer 3 of §18a's 911 tests), and which carriers Photon's customers use
-    most (the phones Photon keeps for testing follow them).
-14b. **A test emergency number** for the app's test builds: a number Photon owns, ringing a test menu on the staging instance (layer 2).
-14c. **The PSAP for the yearly live test** (layer 5): which center, and who at Photon makes the arrangement.
-15. **Test devices:** an iPhone and an Android phone for development, and Connor's Mac with Xcode for tethered debugging when needed.
-16. **Windows** in the first app release, or iOS, Android and macOS first? (Windows needs a code-signing service, a small monthly fee.)
-17. A **GitHub remote for photonvox** (Xcode Cloud builds from it).
-18. The store name **"PhotonVox"**: a trademark search before the first listing (the suite already suggests one for PhotonGuard).
-
-**Taking over HUEPC (§17)**
-19. ~~Decision 32~~ decided 2026-11-13 (in place, R1 Step 7).
-20. HUEPC's quiet hour for the test window, and who at Hickory Church hears about it.
-21. ~~The import reading the dial plans~~ settled 2026-11-13: it may read them (each production step still gets its own go-ahead with exact commands); a write role on CT 600 later.
-22. Do Hickory Church's staff log in to FusionPBX's own screens today (the import will also show whether the domain has FusionPBX users)?
-23. Does HTC answer **933** (the address readback test) for the HUEPC numbers? If not, 911 is proven only on staging and by the row compare.
-
----
-
-## 23. Proposed changes to the suite documents (not applied)
-
-- **`photon-suite/ARCHITECTURE.md` §1:** PhotonVox row: repo `photonvox`, hostnames, state "planned (design rev 2, 2026-11-13); engine live",
-  "a tool for integrators to deploy phone systems on Photon's FusionPBX instances and Grandstream GDMS".
-- **§5 role table:** PhotonVox: owner, admin, user (supervisor later); site-limitable all but owner.
-- **§7:** PhotonVox → PhotonConsole feed, replacing "FusionPBX over mgmtnet" once PhotonConsole moves to it; PhotonVox ↔ GDMS (outbound API
-  and push callbacks).
-- **§10:** PhotonVox on the shared Photon host, its own VPS later (decision 18); instances in the colo and later DC10.
-- **§11 roadmap:** phase **V1** = PhotonVox R1 (BUILD-GUIDE Steps 0–6), after D1; phase **VA** = the PhotonVox app (BUILD-GUIDE phase A), in R2.
-- **§2 / release keys:** the PhotonVox app's Play upload key, App Store Connect API key, APNs key and FCM service account join the list of
-  release keys kept in `~/keys`, Bitwarden and one other place.
-- **§13:** question 2 answered by decisions 7 and 8 here once Connor agrees.
-- **`photonid`:** make `vox` available in `app/catalogue.py` once PhotonVox publishes its roles (its own session).
+**The app (§18a)**
+- **13.** The store accounts (they need Photon's legal entity and D-U-N-S number).
+- **14.** Who carries 911 from devices without cellular (decision 23, part 2): HTC, or a 911 provider. **14a.** Which mobile carriers answer 933. **14b.** A test emergency number for test builds.
+  **14c.** The PSAP for the yearly live test.
+- **16.** Whether Windows is in the first desktop release (it needs a code-signing service).

@@ -1,10 +1,11 @@
-# PhotonVox: Step 0.7 spikes
+# PhotonVox: what the engine does, measured (spikes)
 
-Findings with evidence. Each section says how it was found, what was measured, and what it decides.
+Findings of 2026-11 and 2026-12 on the staging engine, kept because the design and the code cite them as evidence; the product is built on them since. The prototype code
+is in `engine/spike/` and `spikes/`. What an engine runs today is in [ENGINE.md](ENGINE.md). Each section says how it was found, what was measured, and what it decides.
 
 ## 1. The engine write path
 
-**Question (BUILD-GUIDE 0.7):** for each object the compiler writes, how FusionPBX's own page writes it; whether this version has a usable API
+**Question:** for each object the compiler writes, how FusionPBX's own page writes it; whether this version has a usable API
 of its own; a prototype write of each, proven by a SIPp call.
 
 **Setup (2026-11-13).** Staging engine `vox-staging` (FusionPBX 5.5.12, FreeSWITCH 1.11.1: docs/ENGINE.md). A test domain `spike.vox.test`.
@@ -124,7 +125,7 @@ assume a logged-in session. **Decision taken by the spike: write the database di
 
 ## 2. Phase A spikes (A0): the PhotonVox app's calling (started 2026-12-11)
 
-Phase A started 2026-12-11 (BUILD-GUIDE phase A). These are the A0 spikes that need no phones or accounts; the push, CallKit/Telecom
+These are the A0 spikes that need no phones or accounts; the push, CallKit/Telecom
 and 911-handoff spikes wait for GATE A0a (an iPhone, an Android phone, a Mac or Xcode Cloud).
 
 ### 2a. FreeSWITCH terminates WebRTC media (decision 21): proven on staging

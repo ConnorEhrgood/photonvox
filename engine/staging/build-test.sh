@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BUILD-GUIDE Step 3's build test on staging:   engine/staging/build-test.sh
+# The document-to-engine build test on staging:   engine/staging/build-test.sh
 # 1. The API and worker (the test suite's container on LXC 800) build a phone system as the web app's screens would (a template, 30 pasted
 #    people, two sites, four numbers, a ring group per site), publish it to the staging engine through vox-agent with the post-publish check,
 #    then find a hand edit and put it back (api/tests/api/test_staging_build.py).

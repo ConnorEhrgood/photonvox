@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The barcode scanner in a real browser with a fake camera (BUILD-GUIDE §1, §7): synthetic Grandstream-style labels are drawn with bwip-js,
+// The barcode scanner in a real browser with a fake camera (docs/DEV.md, "Testing rules"): synthetic Grandstream-style labels are drawn with bwip-js,
 // written as a Y4M video, and fed to headless Chromium as its camera (--use-file-for-fake-video-capture). The Add phones page runs against
 // API fixtures (no PhotonVox API or GDMS is reached), the camera is started, and the script waits for the MAC and serial to be read, then
 // adds the phone and watches its card go to Registered. Headless Chromium on Linux has no BarcodeDetector, so this exercises the bundled ZXing

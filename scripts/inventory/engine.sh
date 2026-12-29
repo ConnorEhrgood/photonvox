@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PhotonVox: a READ-ONLY inventory of a FusionPBX engine (BUILD-GUIDE Step 0.2; answers ARCHITECTURE §22 question 9).
+# PhotonVox: a READ-ONLY inventory of a FusionPBX engine (its first results: ARCHITECTURE §17a).
 #
 # Run INSIDE the FusionPBX container, as root, only with Connor's go-ahead for that run. From the Proxmox host:
 #     pct exec 600 -- bash -s < engine.sh > engine-inventory.txt
