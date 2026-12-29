@@ -258,6 +258,7 @@ react-native-webrtc's artifacts (a few GB); later builds are quick and work offl
 `openssl s_client -connect <host>:443 </dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
 
 **The demo APK** (staging gateway and the dev vox-api on the LAN): `apps/mobile/scripts/build-demo-apk.sh [--api-origin URL] [--gateway-url URL] [--pins PIN[,PIN]]`.
+Give `--out` an absolute path: the script copies the APK from inside `apps/mobile/android/`, so a relative one resolves there.
 The defaults are `http://10.10.0.80:8113`, `wss://10.10.0.60:8443/v1/device` and the pin in `~/.config/photonvox/gateway-10.10.0.60.pin` (public). It runs
 `assembleDebug` with `-Pphotonvox.apiOrigin`, `-Pphotonvox.gatewayUrl` and `-Pphotonvox.gatewayPins` (the same as `gatewaySpkiPins`), uses the toolchain of section 5, targets SDK 36 (`--target-sdk 37` overrides; an app that targets 37 must hold ACCESS_LOCAL_NETWORK on Android 17 to reach a LAN host, and nothing here requests it), and prints the APK's path, size and sha256 and nothing else (no pin, no key). The pairing screen says `Will pair with <host>` (the API's), so what the phone will talk to is visible before pairing (it only echoes the configuration). A debug build allows the plain `http` API origin; a release build never does.
 

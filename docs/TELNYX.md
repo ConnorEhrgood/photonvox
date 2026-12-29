@@ -108,7 +108,8 @@ Hickory's phone systems never use the override, so nothing below changes them; t
 4. **Adopt the number:** `manage carrier-number-adopt telnyx +17243504845` (no order, nothing spent; refused when the number is on another Telnyx connection).
 5. **Register 911, and wait** (Platform > Number stock, staff): assign the number to the Photon office organization, then "Register 911 address" at 57 East
    Chestnut Street. Go on only when the row reads **Registered**: that is Telnyx saying `active` with that address (Check again every few minutes while it reads
-   "In progress"; "Failed" says why). A number that is not Registered stops every later publish, by design.
+   "In progress"; "Failed" says why). If the page does not show the button, the operator's command makes the same registration:
+   `manage carrier-register-911 telnyx +17243504845 <911 location id>`. A number that is not Registered stops every later publish, by design.
 6. **Prove it, by hand, with Connor there** (no script or tool ever dials 911 or 933): first one call out through the engine's `telnyx` gateway with a SIP capture
    (`From` and `P-Asserted-Identity` show +17243504845); then **933**, Telnyx's test number, which reads back the number and the registered address. Do not go
    on while either is wrong.

@@ -1,6 +1,6 @@
 # Signing in to the Android app with PhotonID (A3)
 
-**Status:** the server side is built (this file's sections 1-4); the app side is in `apps/mobile/src/auth/`. Whether production has it switched on (`OIDC_APP_CLIENT_IDS`) is not recorded. A person
+**Status:** the server side is built (this file's sections 1-4); the app side is in `apps/mobile/src/auth/`. Production's `.env` had `OIDC_APP_CLIENT_IDS` set on 2026-12-22 (recorded then, not re-read since). A person
 taps **Sign in**, signs in with PhotonID in the phone's browser, and the app has their line with no code. The pairing code keeps working.
 
 ## 1. How it works
@@ -72,7 +72,15 @@ Production first. The dev stack (http://10.10.0.80:8085) needs the same steps in
 11. After the API change is deployed: on the Vultr host edit PhotonVox's `.env`, add `OIDC_APP_CLIENT_IDS=<the client id from step 7>`, and recreate
     `api` only ([DEPLOY.md](DEPLOY.md), "Android sign-in with PhotonID").
 12. The app is built with the production values (issuer https://id.photonind.com, the client id, project 399485154214543363, API
-    https://api.vox.photonind.com) and sideloaded.
+    https://api.vox.photonind.com) and sideloaded. The build script's defaults are staging, so a production build passes every value (the
+    client id is the one registered in production, recorded 2026-12-22; the pin file holds the production gateway's public key pins and is not in
+    the repository):
+
+    ```bash
+    apps/mobile/scripts/build-demo-apk.sh --api-origin https://api.vox.photonind.com \
+      --gateway-url wss://live-a.gw.photonind.com:8443/v1/device --pin-file ~/.config/photonvox/gateway-live-a.pin \
+      --oidc-issuer https://id.photonind.com --oidc-client-id 405113507395207171 --oidc-project 399485154214543363
+    ```
 13. First test on the phone: tap Sign in, enter PhotonID credentials in the browser, confirm the browser returns to the app and the app shows the
     line. If it does not, note exactly what the browser shows (the redirect hand-off is the main risk; the fallback is an Android App Link).
 

@@ -99,7 +99,7 @@ The lead may overturn any of these. Items marked **Connor** are listed again in 
   - a FreeSWITCH restart needs Connor's OK on the time.
 - Engine packages are installed with `--no-install-recommends`.
 - **Commits** use Connor's noreply identity with **no AI or tool attribution**; the suite rule overrides any harness default. Agents may push photonvox to origin. Agents never deploy.
-- Use US spelling, plain sentences, and a dated BUILD-LOG entry for each session.
+- Use US spelling and plain sentences.
 
 ---
 
@@ -1216,8 +1216,6 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
   - ENGINE.md (the A1 parts on CT 610, and that CT 610 serves the production demo);
   - a new `docs/OPERATIONS.md` (the suite's 8 sections, with vox-gateway and coturn sections);
   - SPIKES §2e;
-  - BUILD-LOG;
-  - BUILD-GUIDE status;
   - DEPLOY.md "Proposed for GATE A1a", with the proposal files of §16.
 - The GATE A1 report follows BUILD-GUIDE §11.
 
@@ -2948,7 +2946,7 @@ my-phone row's iPhone was a paired device, which `/me/devices` never lists).
 
 **After each session:**
 - run `staging-check.sh` again;
-- update ENGINE.md (what is installed) and BUILD-LOG (what was proven, with numbers).
+- update ENGINE.md (what is installed, and what was proven, with numbers).
 
 ### L1: M1, the first call
 

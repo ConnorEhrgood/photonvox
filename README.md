@@ -116,6 +116,7 @@ Settings in the host's `.env`; the code's defaults are in `api/app/config.py`, t
 | [MOVE-OVER.md](docs/MOVE-OVER.md) | Plan: moving a customer over from another provider. The importer (part 9) is built, the rest is not |
 | [A1-PLAN.md](docs/A1-PLAN.md) | The build plan of the gateway and the browser softphone, built; cited by the code as the specification |
 | [STEP5-PLAN.md](docs/STEP5-PLAN.md) | The same for monitoring, alerts and the PhotonConsole feed |
+| [VOICEMAIL-EMAIL-PLAN.md](docs/VOICEMAIL-EMAIL-PLAN.md) | Plan, not built: voicemail by email with transcripts, and its open decisions |
 | [SPIKES.md](docs/SPIKES.md) | What was measured on the engine before building |
 
 Suite-wide topics (PhotonID and organizations, conventions, hosting, networks): `ARCHITECTURE.md` and `OPERATIONS.md` in the `photon-suite` repository.

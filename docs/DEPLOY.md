@@ -1026,8 +1026,6 @@ Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash
 | GDMS: `sip/account/delete` | **not yet exercised on the real GDMS** (GDMS.md section 9, question 6): a refusal is recorded as `kept` and the card says what to do | no effect on the password, which is already changed |
 | Migrations | `0022` (a phone's converted mark) is on `main` and not on production (`f8e4a90` has up to `0021`): the deploy runs `alembic upgrade head` as always; this fix adds none | |
 
-**After the deploy, extension 207's half-done removal** (reset requested and checked, device deleted, credential not done; PhotonVox holds its password sealed): press **Remove** on the phone again. It writes the new password over whatever the engine holds (no function needed), deletes the GDMS account, and asks GDMS for no second reset and no second device delete (`retire.inherit`). Verify (read only): the card says the password was changed and the account deleted; `password_rotation` has one `forgotten` removal row for 207 with empty `old_sealed` and `new_sealed`; the engine's registration list no longer shows the old phone as 207. Never print a password.
-
 **The order of a removal changed (2026-12-20, branch `fix/removal-reset-order`; no migration)**: the reset is asked for, the password changes at once, the reset is waited for (up to 5.5 minutes), and only then is the device deleted (docs/GDMS.md section 9). What to know at the deploy: (1) a removal **in flight** when the new API and worker start finishes by itself under the new order (its recorded steps are honoured; one that had already asked for the reset waits from the time it was asked; a lease of the old code lasts at most 10 minutes); restart the worker last; (2) a removal now takes up to about six minutes where it took one, which the Phones page says as it goes, so do not press Remove again while the card says "Removing: resetting the phone"; (3) a phone cannot be added for a user whose phone is still being removed (409 `phone_leaving`), and it can be again as soon as the removal has finished; (4) the API's request thread that starts a removal now stays busy for the wait: nothing else is held up (the worker carries on by itself if the API restarts mid-wait: within 5 minutes). Nothing else needs doing; no engine or GDMS setup.
 
 **H5 The demo** [when Connor wants it; HUEPC's publish happens twice, seconds each; nobody at Hickory notices]:
@@ -1140,7 +1138,7 @@ again. If it is still dark, `--undo`, and the evening ends there. The other phon
 
 **Before the first one:**
 
-- Stage 1 is deployed (H2 above; that deploy already ran migration **0019**, one new table, system only, and put the command on the server). H4 **is required now**: the engine's one password-reading function (`gate-ext-password.sh apply`), because
+- Stage 1 is deployed (H2 above; that deploy already ran migration **0019**, one new table, system only, and put the command on the server). The conversion **requires H4** (a removal does not): the engine's one password-reading function (`gate-ext-password.sh apply`), because
   the old password must be read to be sealed for the undo. Without it the dry run says so ("the engine would not say: is gate-ext-password.sh applied?") and nothing is changed.
 - vox-agent on CT 600 allows `status`, `cache/delete`, `check` and `live` (P6: `'operations': ['cache/delete', 'check', 'live', 'status']`): the rotation clears the extension's directory cache entry and
   reads who is registered and who is on a call.
@@ -1221,7 +1219,7 @@ password. The phone is **not reset** by the conversion. If it does not come back
 **Steps**, one extension per run:
 `manage gdms manage-phones $HUEPC --extension N --dry-run` (thirteen checks `ok`), then `... --extension N --apply --other-line-ready` (exit 0 only if `done`).
 **What to check**: the phone's line is lit; call to and from it; `manage drift $HUEPC` all six lists empty; Phones page: the phone has **no badge and a Remove button**, its row shows "Remove" and not the sentence; its user's Remove on Users
-says "Remove the phone first". Also check the voicemail key on the phone (GDMS's account edit might drop the `*97` access number set by hand: fix with `~/keys/gdms-tools set_vm.py N`).
+says "Remove the phone first". Also check the voicemail key on the phone: PhotonVox's edit of the GDMS account does not send the voicemail access number, so GDMS may drop the `*97` set by hand (not observed either way; fix with `~/keys/gdms-tools/set_vm.py N`).
 **Undo** (any time before the phone is removed or `--finalize`): `... --extension N --undo` puts the old password back everywhere, the phone adopted again, the mark cleared. **Finalize** after a few days: `--finalize`.
 **A removal ends the undo**: Remove on a converted phone resets it, changes the extension's password, deletes its GDMS account and closes the conversion (`--undo` then says "nothing"). Say so to staff before the first Remove, and that the
 phone must be set up again (a new Add phones) if it is wanted back. (A removal that fails part way puts the phone back to "ready", so Remove can be pressed again; there is no separate "Try again" for a converted phone that has not failed.)
