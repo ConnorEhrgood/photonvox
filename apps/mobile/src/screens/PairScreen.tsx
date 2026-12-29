@@ -37,8 +37,11 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
     setMessage('')
   }, [initial, linkKey])
 
-  // Where the code would go: a link can name a server, and the person sees it before anything is sent.
+  // Where the code would go. A debug build (demo, look, dev stacks) honors a server a link names, so it shows the server, and the person sees
+  // it before tapping. A release build sends the code only to the server it was built for, whatever a link says (src/pairing/link.ts,
+  // pair.ts; a link naming another is refused in its own words), so it shows no server: only that none is set, when none is.
   const config = snap.config
+  const showServer = config?.debug === true
   const parsed = text.trim() === '' || config === undefined ? undefined : parsePairInput(text, { debug: config.debug, apiOrigin: config.apiOrigin })
   const signIn = config?.signIn !== undefined
   const step = snap.signIn.step
@@ -52,7 +55,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
       <Body sub>
         {signIn ? 'Sign in with your PhotonID account to use your phone line.' : 'Sign in with the pairing code your admin made for your phone line.'}
       </Body>
-      {config !== undefined && (
+      {config !== undefined && (showServer || hostOf(config.apiOrigin) === '') && (
         <Body sub testID="pair-server">
           {hostOf(config.apiOrigin) === ''
             ? 'No server is set. Open your admin\'s pairing link, or set one in Developer settings.'
@@ -109,7 +112,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
         />
         {/* One main action on the screen: Sign in when the build offers it, else this. */}
         <Button kind={signIn ? 'secondary' : 'primary'} icon="claim" label={snap.busy ? 'Pairing...' : 'Pair this phone'} onPress={() => void submit(text)} disabled={snap.busy || text.trim() === ''} />
-        {server !== '' && <Body sub>{`This pairs the phone with ${server}${gateway === undefined ? '' : `, gateway ${gateway}`}.`}</Body>}
+        {showServer && server !== '' && <Body sub>{`This pairs the phone with ${server}${gateway === undefined ? '' : `, gateway ${gateway}`}.`}</Body>}
         {message !== '' && <Banner tone="warn">{message}</Banner>}
         <Body sub>
           Long-press the field to paste a code or link. The code works once, and only for 15 minutes.

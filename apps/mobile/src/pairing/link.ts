@@ -9,7 +9,8 @@
 //
 // A link is input from outside the app (any app or page can fire the intent), so it never decides where the code goes in a release build:
 // there `a` must be the origin the build (or the developer settings) already names, and so `p` can only pin that server's gateway. A debug
-// build honors `a`, `g` and `p` freely (a demo or dev stack). Whatever the build, the app shows the server and waits for a tap (PairScreen).
+// build honors `a`, `g` and `p` freely (a demo or dev stack), so there the Pair screen shows the server a link names before the tap; a release
+// build shows no server (the code goes only to its own). Whatever the build, a link only fills the field: nothing is sent until a tap (PairScreen).
 
 import { normalizePairingCode } from '@photonvox/calling'
 

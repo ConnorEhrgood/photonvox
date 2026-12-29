@@ -139,8 +139,21 @@ const firstWith = (license: string): Notice => {
 }
 
 const SCENES: Record<string, Scene> = {
-  'pair-empty': { options: { paired: false } },
+  // The Pair screen as a release build shows it (the preview's default): no server named, the code goes only to the build's own.
+  'pair-empty': { options: { paired: false }, note: 'a release build: no server line above the field' },
+  'pair-typed': { options: { paired: false }, steps: [['fill', 'Pairing code or link', 'ABCD-2345']], note: 'a release build with a code typed: no server line under the button' },
   'pair-link': { options: { paired: false }, link: 'photonvox://pair?c=ABCD2345' },
+  // A release build with a PhotonID client: Sign in above the code card (the look build has none, by design). Made-up client values.
+  'pair-signin': {
+    options: { paired: false, native: { pushToken: 'PREVIEW-token-0123456789', buildConfig: { firebaseConfigured: true, oidcIssuer: 'https://id.vox.example', oidcClientId: '1234567890123', oidcProject: '399485154214543363' } } },
+    note: 'a release build with PhotonID sign-in (made-up client values); the look build has no sign-in by design',
+  },
+  // A debug build (demo, look, dev stacks): a link can name a server there, so both lines show it before the tap.
+  'pair-debug-typed': {
+    options: { paired: false, debug: true, native: { pushToken: 'PREVIEW-token-0123456789', buildConfig: { firebaseConfigured: true, apiOrigin: 'http://10.10.0.80:8113', gatewayUrl: 'wss://10.10.0.60:8443/v1/device' } } },
+    steps: [['fill', 'Pairing code or link', 'ABCD-2345']],
+    note: 'a debug build with a code typed: the server above the field and under the button',
+  },
   'notice-911': { options: { confirmed: false } },
   'dialer-empty': {},
   'dialer-typed': { steps: [['fill', 'Number to call', '7245550142']] },

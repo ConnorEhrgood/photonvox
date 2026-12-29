@@ -260,14 +260,25 @@ describe('Pair with PhotonID sign-in', () => {
 })
 
 describe('Pair', () => {
-  test('it says which server the app talks to: Will pair with <host>, and the gateway host', async () => {
-    await mounted({ paired: false, native: { buildConfig: { apiOrigin: 'http://10.10.0.80:8113', gatewayUrl: 'wss://10.10.0.60:8443/v1/device' } } })
+  test('a debug build says which server the app talks to: Will pair with <host>, the gateway host, and under the button where the code goes', async () => {
+    await mounted({ paired: false, debug: true, native: { buildConfig: { apiOrigin: 'http://10.10.0.80:8113', gatewayUrl: 'wss://10.10.0.60:8443/v1/device' } } })
     expect(screen.getByTestId('pair-server').props.children).toBe('Will pair with 10.10.0.80:8113, calls through 10.10.0.60:8443')
+    fireEvent.changeText(screen.getByLabelText('Pairing code or link'), 'ABCD-2345')
+    expect(text('This pairs the phone with http://10.10.0.80:8113.')).toBe(true)
   })
 
-  test('with no server set it says so instead of a host', async () => {
-    await mounted({ paired: false, native: { buildConfig: { apiOrigin: '' } } })
-    expect(String(screen.getByTestId('pair-server').props.children)).toContain('No server is set')
+  test('a release build shows no server, above the field or under the button: its code goes only to its own server', async () => {
+    await mounted({ paired: false, debug: false, native: { buildConfig: { apiOrigin: 'https://api.vox.example', gatewayUrl: 'wss://gw.vox.example/v1/device' } } })
+    expect(screen.queryByTestId('pair-server')).toBeNull()
+    expect(text(/Will pair with/)).toBe(false)
+    fireEvent.changeText(screen.getByLabelText('Pairing code or link'), 'ABCD-2345')
+    expect(text(/This pairs the phone with/)).toBe(false)
+    expect(screen.getByRole('button', { name: 'Pair this phone' }).props.accessibilityState.disabled).toBe(false)
+  })
+
+  test.each([true, false])('with no server set it says so instead of a host (debug build: %s)', async (debug) => {
+    await mounted({ paired: false, debug, native: { buildConfig: { apiOrigin: '' } } })
+    expect(screen.getByTestId('pair-server').props.children).toBe("No server is set. Open your admin's pairing link, or set one in Developer settings.")
   })
 
   test('a phone that is not paired shows the Pair screen; a typed code pairs it and the tabs appear', async () => {
@@ -320,11 +331,13 @@ describe('Pair', () => {
     expect(h.b.fake.aliases.size).toBe(0)
   })
 
-  test('a release build pairs a link for its own server after a tap', async () => {
+  test('a release build pairs a link for its own server after a tap, and names no server', async () => {
     jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.vox.example')
     const h = await mounted({ paired: false, debug: false })
     await flush(h)
-    expect(text('This pairs the phone with https://api.vox.example.')).toBe(true)
+    expect(field()).toBe('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.vox.example')
+    expect(text(/This pairs the phone with/)).toBe(false)
+    expect(h.fetched).toHaveLength(0) // nothing is sent until the person taps
     await press(h, 'Pair this phone')
     expect(h.fetched[0]?.url).toBe('https://api.vox.example/devices/v1/pair')
   })

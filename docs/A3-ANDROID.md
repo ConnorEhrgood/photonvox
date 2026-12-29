@@ -349,9 +349,9 @@ photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
   is refused with no network call. The pairing then is `POST <a>/devices/v1/pair` (A1-PLAN 7.3). The socket to `g` is pinned with the pins from `p` plus the build's
   baked ones (`gatewaySpkiPins`) and the developer settings'; only with none at all are system roots and the host name used. A plain `http` `a` works in debug builds only (section 4).
 - **A link that arrives by intent** (a tapped or pasted link, as opposed to a scan made in the app's own scanner) is untrusted: any web page or app can fire one naming a
-  server of its own. The app never pairs on open. It first shows the API host (`a`) and the gateway host (`g`) and asks the user to confirm; only then does it POST to
-  `/devices/v1/pair`. The intent filter is narrow: scheme `photonvox`, host `pair`, no wildcard host. (A scan in the app's own scanner is the user's own act, but the
-  same screen shows the two hosts before the pairing.) The manifest has the filter (section 12); the app has no scanner, so no CAMERA permission: the link opens from the phone's camera app or a pasted link.
+  server of its own. The app never pairs on open: the link fills the field, and only a tap on Pair makes it POST to `/devices/v1/pair`. A debug build (demo, look, dev), which honors the link's servers,
+  first shows the API host (`a`) and the gateway host (`g`); a release build shows no server, as it sends the code only to its own and refuses a link naming another, in its own words.
+  The intent filter is narrow: scheme `photonvox`, host `pair`, no wildcard host. (A scan in the app's own scanner is the user's own act, and the same screen and rules apply.) The manifest has the filter (section 12); the app has no scanner, so no CAMERA permission: the link opens from the phone's camera app or a pasted link.
 - **Settings (vox-api):** `API_URL` (empty: the request's origin; set it when the admin's address is not the phone's, as on a LAN demo) and
   `GATEWAY_PINS` (`wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or `;`; the openssl command in section 6 makes a pin). Both are checked at startup in production (a bad port or an unterminated IPv6 host in `API_URL` is refused there). `manage pairing-code` (staff, piped) answers
   with the same `app_link` when `API_URL` is set (it has no request to take the origin from; without it the key is absent).
@@ -393,8 +393,8 @@ and the link's own host is never used) or the app link. The app link reaches the
 
     photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=PIN[,PIN]        values percent-encoded; only c is required
 
-**A link is outside input and decides nothing by itself.** It is put in the field, the screen says which server the code would go to ("This pairs
-the phone with ..."), and nothing is sent until the person taps Pair (a paired phone shows the link's server in Settings before "Use the link"
+**A link is outside input and decides nothing by itself.** It is put in the field, a debug build says which server the code would go to ("Will pair with <host>, calls through <host>"
+above the field, "This pairs the phone with ..." under the button; a release build shows neither, its code going only to its own server, but keeps "No server is set. ..."), and nothing is sent until the person taps Pair (a paired phone shows the link's server in Settings before "Use the link"
 signs out). In a **release build** `a` (and with it `p`) is honored only when it is the origin the build or the developer settings already name,
 else the link is refused ("names a different server"; `pairDevice` re-checks it, and an unusable link never offers to sign out); a **debug build**
 honors `a`, `g` and `p` freely, for a demo or dev stack. A demo build therefore needs `-Pphotonvox.apiOrigin` (or Developer settings) for a typed
