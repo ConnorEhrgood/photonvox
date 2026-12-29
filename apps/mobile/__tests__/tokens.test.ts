@@ -372,6 +372,37 @@ describe('contrast', () => {
     expect(hits.map(([where]) => where)).toEqual([])
   })
 
+  // Where the greens may be named at all (review L2): a scan for fills alone misses a fill through a variable, and a screen's own green
+  // fill with other words. The strong green and its words belong to the kit and the theme; the status green to the few places that
+  // draw a status with it (the kit's tones, Settings' diagnostics line).
+  const GREEN_PLACES: Record<string, readonly string[]> = {
+    okStrong: ['src/ui/kit.tsx', 'src/ui/theme.ts'],
+    okStrongHover: ['src/ui/kit.tsx', 'src/ui/theme.ts'],
+    onOk: ['src/ui/kit.tsx', 'src/ui/theme.ts'],
+    sevOk: ['src/ui/kit.tsx', 'src/ui/theme.ts', 'src/screens/SettingsScreen.tsx'],
+  }
+  /** Each place a file names a green token where it may not. tokens.ts (generated) holds them all and is not scanned. */
+  function greenOutOfPlace(files: [string, string][]): string[] {
+    const out: string[] = []
+    for (const [path, text] of files) {
+      if (path === 'src/ui/tokens.ts') continue
+      text.split('\n').forEach((line, i) => {
+        for (const [name, places] of Object.entries(GREEN_PLACES)) if (new RegExp(`\\b${name}\\b`, 'u').test(line) && !places.includes(path)) out.push(`${path}:${i + 1} ${name}`)
+      })
+    }
+    return out
+  }
+
+  test('the green tokens are named only where they belong (the kit, the theme, the status lines)', () => {
+    // The scan finds what it is for: the reviewer's two plants, a status-green fill through a variable and a screen's own strong-green fill.
+    expect(greenOutOfPlace([['src/screens/DialerScreen.tsx', 'const go = useTheme().sevOk\n<View style={[styles.row, { backgroundColor: go }]}>']])).toEqual(['src/screens/DialerScreen.tsx:1 sevOk'])
+    expect(greenOutOfPlace([['src/screens/DialerScreen.tsx', '<View style={{ backgroundColor: useTheme().okStrong }}><Text style={{ color: useTheme().bg }}>Go</Text></View>']])).toEqual(['src/screens/DialerScreen.tsx:1 okStrong'])
+    expect(greenOutOfPlace([['src/ui/kit.tsx', 'const fill = pressed ? t.okStrongHover : t.okStrong']])).toEqual([])
+    const files = [join(ROOT, 'App.tsx'), ...files2(join(ROOT, 'src'), /\.tsx?$/u)].map((f) => [relative(ROOT, f).split('\\').join('/'), readFileSync(f, 'utf8')] as [string, string])
+    expect(files.length).toBeGreaterThan(30)
+    expect(greenOutOfPlace(files)).toEqual([])
+  })
+
   test('why the selected tab keeps its word in the text color: accent on the soft accent is under 4.5:1', () => {
     const t = themeFor('dark')
     expect(ratio(t.accent, over(t.accentSoft, t.surface))).toBeLessThan(TEXT)

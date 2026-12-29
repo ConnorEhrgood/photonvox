@@ -1,25 +1,55 @@
 // For scripts/make-notices.mjs --android only (an init script: ./gradlew --init-script scripts/notices-classpath.gradle :app:pvNoticesClasspath).
-// It adds one task to :app that prints what Gradle resolves for the release runtime classpath: every external module's file, and every
-// Gradle project (the autolinked npm packages' Android code). It reads; it builds, signs and changes nothing. The normal builds never load it.
+// It adds one task to :app that prints what Gradle resolves for the release runtime classpath of each release the app can be built as:
+// with push and without push (build-release-apk.sh --without-push). For each: every external module's file, every Gradle project (the
+// autolinked npm packages' Android code) and any other file. It reads; it builds, signs and changes nothing. The normal builds never load it.
+//
+// -PpvNoticesPush=<dep>[,<dep>...] names the dependencies build.gradle adds for push when google-services.json exists (a
+// "<group>:<module>:<version>@platform" is a platform, as build.gradle's platform(...)). Both classpaths are made from the release
+// classpath's declared dependencies, the push ones taken out for "nopush" and put in for "push", so the answer is the same on a machine
+// with google-services.json and on one without it.
 allprojects {
   if (path == ':app') {
     afterEvaluate {
       tasks.register('pvNoticesClasspath') {
-        def conf = configurations.getByName('releaseRuntimeClasspath')
+        def release = configurations.getByName('releaseRuntimeClasspath')
+        def push = (project.findProperty('pvNoticesPush') ?: '').toString().split(',').collect { it.trim() }.findAll { it }
+        if (push.isEmpty()) throw new GradleException('pvNoticesClasspath needs -PpvNoticesPush')
+        def pushKeys = push.collect { (it - '@platform').split(':').take(2).join(':') } as Set
+        def make = { String name, boolean withPush ->
+          def conf = configurations.create(name) {
+            canBeConsumed = false
+            canBeResolved = true
+            release.attributes.keySet().each { key -> attributes.attribute(key, release.attributes.getAttribute(key)) }
+          }
+          release.allDependencies.each { d ->
+            if (!pushKeys.contains("${d.group}:${d.name}".toString())) project.dependencies.add(conf.name, d.copy())
+          }
+          if (withPush) {
+            push.each { dep -> project.dependencies.add(conf.name, dep.endsWith('@platform') ? project.dependencies.platform(dep - '@platform') : dep) }
+          }
+          conf
+        }
+        def builds = [push: make('pvNoticesPush', true), nopush: make('pvNoticesNoPush', false)]
         def projectDirs = rootProject.allprojects.collectEntries { [(it.path): it.projectDir.absolutePath] }
         doLast {
-          def modules = conf.incoming.artifactView {
-            lenient = false
-            componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
-          }
-          modules.artifacts.artifacts.each { a ->
-            def id = a.id.componentIdentifier
-            println "PVN-MODULE ${id.group}:${id.module}:${id.version} ${a.file.absolutePath}"
-          }
-          conf.incoming.resolutionResult.allComponents.each { c ->
-            def id = c.id
-            if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier && id.projectPath != ':app') {
-              println "PVN-PROJECT ${id.projectPath} ${projectDirs[id.projectPath]}"
+          builds.each { build, conf ->
+            // Projects are listed below from the resolution result (their files are build outputs, not read here).
+            conf.incoming.artifactView {
+              lenient = false
+              componentFilter { !(it instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) }
+            }.artifacts.artifacts.each { a ->
+              def id = a.id.componentIdentifier
+              if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                println "PVN-MODULE ${build} ${id.group}:${id.module}:${id.version} ${a.file.absolutePath}"
+              } else {
+                println "PVN-OTHER ${build} ${id.displayName} ${a.file.name}"
+              }
+            }
+            conf.incoming.resolutionResult.allComponents.each { c ->
+              def id = c.id
+              if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier && id.projectPath != ':app') {
+                println "PVN-PROJECT ${build} ${id.projectPath} ${projectDirs[id.projectPath]}"
+              }
             }
           }
         }

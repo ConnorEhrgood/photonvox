@@ -41,4 +41,5 @@ test-mobile:
 	    ./gradlew --offline -q assembleDebug testDebugUnitTest || ./gradlew -q assembleDebug testDebugUnitTest; \
 	    echo "BUILD OK: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk"; \
 	    ../scripts/check-release-refused.sh; \
+	    ../scripts/check-notices-refused.sh; \
 	  else echo "test-mobile: Gradle build and JVM tests SKIPPED"; fi

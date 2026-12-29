@@ -13,7 +13,7 @@ import { AppRegistry, BackHandler, Linking } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppShell } from '../../src/AppShell'
 import { HubProvider } from '../../src/calling/HubProvider'
-import { NOTICES } from '../../src/notices'
+import { noticeTitle, notices } from '../../src/notices'
 import type { Notice } from '../../src/notices'
 import { BrandContext } from '../../src/ui/brand'
 import type { AppBrand } from '../../src/ui/brand'
@@ -131,9 +131,9 @@ const PARKED: Scene = {
 }
 
 /** A notices row's accessible name (NoticesScreen), for a scene to press. */
-const rowName = (n: Notice): string => [n.name, n.version, n.license].filter((x) => x !== '').join(', ')
+const rowName = (n: Notice): string => [noticeTitle(n), n.version, n.license].filter((x) => x !== '').join(', ')
 const firstWith = (license: string): Notice => {
-  const n = NOTICES.find((x) => x.license === license)
+  const n = notices().find((x) => x.license === license)
   if (n === undefined) throw new Error(`no component under ${license}`)
   return n
 }

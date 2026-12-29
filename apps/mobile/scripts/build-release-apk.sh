@@ -7,6 +7,8 @@
 #                    --keystore FILE --password-file FILE [--key-alias NAME] [--oidc-issuer URL --oidc-client-id ID --oidc-project ID [--oidc-redirect-host HOST]]
 #                    [--without-push] [--draft-911-text] [--target-sdk N] [--out FILE] [--dry-run]
 #           apps/mobile/scripts/build-release-apk.sh --check-apk FILE       only checks a finished APK: the same checks the build ends with
+#   Both end with the open-source notices: `make-notices.mjs --check --android --apk <the APK>` must pass (the list is what this APK ships),
+#   or there is no release. It reads the APK and asks Gradle; it changes nothing in the build.
 #   --pins       the gateway certificate's key AND a spare key's pin (two or more): with one pin, a certificate with a new key cuts off every phone
 #   --no-pins    the ordinary certificate check (a public certificate authority and the host name) instead of pins
 #   --keystore, --password-file     absolute paths outside this repo; --key-alias is "photonvox" unless you say otherwise
@@ -39,7 +41,7 @@ while [ $# -gt 0 ]; do
     --out) out=${2:?}; shift 2;;
     --check-apk) check=${2:?}; shift 2;;
     --dry-run) dry=1; shift;;
-    -h|--help) sed -n 2,19p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n 2,18p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -68,10 +70,17 @@ check_apk() {
   [ -z "${2:-}" ] || [ "$code" = "$2" ] || die "the APK has version code $code, not $2"
 }
 
+# The app's open-source notices must list what this APK ships. Fails closed: a check that cannot run is a refusal too.
+check_notices() {
+  node "$here/make-notices.mjs" --check --android --apk "$1" >&2 \
+    || die "the app's open-source notices are out of step with what this APK ships (see above): run node apps/mobile/scripts/make-notices.mjs --android, commit, and build again"
+}
+
 if [ -n "$check" ]; then
   [ -f "$check" ] || die "no APK at $check"
   toolchain
   check_apk "$check"
+  check_notices "$check"
   echo "version: $version ($code)"
   echo "signing certificate SHA-256: $cert"
   exit 0
@@ -142,6 +151,7 @@ if ! { ./gradlew --offline "${args[@]}" > "$log" 2>&1 || ./gradlew "${args[@]}" 
 fi
 [ -f "$apk" ] || die "no APK at $apk"
 check_apk "$apk" "$want"
+check_notices "$apk"
 mkdir -p "$(dirname "$out")"
 cp "$apk" "$out"
 echo "apk:     $out"

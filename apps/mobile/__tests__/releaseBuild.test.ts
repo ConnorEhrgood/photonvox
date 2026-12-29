@@ -38,6 +38,8 @@ beforeAll(() => {
   // Gradle's stand-in: notes its arguments and leaves an APK where the real one does.
   put(join(mobile, 'android/gradlew'), `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "${root}/gradle-args"\nmkdir -p app/build/outputs/apk/release\necho apk > app/build/outputs/apk/release/app-release.apk\n`, 0o755)
   put(join(mobile, 'src/emergency/notice.ts'), notice('2027-01-15'))
+  // make-notices' stand-in: notes its arguments; FAKE_NOTICES is its exit code (1: the notices are out of step with the APK).
+  put(join(mobile, 'scripts/make-notices.mjs'), `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(join(root, 'notices-args'))}, process.argv.slice(2).join('\\n'))\nif (process.env.FAKE_NOTICES === '1') console.error('the notices are out of step')\nprocess.exitCode = Number(process.env.FAKE_NOTICES ?? '0')\n`)
   put(join(root, 'bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
   put(join(root, 'jdk/bin/java'), '#!/bin/sh\necho \'openjdk version "21.0.1"\' >&2\n', 0o755)
   mkdirSync(join(root, 'sdk/platforms/android-37'), { recursive: true })
@@ -175,6 +177,25 @@ describe('build-release-apk.sh', () => {
     expect(r.status).toBe(1)
     expect(r.stderr).toContain(message)
     expect(existsSync(join(mobile, 'dist'))).toBe(false)
+  })
+
+  test('the open-source notices must be the list of what the finished APK ships, or nothing is handed out (fails closed)', () => {
+    rmSync(join(mobile, 'dist'), { recursive: true, force: true })
+    const ok = run(GOOD)
+    expect(ok.status).toBe(0)
+    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--apk', join(mobile, 'android/app/build/outputs/apk/release/app-release.apk')])
+    rmSync(join(mobile, 'dist'), { recursive: true, force: true })
+    for (const code of ['1', '2']) { // out of step, or the check itself could not run (exit 2): both refuse
+      const r = run(GOOD, { FAKE_NOTICES: code })
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain("open-source notices are out of step with what this APK ships")
+      expect(existsSync(join(mobile, 'dist'))).toBe(false)
+    }
+    // And --check-apk checks the notices against the APK it is given.
+    const apk = join(root, 'some.apk')
+    writeFileSync(apk, 'apk')
+    expect(run(['--check-apk', apk], { FAKE_NOTICES: '1' }).status).toBe(1)
+    expect(readFileSync(join(root, 'notices-args'), 'utf8').split('\n')).toEqual(['--check', '--android', '--apk', apk])
   })
 
   test('--check-apk does the same checks on a finished APK', () => {

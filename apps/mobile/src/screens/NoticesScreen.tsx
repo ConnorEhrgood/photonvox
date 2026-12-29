@@ -2,12 +2,13 @@
 // scripts/make-notices.mjs). The page's words are fixed (ui/text.ts NOTICES_TEXT); everything in the list is data.
 //
 // Long texts never freeze the phone: the list and each license are virtualized lists (a phone draws only what is on the screen), and a
-// license opens on its own page. Back (the button, or the system back button) goes from a license to the list, and from the list to Settings.
+// license opens on its own page. The list (a large file) is read when this page opens, not when the app starts (src/notices).
+// Code of one project inside another's library is named so: "Opus, part of WebRTC". Back (the button, or the system back button) goes from a license to the list, and from the list to Settings.
 // The list stays mounted while a license is open, so coming back keeps its place.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { BackHandler, FlatList, Pressable, StyleSheet, Text, View } from 'react-native'
-import { NOTICES, noticeText, paragraphs } from '../notices'
+import { noticeText, noticeTitle, notices, paragraphs } from '../notices'
 import type { Notice } from '../notices'
 import { Body, Button, H1 } from '../ui/kit'
 import { NOTICES_TEXT } from '../ui/text'
@@ -22,11 +23,11 @@ function Row({ notice, onPress }: { notice: Notice; onPress: () => void }): Reac
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[notice.name, notice.version, notice.license].filter((x) => x !== '').join(', ')}
+      accessibilityLabel={[noticeTitle(notice), notice.version, notice.license].filter((x) => x !== '').join(', ')}
       onPress={onPress}
       style={({ pressed }) => [styles.row, { backgroundColor: pressed ? t.surfaceHover : t.surface, borderColor: t.border }]}
     >
-      <Text style={[styles.name, { color: t.text }]}>{notice.name}</Text>
+      <Text style={[styles.name, { color: t.text }]}>{noticeTitle(notice)}</Text>
       <Text style={[styles.detail, { color: t.textDim }]}>{detail(notice)}</Text>
     </Pressable>
   )
@@ -45,7 +46,7 @@ function LicensePage({ notice, onBack }: { notice: Notice; onBack: () => void })
       ListHeaderComponent={
         <View style={styles.head}>
           <Button kind="secondary" label={NOTICES_TEXT.back} style={styles.back} onPress={onBack} />
-          <H1>{notice.name}</H1>
+          <H1>{noticeTitle(notice)}</H1>
           <Body sub>{detail(notice)}</Body>
         </View>
       }
@@ -60,6 +61,7 @@ function LicensePage({ notice, onBack }: { notice: Notice; onBack: () => void })
 
 export function NoticesScreen({ onClose }: { onClose: () => void }): React.JSX.Element {
   const [open, setOpen] = useState<Notice | undefined>()
+  const list = useMemo(() => notices(), [])
   // The system back button: from a license to the list, from the list back to Settings. Only while this page is up.
   const state = useRef({ open, onClose })
   state.current = { open, onClose }
@@ -76,7 +78,7 @@ export function NoticesScreen({ onClose }: { onClose: () => void }): React.JSX.E
       <View style={[styles.flex, open === undefined ? null : styles.hidden]}>
         <FlatList
           testID="notices-list"
-          data={NOTICES}
+          data={list}
           keyExtractor={keyOf}
           contentContainerStyle={styles.page}
           initialNumToRender={16}

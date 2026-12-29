@@ -1,0 +1,1172 @@
+{
+  "note": "What the app ships holds code of other projects that no package metadata names. Made from evidence on 2026-12-29 (FETCHING.md says how, and how to do it again). Read by scripts/make-notices.mjs; never by the app.",
+  "hosts": {
+    "maven:com.facebook.fbjni:fbjni": "0.7.0",
+    "maven:com.facebook.fresco:imagepipeline-native": "3.7.0",
+    "maven:com.facebook.fresco:nativeimagefilters": "3.7.0",
+    "maven:com.facebook.fresco:nativeimagetranscoder": "3.7.0",
+    "maven:com.facebook.hermes:hermes-android": "260318099.0.5",
+    "maven:com.facebook.react:react-android": "0.88.1",
+    "maven:com.squareup.okhttp3:okhttp": "4.9.2",
+    "maven:org.jitsi:webrtc": "155.0.1",
+    "npm-build:@babel/helpers": "7.29.20",
+    "npm:@react-native/js-polyfills": "0.88.1",
+    "npm:react-native": "0.88.1",
+    "npm:react-native-safe-area-context": "5.9.1"
+  },
+  "libs": {
+    "libappmodules.so": "npm:react-native",
+    "libc++_shared.so": "maven:com.facebook.react:react-android",
+    "libfbjni.so": "maven:com.facebook.fbjni:fbjni",
+    "libhermestooling.so": "maven:com.facebook.react:react-android",
+    "libhermesvm.so": "maven:com.facebook.hermes:hermes-android",
+    "libimagepipeline.so": "maven:com.facebook.fresco:imagepipeline-native",
+    "libjingle_peerconnection_so.so": "maven:org.jitsi:webrtc",
+    "libjsi.so": "maven:com.facebook.react:react-android",
+    "libnative-filters.so": "maven:com.facebook.fresco:nativeimagefilters",
+    "libnative-imagetranscoder.so": "maven:com.facebook.fresco:nativeimagetranscoder",
+    "libreact_codegen_safeareacontext.so": "npm:react-native-safe-area-context",
+    "libreactnative.so": "maven:com.facebook.react:react-android"
+  },
+  "embedded": [
+    {
+      "name": "libjpeg-turbo",
+      "version": "2.1.5.1",
+      "partOf": "Fresco",
+      "host": "maven:com.facebook.fresco:nativeimagetranscoder",
+      "libs": [
+        "libnative-imagetranscoder.so"
+      ],
+      "license": "IJG AND BSD-3-Clause AND Zlib",
+      "files": [
+        "libjpeg-turbo/LICENSE.md",
+        "libjpeg-turbo/README.ijg"
+      ],
+      "evidence": "string 'libjpeg-turbo version 2.1.5.1 (build 20240418)' plus 57 libjpeg message strings (JPEG, JFIF, Huffman, marker); no libpng, giflib or libwebp in any lib",
+      "refNote": "binary carries the unfilled template 'Copyright (C) @COPYRIGHT_YEAR@ The libjpeg-turbo Project'; LICENSE.md asks binary-only distributions to include the IJG and Modified BSD texts in product documentation"
+    },
+    {
+      "name": "Boost.Context assembly (renamed 'hoost')",
+      "version": "as vendored in hermes-v260318099.0.5",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "BSL-1.0",
+      "files": [
+        "rn-boost/LICENSE_1_0.txt"
+      ],
+      "evidence": "exported hoost_jump_fcontext, hoost_make_fcontext, hoost_ontop_fcontext (Boost.Context fcontext asm with the prefix renamed)",
+      "refNote": "Hermes' own copy of the license file was not located (external/boost/LICENSE_1_0.txt is 404; no directory listing allowed); the BSL-1.0 text from boost-1.83.0 is used, it is the same in every Boost release"
+    },
+    {
+      "name": "dtoa (David M. Gay, netlib)",
+      "version": "as vendored in hermes-v260318099.0.5",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": null,
+      "files": [],
+      "evidence": "dtoa.c's bigtens table {1e16,1e32,1e64,1e128,1e256} found once in libhermesvm and in no other lib (double-conversion libs lack it); symbols hidden",
+      "refNote": "expected license: the dtoa/Lucent permissive notice (SPDX 'dtoa'), which asks for the notice in supporting documentation",
+      "open": "no separate license file: external/dtoa/LICENSE and LICENSE.txt are 404 at the tag; the notice is only in the source headers (dtoa.c, g_fmt.c), which are code and were not fetched"
+    },
+    {
+      "name": "llvh (Hermes' fork of LLVM Support)",
+      "version": "hermes-v260318099.0.5",
+      "partOf": "Hermes",
+      "host": "maven:com.facebook.hermes:hermes-android",
+      "libs": [
+        "libhermesvm.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND NCSA",
+      "files": [
+        "hermes-llvh/LICENSE.txt"
+      ],
+      "evidence": "strings 'LLVM ERROR: out of memory' and 'SmallVector capacity overflow during allocation' (LLVM Support) in libhermesvm only; llvh symbols are hidden",
+      "refNote": "file is external/llvh/LICENSE.txt (LICENSE.TXT and LICENSE are 404 at this tag)"
+    },
+    {
+      "name": "Public Suffix List",
+      "version": "",
+      "partOf": "OkHttp",
+      "host": "maven:com.squareup.okhttp3:okhttp",
+      "libs": [],
+      "license": "MPL-2.0",
+      "files": [
+        "okhttp/NOTICE",
+        "mpl-2.0/MPL-2.0.txt"
+      ],
+      "evidence": "okhttp3/internal/publicsuffix/publicsuffixes.gz in the APK; OkHttp's NOTICE beside it"
+    },
+    {
+      "name": "WebRTC",
+      "version": "M155 (jitsi/webrtc v155.0.1)",
+      "partOf": "org.jitsi:webrtc",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc/LICENSE",
+        "webrtc/PATENTS",
+        "webrtc/AUTHORS"
+      ],
+      "evidence": "strings 'WebRTC source stamp 2026-09-14T04:06:08', 218 'webrtc' strings, ../../pc|video|modules|rtc_base|net/dcsctp paths; jar holds 472 org/webrtc classes. Includes WebRTC's own dcSCTP ('dcSCTP00', net/dcsctp paths).",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "Boost (header-only: intrusive, iterator, range, algorithm/string)",
+      "version": "1.83.0",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libreactnative.so"
+      ],
+      "license": "BSL-1.0",
+      "files": [
+        "rn-boost/LICENSE_1_0.txt"
+      ],
+      "evidence": "debug libreactnative: 48 boost:: symbols (intrusive::list_impl, iterator_range, algorithm::starts_with) and boost_1_83_0/boost/intrusive/*.hpp paths, used by folly EvictingCacheMap; none in the release AAR's libreactnative",
+      "refNote": "React Native's Boost.Context asm (jump/make/ontop_fcontext) is NOT linked into any React Native lib"
+    },
+    {
+      "name": "double-conversion",
+      "version": "1.1.6",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libjsi.so",
+        "libreactnative.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "rn-double-conversion/LICENSE",
+        "rn-double-conversion/AUTHORS"
+      ],
+      "evidence": "all 8 .cc files of third-party-ndk/double-conversion in strings; 117 double_conversion:: symbols in each lib"
+    },
+    {
+      "name": "fast_float",
+      "version": "8.0.0",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libjsi.so",
+        "libreactnative.so"
+      ],
+      "license": "Apache-2.0 OR BSL-1.0 OR MIT",
+      "files": [
+        "rn-fast-float/LICENSE-MIT",
+        "rn-fast-float/LICENSE-APACHE",
+        "rn-fast-float/LICENSE-BOOST"
+      ],
+      "evidence": "header-only; 101 fast_float:: symbols in libreactnative, 100 in libjsi; third-party-ndk/fast_float/include/fast_float/float_common.h path",
+      "refNote": "fetched from fastfloat/fast_float (the project's current org; earlier lemire/fast_float)"
+    },
+    {
+      "name": "folly",
+      "version": "2024.11.18.00",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libreactnative.so",
+        "libjsi.so",
+        "libhermestooling.so",
+        "libappmodules.so",
+        "libreact_codegen_safeareacontext.so"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        "rn-folly/LICENSE"
+      ],
+      "evidence": "compiled sources (Conv.cpp, Format.cpp, json/dynamic.cpp, json.cpp, lang/Exception.cpp paths under third-party-ndk/folly) in libreactnative (2247 folly symbols) and libjsi (979); header-only templates (weak symbols) in libhermestooling (24), libappmodules (60), libreact_codegen_safeareacontext (153)",
+      "refNote": "LICENSE also has an MIT section for folly/external/farmhash, which React Native does not compile"
+    },
+    {
+      "name": "glog",
+      "version": "0.3.5",
+      "partOf": "React Native",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libjsi.so",
+        "libreactnative.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "rn-glog/COPYING"
+      ],
+      "evidence": "glog-0.3.5/src/logging.cc, utilities.cc, vlog_is_on.cc paths; 151 google:: symbols defined in libreactnative, 137 in libjsi (LogMessage, LogSink, CheckOpMessageBuilder)",
+      "refNote": "COPYING holds two BSD-3-Clause notices (Google 2008; Jouni Malinen for gettimeofday in utilities.cc)"
+    },
+    {
+      "name": "LLVM compiler-rt builtins",
+      "version": "NDK r27 (static), llvm-project d8003a456d14",
+      "partOf": "the Android NDK",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libappmodules.so",
+        "libc++_shared.so",
+        "libfbjni.so",
+        "libhermestooling.so",
+        "libhermesvm.so",
+        "libjsi.so",
+        "libnative-filters.so",
+        "libnative-imagetranscoder.so",
+        "libreact_codegen_safeareacontext.so",
+        "libreactnative.so",
+        "libimagepipeline.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "llvm-compiler-rt/LICENSE.TXT"
+      ],
+      "evidence": "__emutls_get_address defined in libc++_shared, libnative-filters, libnative-imagetranscoder; the NDK links libclang_rt.builtins into every .so (hidden, so not visible elsewhere)",
+      "refNote": "LLVM exception: code embedded by compiling needs no notice; listed for completeness"
+    },
+    {
+      "name": "LLVM libc++",
+      "version": "NDK r27-beta1 (11883388), clang 18.0.1/18.0.2, llvm-project d8003a456d14",
+      "partOf": "the Android NDK",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libc++_shared.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "llvm-libcxx/LICENSE.TXT"
+      ],
+      "evidence": "libc++_shared.so exports 1912 std::__ndk1 symbols; NDK note r27-beta1 build 11883388; byte-identical in react-android 0.88.1 and fbjni 0.7.0 AARs; header/inline libc++ code also in every C++ lib",
+      "refNote": "license fetched at android toolchain/llvm-project d8003a456d (the commit in .comment); r522817b may add cherry-picks on top, which do not touch LICENSE.TXT"
+    },
+    {
+      "name": "LLVM libc++abi",
+      "version": "NDK r27-beta1 (in libc++_shared) and r27b 12297006 (static in Fresco libs), llvm-project d8003a456d14",
+      "partOf": "the Android NDK",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libc++_shared.so",
+        "libnative-filters.so",
+        "libnative-imagetranscoder.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "llvm-libcxxabi/LICENSE.TXT"
+      ],
+      "evidence": "__cxa_*, __gxx_personality_v0 and 89 itanium_demangle strings in libc++_shared, libnative-filters and libnative-imagetranscoder (the two Fresco libs link the C++ runtime statically)"
+    },
+    {
+      "name": "LLVM libunwind",
+      "version": "NDK r27 (static), llvm-project d8003a456d14",
+      "partOf": "the Android NDK",
+      "host": "maven:com.facebook.react:react-android",
+      "libs": [
+        "libappmodules.so",
+        "libc++_shared.so",
+        "libfbjni.so",
+        "libhermestooling.so",
+        "libhermesvm.so",
+        "libjsi.so",
+        "libnative-filters.so",
+        "libnative-imagetranscoder.so",
+        "libreact_codegen_safeareacontext.so",
+        "libreactnative.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "llvm-libunwind/LICENSE.TXT"
+      ],
+      "evidence": "18 'libunwind: ...' DWARF error strings in every lib except libimagepipeline; symbols hidden (statically linked by the NDK)"
+    },
+    {
+      "name": "Babel's helper functions",
+      "version": "",
+      "partOf": "the app's JavaScript",
+      "host": "npm-build:@babel/helpers",
+      "libs": [],
+      "license": "MIT",
+      "files": [
+        "npm:@babel/helpers/LICENSE"
+      ],
+      "evidence": "the release bundle holds Babel helpers inline (e.g. 217 copies of _interopRequireWildcard)"
+    },
+    {
+      "name": "Abseil (abseil-cpp)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        "webrtc-abseil-cpp/LICENSE"
+      ],
+      "evidence": "4 ../../third_party/abseil-cpp/absl paths (strings/escaping.cc, raw_hash_set.h, throw_delegate.cc), 'absl::StringResizeAndOverwrite'.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party (the repo WebRTC checks out as third_party/).",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "BoringSSL (incl. fiat-crypto)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        "webrtc-boringssl/LICENSE",
+        "webrtc-boringssl/fiat-LICENSE"
+      ],
+      "evidence": "159 ../../third_party/boringssl/src paths (ssl, crypto/x509, fipsmodule, p_mldsa.cc, p_ed25519.cc), 'X25519MLKEM768', 'ML-DSA-65', CRYPTOGAMS ARMv8 asm banners by appro@openssl.org; fiat field code is used by the X25519/Ed25519 code present.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. The main LICENSE says compiled BoringSSL is Apache-2.0; the Go-licensed part is test code only.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "dav1d (AV1 decoder)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-2-Clause",
+      "files": [
+        "webrtc-dav1d/COPYING",
+        "webrtc-dav1d/PATENTS"
+      ],
+      "evidence": "'dav1d-worker' (thread name set inside libdav1d), 6 Dav1dDecoder strings, ../../modules/video_coding/codecs/av1/dav1d_decoder.cc.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's master branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/videolan/dav1d.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "fft (Mark Olesen, mixed-radix FFT)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "dtoa",
+      "files": [
+        "webrtc-fft/LICENSE",
+        "webrtc-fft/README.chromium"
+      ],
+      "evidence": "README.chromium says it is used only by audio_processing/vad; ../../modules/audio_processing/vad/voice_activity_detector.cc is in the strings. License id as README.chromium states it ('dtoa').",
+      "confidence": "inferred"
+    },
+    {
+      "name": "G.711 A-law/u-law (SpanDSP)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "LicenseRef-Public-Domain-SpanDSP",
+      "files": [
+        "webrtc-g711/LICENSE",
+        "webrtc-g711/README.chromium"
+      ],
+      "evidence": "../../modules/audio_coding/codecs/g711/audio_encoder_pcm.cc (PCMU/PCMA encoder, which calls modules/third_party/g711).",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "G.722 (SpanDSP, CMU)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "LicenseRef-Public-Domain-SpanDSP",
+      "files": [
+        "webrtc-g722/LICENSE",
+        "webrtc-g722/README.chromium"
+      ],
+      "evidence": "'WebRtcG722_CreateEncoder', 'WebRtcG722_EncoderInit' (3 strings), ../../modules/audio_coding/codecs/g722/audio_encoder_g722.cc. LICENSE also carries 'Copyright (c) CMU 1993'.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "JNI Zero (jni_zero)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-jni_zero/LICENSE",
+        "webrtc-jni_zero/README.chromium"
+      ],
+      "evidence": "../../third_party/jni_zero/jni_zero.cc, 'jni_zero crashing due to uncaught Java exception'; jar has 26 org/jni_zero classes and J/N; exports Java_J_N_*.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/jni_zero.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "libaom (AV1 encoder)",
+      "version": "3.15.0-23-gb7926e61f1",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-2-Clause",
+      "files": [
+        "webrtc-libaom/LICENSE",
+        "webrtc-libaom/PATENTS"
+      ],
+      "evidence": "'AOMedia Project AV1 Encoder 3.15.0-23-gb7926e61f1', 'aom enc worker', 'Cannot find aom option %s'; no 'AV1 Decoder' string (dav1d decodes).",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "libaom third_party/fastfeat (FAST corner detector)",
+      "version": "(inside libaom 3.15.0-23-gb7926e61f1)",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-libaom-fastfeat/LICENSE"
+      ],
+      "evidence": "Not confirmed: no string identifies it; it is compiled only if libaom's global-motion code is in this realtime build. Listed so the notice is not missing if it is.",
+      "confidence": "uncertain"
+    },
+    {
+      "name": "libaom third_party/vector",
+      "version": "(inside libaom 3.15.0-23-gb7926e61f1)",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "MIT",
+      "files": [
+        "webrtc-libaom-vector/LICENSE"
+      ],
+      "evidence": "Inferred, no string: libaom's CRC32C block-hash code is present (one crc32cx/cb/cw/ch routine, poly 0x82f63b78 immediates); libaom's hash-motion code that uses it keeps its tables in this vector library.",
+      "confidence": "inferred"
+    },
+    {
+      "name": "libsrtp",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-libsrtp/LICENSE"
+      ],
+      "evidence": "libsrtp's own strings: '%s: function srtp_unprotect', 'srtp: in stream 0x%x', '%s: initializing null cipher', 'AES-128 counter mode using openssl', 'hmac sha-1 openssl' (built on BoringSSL).",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/chromium/deps/libsrtp.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "libvpx (VP8/VP9)",
+      "version": "v1.17.0-57-gd2413e2ca",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-libvpx/LICENSE",
+        "webrtc-libvpx/PATENTS",
+        "webrtc-libvpx/AUTHORS"
+      ],
+      "evidence": "'WebM Project VP8/VP9 Encoder/Decoder v1.17.0-57-gd2413e2ca' (4 strings), 'vpx enc worker', 'vpx lf worker'.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "libyuv",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-libyuv/LICENSE",
+        "webrtc-libyuv/PATENTS"
+      ],
+      "evidence": "RTC_CHECK strings calling libyuv::I420Rect and libyuv::I420Rotate (libyuv itself carries no strings).",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/libyuv/libyuv.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "LLVM libc++ (Chromium build, std::__Cr)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "webrtc-libcxx/LICENSE.TXT"
+      ],
+      "evidence": "69 std::__Cr typeinfo names (NSt4__Cr8ios_baseE ...), 94 'libc++ Hardening assertion' strings; no libc++_shared.so in NEEDED (statically linked).",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx. The LLVM exception waives the attribution terms for portions embedded in compiled object code.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "LLVM libc++abi",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "webrtc-libcxxabi/LICENSE.TXT"
+      ],
+      "evidence": "2 ../../third_party/libc++abi/src/src paths.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "LLVM libunwind",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+      "files": [
+        "webrtc-libunwind/LICENSE.TXT"
+      ],
+      "evidence": "19 'libunwind:' strings (e.g. 'libunwind: malformed DW_CFA_def_cfa DWARF unwind'), '_Unwind_Resume() can't return'. Whether it is Chromium's copy or the toolchain's is not visible; the license is the same.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind.",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "Ooura FFT (fft4g, fft_size_128/256)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "LicenseRef-takuya-ooura",
+      "files": [
+        "webrtc-ooura/LICENSE",
+        "webrtc-ooura/README.chromium"
+      ],
+      "evidence": "Inferred: AEC3 is present (7 modules/audio_processing/aec3 paths) and its FFT is Ooura's fft_size_128; a float table matching Ooura's rdft_wk3ri_first start is in rodata.",
+      "confidence": "inferred"
+    },
+    {
+      "name": "Opus",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-opus/COPYING"
+      ],
+      "evidence": "60 ../../third_party/opus/src paths (silk, celt, src), ~64 Opus/SILK/CELT 'assertion failed:' strings, WebRtcOpus_* calls.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Source host: chromium.googlesource.com/chromium/deps/opus (the mirror Chromium builds from). COPYING also names the Opus royalty-free patent licenses (IETF IPR 1524, 1914, 1526).",
+      "confidence": "confirmed"
+    },
+    {
+      "name": "PFFFT",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "LicenseRef-pffft",
+      "files": [
+        "webrtc-pffft/LICENSE",
+        "webrtc-pffft/README.chromium"
+      ],
+      "evidence": "Inferred: FFTPACK factor table {4,2,3,5,0} in rodata (pffft rffti1_ps/cffti1_ps); AGC2 is present (6 agc2 paths) and its RNN VAD uses PFFFT. README.chromium names the license 'pffft' (FFTPACKv5/UCAR BSD-style terms).",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/pffft (README.chromium at main says v1.0.0, rev 02fe7715).",
+      "confidence": "inferred"
+    },
+    {
+      "name": "RNNoise (RNN VAD weights and tansig table)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "BSD-3-Clause",
+      "files": [
+        "webrtc-rnnoise/COPYING",
+        "webrtc-rnnoise/README.chromium"
+      ],
+      "evidence": "Inferred: RNNoise tansig table (0.0, 0.039979, 0.079830, 0.119427 ...) in rodata; AGC2 adaptive digital controller present, whose RNN VAD uses third_party/rnnoise weights.",
+      "refNote": "The commit this build pins is set in WebRTC/Chromium DEPS, which is code and was not read; fetched at the project's main branch on 2026-12-29 instead. License files of this project change rarely. Fetched from chromium/src/third_party/rnnoise (static copy, README.chromium rev 91ef401f).",
+      "confidence": "inferred"
+    },
+    {
+      "name": "spl_sqrt_floor (Wilco Dijkstra)",
+      "version": "",
+      "partOf": "WebRTC",
+      "host": "maven:org.jitsi:webrtc",
+      "libs": [
+        "libjingle_peerconnection_so.so"
+      ],
+      "license": "SPL-SQRT-FLOOR",
+      "files": [
+        "webrtc-spl_sqrt_floor/LICENSE",
+        "webrtc-spl_sqrt_floor/README.chromium"
+      ],
+      "evidence": "Not confirmed: no string or table identifies it. It belongs to common_audio's signal-processing library, which the VAD and legacy AGC present use (common_audio/vad/vad.cc, gain_control_impl.cc); whether this one routine is linked cannot be told from a stripped binary. The file says public domain.",
+      "confidence": "uncertain"
+    }
+  ],
+  "replace": [
+    {
+      "for": "maven:com.facebook.fresco:*",
+      "version": "3.7.0",
+      "files": [
+        "fresco-natives/LICENSE"
+      ]
+    },
+    {
+      "for": "maven:com.facebook.hermes:hermes-android",
+      "version": "260318099.0.5",
+      "files": [
+        "hermes/LICENSE"
+      ]
+    },
+    {
+      "for": "maven:com.facebook.react:react-android",
+      "version": "0.88.1",
+      "files": [
+        "react-native/LICENSE"
+      ]
+    },
+    {
+      "for": "npm:@react-native/*",
+      "version": "0.88.1",
+      "files": [
+        "react-native/LICENSE"
+      ],
+      "note": "published from the facebook/react-native repository, whose root LICENSE they carry no copy of"
+    },
+    {
+      "for": "maven:com.facebook.yoga:proguard-annotations",
+      "version": "1.19.0",
+      "files": [
+        "yoga/LICENSE"
+      ]
+    },
+    {
+      "for": "maven:com.facebook.infer.annotation:infer-annotation",
+      "version": "0.18.0",
+      "files": [
+        "infer/LICENSE"
+      ]
+    },
+    {
+      "for": "npm:metro-runtime",
+      "version": "0.87.4",
+      "files": [
+        "metro/LICENSE"
+      ],
+      "note": "published from the facebook/metro repository (root LICENSE)"
+    },
+    {
+      "for": "icons:@mdi/js",
+      "version": "7.4.47",
+      "files": [
+        "mdi-js/LICENSE"
+      ],
+      "keepStandard": true
+    },
+    {
+      "for": "maven:com.parse.bolts:bolts-tasks",
+      "version": "1.4.0",
+      "files": [
+        "bolts-tasks/LICENSE",
+        "bolts-tasks/PATENTS"
+      ],
+      "license": "BSD-3-Clause",
+      "why": "the POM says only \"BSD License\"; the LICENSE at tag 1.4.0 is the 3-clause BSD text (with a PATENTS grant beside it)"
+    },
+    {
+      "for": "maven:androidx.datastore:datastore-preferences-external-protobuf",
+      "version": "1.1.7",
+      "files": [
+        "protobuf/LICENSE"
+      ],
+      "note": "the jar bundles protobuf's Java lite runtime 4.28.2 (RuntimeVersion.class)"
+    },
+    {
+      "for": "maven:com.google.code.findbugs:jsr305",
+      "version": "3.0.2",
+      "files": [
+        "jsr305/LICENSE-jsr305.txt",
+        "jsr305/LICENSE-BSD-3-Clause.txt"
+      ],
+      "license": "BSD-3-Clause",
+      "why": "the POM says Apache-2.0; JSR 305's own statement (FindBugs, LICENSE-jsr305.txt) and Google's notice list say the New (3-clause) BSD license"
+    }
+  ],
+  "js": [
+    {
+      "file": "@react-native/js-polyfills/console.js",
+      "name": "Node.js's util.inspect",
+      "partOf": "React Native",
+      "license": "MIT"
+    },
+    {
+      "file": "react-native/Libraries/Animated/bezier.js",
+      "name": "bezier-easing (Gaëtan Renaudeau)",
+      "partOf": "React Native",
+      "license": "MIT",
+      "addStandard": "MIT"
+    },
+    {
+      "file": "react-native/Libraries/Blob/URL.js",
+      "name": "URL pattern from Diego Perini's gist",
+      "partOf": "React Native",
+      "license": "MIT",
+      "addStandard": "MIT"
+    },
+    {
+      "file": "react-native/src/private/webapis/dom/abort-api/AbortController.js",
+      "name": "abort-controller (Toru Nagashima)",
+      "partOf": "React Native",
+      "license": "MIT"
+    },
+    {
+      "file": "react-native/src/private/webapis/dom/abort-api/AbortSignal.js",
+      "sameAs": "react-native/src/private/webapis/dom/abort-api/AbortController.js"
+    },
+    {
+      "file": "react-native/src/private/webapis/geometry/DOMRect.js",
+      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments"
+    },
+    {
+      "file": "react-native/src/private/webapis/geometry/DOMRectReadOnly.js",
+      "notShipped": "a documentation comment quoted from MDN (CC-BY-SA 2.5); the app ships the bundle as Hermes bytecode, which keeps no comments"
+    }
+  ],
+  "sources": {
+    "bolts-tasks/LICENSE": {
+      "url": "https://raw.githubusercontent.com/BoltsFramework/Bolts-Android/1.4.0/LICENSE",
+      "ref": "1.4.0",
+      "sha256": "9e69750c616877af2dec86f961a53e39324c3655e25b1d6ceed06e9661ec072b",
+      "fetched": "2026-12-29"
+    },
+    "bolts-tasks/PATENTS": {
+      "url": "https://raw.githubusercontent.com/BoltsFramework/Bolts-Android/1.4.0/PATENTS",
+      "ref": "1.4.0",
+      "sha256": "3771c3a91bc856f48304c6ac6be2bc07fc6c4826c2f6cdf9a5acc63e7982dcbe",
+      "fetched": "2026-12-29"
+    },
+    "fresco-natives/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/fresco/v3.7.0/LICENSE",
+      "ref": "v3.7.0",
+      "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
+      "fetched": "2026-12-29"
+    },
+    "hermes-llvh/LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/external/llvh/LICENSE.txt",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+      "fetched": "2026-12-29"
+    },
+    "hermes/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/hermes/hermes-v260318099.0.5/LICENSE",
+      "ref": "hermes-v260318099.0.5",
+      "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
+      "fetched": "2026-12-29"
+    },
+    "infer/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/infer/infer-annotation-0.18.0/LICENSE",
+      "ref": "infer-annotation-0.18.0",
+      "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+      "fetched": "2026-12-29"
+    },
+    "jsr305/LICENSE-BSD-3-Clause.txt": {
+      "url": "local: com.google.android.gms:play-services-basement 18.9.0 AAR, third_party_licenses.txt bytes 118195+1602 (the \"JSR 305\" entry of its third_party_licenses.json)",
+      "ref": "play-services-basement 18.9.0",
+      "sha256": "fb9bdee1ef51ee85a17d04fda7fbf0ea2af92454b151a252c13cea7a720f3a8b",
+      "fetched": "2026-12-29"
+    },
+    "jsr305/LICENSE-jsr305.txt": {
+      "url": "https://raw.githubusercontent.com/findbugsproject/findbugs/3.0.1/findbugs/licenses/LICENSE-jsr305.txt",
+      "ref": "3.0.1",
+      "sha256": "dd4d25087a6c267b32bad877156edc920e4f1ea666b510e52a1cb05d691add86",
+      "fetched": "2026-12-29"
+    },
+    "libjpeg-turbo/LICENSE.md": {
+      "url": "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/2.1.5.1/LICENSE.md",
+      "ref": "2.1.5.1",
+      "sha256": "60c756742db3ad1913304e8b13f0e86e22e51adb50cc0b3333c163f7e45ceec1",
+      "fetched": "2026-12-29"
+    },
+    "libjpeg-turbo/README.ijg": {
+      "url": "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/2.1.5.1/README.ijg",
+      "ref": "2.1.5.1",
+      "sha256": "4b7b9f8c03bb8d60270dfd12684e70ab21e4abfd27e73905cd1a7c4cae6f5cdb",
+      "fetched": "2026-12-29"
+    },
+    "llvm-compiler-rt/LICENSE.TXT": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/compiler-rt/LICENSE.TXT?format=TEXT",
+      "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
+      "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+      "fetched": "2026-12-29"
+    },
+    "llvm-libcxx/LICENSE.TXT": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/libcxx/LICENSE.TXT?format=TEXT",
+      "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+      "fetched": "2026-12-29"
+    },
+    "llvm-libcxxabi/LICENSE.TXT": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/libcxxabi/LICENSE.TXT?format=TEXT",
+      "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
+      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+      "fetched": "2026-12-29"
+    },
+    "llvm-libunwind/LICENSE.TXT": {
+      "url": "https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/libunwind/LICENSE.TXT?format=TEXT",
+      "ref": "d8003a456d14a3deb8054cdaa529ffbf02d9b262",
+      "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+      "fetched": "2026-12-29"
+    },
+    "mdi-js/LICENSE": {
+      "url": "https://raw.githubusercontent.com/Templarian/MaterialDesign-JS/v7.4.47/LICENSE",
+      "ref": "v7.4.47",
+      "sha256": "3bae6305bcaa6d10219b999f65c342034c2d40b1c0e8567fa08605e73ccba829",
+      "fetched": "2026-12-29"
+    },
+    "metro/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/metro/v0.87.4/LICENSE",
+      "ref": "v0.87.4",
+      "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
+      "fetched": "2026-12-29"
+    },
+    "mpl-2.0/MPL-2.0.txt": {
+      "url": "https://www.mozilla.org/media/MPL/2.0/index.txt",
+      "ref": "2.0",
+      "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "fetched": "2026-12-29"
+    },
+    "okhttp/NOTICE": {
+      "url": "https://raw.githubusercontent.com/square/okhttp/parent-4.9.2/okhttp/src/main/resources/okhttp3/internal/publicsuffix/NOTICE",
+      "ref": "parent-4.9.2",
+      "sha256": "8a9c58fbded5ea3474315e4a9824ca8b1486098a1a03e897e0b19419d5e1876a",
+      "fetched": "2026-12-29"
+    },
+    "protobuf/LICENSE": {
+      "url": "https://raw.githubusercontent.com/protocolbuffers/protobuf/v28.2/LICENSE",
+      "ref": "v28.2",
+      "sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
+      "fetched": "2026-12-29"
+    },
+    "react-native/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/react-native/v0.88.1/LICENSE",
+      "ref": "v0.88.1",
+      "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
+      "fetched": "2026-12-29"
+    },
+    "rn-boost/LICENSE_1_0.txt": {
+      "url": "https://raw.githubusercontent.com/boostorg/boost/boost-1.83.0/LICENSE_1_0.txt",
+      "ref": "boost-1.83.0",
+      "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "fetched": "2026-12-29"
+    },
+    "rn-double-conversion/AUTHORS": {
+      "url": "https://raw.githubusercontent.com/google/double-conversion/v1.1.6/AUTHORS",
+      "ref": "v1.1.6",
+      "sha256": "44c585160fb225c11ddbe5aa8e22dbf40c7bf239afb6a5146b5824724c4343f1",
+      "fetched": "2026-12-29"
+    },
+    "rn-double-conversion/LICENSE": {
+      "url": "https://raw.githubusercontent.com/google/double-conversion/v1.1.6/LICENSE",
+      "ref": "v1.1.6",
+      "sha256": "4af93c12062c58058378de2397dc1c92bbff9ddfb1d583a01c84127557ce97ca",
+      "fetched": "2026-12-29"
+    },
+    "rn-fast-float/LICENSE-APACHE": {
+      "url": "https://raw.githubusercontent.com/fastfloat/fast_float/v8.0.0/LICENSE-APACHE",
+      "ref": "v8.0.0",
+      "sha256": "097a889aa954d04e088b790b10a4014d6189561d0a6013935a73ce3d4ddaaf06",
+      "fetched": "2026-12-29"
+    },
+    "rn-fast-float/LICENSE-BOOST": {
+      "url": "https://raw.githubusercontent.com/fastfloat/fast_float/v8.0.0/LICENSE-BOOST",
+      "ref": "v8.0.0",
+      "sha256": "8d8291caf1cee26d23acf3eb67c9f9a2d58f1c681b16a4fbe8cbfb9e3c0b5a9b",
+      "fetched": "2026-12-29"
+    },
+    "rn-fast-float/LICENSE-MIT": {
+      "url": "https://raw.githubusercontent.com/fastfloat/fast_float/v8.0.0/LICENSE-MIT",
+      "ref": "v8.0.0",
+      "sha256": "e562f3f974ced7e69dd1db77b820b36bcf8f30377f1aa105723fba449c53c4e6",
+      "fetched": "2026-12-29"
+    },
+    "rn-folly/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/folly/v2024.11.18.00/LICENSE",
+      "ref": "v2024.11.18.00",
+      "sha256": "2206c00af7013581ae0d7c8c8a0089f02fab621913daac019b32336bd4d1e1db",
+      "fetched": "2026-12-29"
+    },
+    "rn-glog/COPYING": {
+      "url": "https://raw.githubusercontent.com/google/glog/v0.3.5/COPYING",
+      "ref": "v0.3.5",
+      "sha256": "0fc497129c5c69ff6f22da6933c7e4aaef082fde8437fd57680c2780100772a4",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-abseil-cpp/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/abseil-cpp/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-boringssl/LICENSE": {
+      "url": "https://boringssl.googlesource.com/boringssl/+/refs/heads/main/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-boringssl/fiat-LICENSE": {
+      "url": "https://boringssl.googlesource.com/boringssl/+/refs/heads/main/third_party/fiat/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-dav1d/COPYING": {
+      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/refs/heads/master/COPYING?format=TEXT",
+      "ref": "master",
+      "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-dav1d/PATENTS": {
+      "url": "https://chromium.googlesource.com/external/github.com/videolan/dav1d/+/refs/heads/master/doc/PATENTS?format=TEXT",
+      "ref": "master",
+      "sha256": "335eca574598bf4ca181b12f708d6669e5a5e78c8e1513e5b35fa1f03901484b",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-fft/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/fft/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "6fdbabd2c95c5efc6f1e46175278239afb9343120a3022ed0e0cb04267a6aeb3",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-fft/README.chromium": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/fft/README.chromium",
+      "ref": "v155.0.1",
+      "sha256": "f656f4c66749cae59dc5daaa9a477b39e2d28758f292cfd82a5d1ab900e303d7",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-g711/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/g711/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "b29c8f13f91feb2dab7d6655444369fa9f29c0d7121a52dab90ff97e40343a85",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-g711/README.chromium": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/g711/README.chromium",
+      "ref": "v155.0.1",
+      "sha256": "5d57cb71736037846f858d4db1cd28ce20443b81a84a8af6ceae2e7662a37be6",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-g722/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/g722/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "61862327fd00d6a4deb2c1276577782c2500f4fe103e072018fc369d8e37e876",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-g722/README.chromium": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/modules/third_party/g722/README.chromium",
+      "ref": "v155.0.1",
+      "sha256": "e0d7a24ab30fb0fd49165e0f30c1171be418cec109997e2152f3b3daf1bba589",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-jni_zero/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/jni_zero/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "57faf03e216d5628169a779df31a842347e55c8e6567e1107b6cb8fb90175b59",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-jni_zero/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/jni_zero/README.chromium?format=TEXT",
+      "ref": "main",
+      "sha256": "ce77235b508cceb4b5dfcd1903cf28262f902f5a2312fe8248658aec049873b7",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libaom-fastfeat/LICENSE": {
+      "url": "https://aomedia.googlesource.com/aom/+/b7926e61f1/third_party/fastfeat/LICENSE?format=TEXT",
+      "ref": "b7926e61f1",
+      "sha256": "499041ddee5227b6f29ca06c17803e5fe24d60f243c69635cd76b7ba08d0ddd5",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libaom-vector/LICENSE": {
+      "url": "https://aomedia.googlesource.com/aom/+/b7926e61f1/third_party/vector/LICENSE?format=TEXT",
+      "ref": "b7926e61f1",
+      "sha256": "ff6c857ce2708e87701323078aef115c1872a1f80a9649f86dc899b48083bc60",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libaom/LICENSE": {
+      "url": "https://aomedia.googlesource.com/aom/+/b7926e61f1/LICENSE?format=TEXT",
+      "ref": "b7926e61f1",
+      "sha256": "4764a286d8b2faeaf42f4418e7d7a28d58fc8fd4d00a3d0a7f44b0a4099de7f2",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libaom/PATENTS": {
+      "url": "https://aomedia.googlesource.com/aom/+/b7926e61f1/PATENTS?format=TEXT",
+      "ref": "b7926e61f1",
+      "sha256": "661fb8e504744e95587b556b94a58343448300606a41bea8c7a9b97125696e61",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libcxx/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx/+/refs/heads/main/LICENSE.TXT?format=TEXT",
+      "ref": "main",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libcxxabi/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi/+/refs/heads/main/LICENSE.TXT?format=TEXT",
+      "ref": "main",
+      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libsrtp/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/deps/libsrtp/+/refs/heads/main/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "8e19d42a1eec9561f3f347253ddf2e385c55f392f025bb0fd41b88dbf38db5ae",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libunwind/LICENSE.TXT": {
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind/+/refs/heads/main/LICENSE.TXT?format=TEXT",
+      "ref": "main",
+      "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libvpx/AUTHORS": {
+      "url": "https://chromium.googlesource.com/webm/libvpx/+/d2413e2ca/AUTHORS?format=TEXT",
+      "ref": "d2413e2ca",
+      "sha256": "8a98b560e5314713550e6d3ba2d8acf3ef54dfc870fc448bef08a7c57648a0bd",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libvpx/LICENSE": {
+      "url": "https://chromium.googlesource.com/webm/libvpx/+/d2413e2ca/LICENSE?format=TEXT",
+      "ref": "d2413e2ca",
+      "sha256": "8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libvpx/PATENTS": {
+      "url": "https://chromium.googlesource.com/webm/libvpx/+/d2413e2ca/PATENTS?format=TEXT",
+      "ref": "d2413e2ca",
+      "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libyuv/LICENSE": {
+      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-libyuv/PATENTS": {
+      "url": "https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/PATENTS?format=TEXT",
+      "ref": "main",
+      "sha256": "4da84211f947c6f9f7dd8fbce513e1522e01833407ae732b8c9a2bbb75fed495",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-ooura/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/common_audio/third_party/ooura/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "25b7731b70c77ecd5f3bb19303fbaa99be18860f81d44f71da670fdcd04829db",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-ooura/README.chromium": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/common_audio/third_party/ooura/README.chromium",
+      "ref": "v155.0.1",
+      "sha256": "80392fe13803dcea137e4c7fb5f3f6d78f66c12269c89b046c660b12d5061538",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-opus/COPYING": {
+      "url": "https://chromium.googlesource.com/chromium/deps/opus/+/refs/heads/main/COPYING?format=TEXT",
+      "ref": "main",
+      "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pffft/LICENSE": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/pffft/LICENSE?format=TEXT",
+      "ref": "main",
+      "sha256": "a46200592eb193853527250da098e6bb0c75424e7a2c7db8da526c4f301c3d88",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-pffft/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/pffft/README.chromium?format=TEXT",
+      "ref": "main",
+      "sha256": "6ca4064de15c9e0f36e64bf34eeadb53327e7d06f78bea488b7e231313b5d3c4",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-rnnoise/COPYING": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/rnnoise/COPYING?format=TEXT",
+      "ref": "main",
+      "sha256": "e2f59ff41d9d03adc3dcf3deff170f8c8cf4a6eb4a9b174762a7656d23200ffa",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-rnnoise/README.chromium": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/+/refs/heads/main/rnnoise/README.chromium?format=TEXT",
+      "ref": "main",
+      "sha256": "396a75a64c73e0348967bc08460b19fab2829b04368088f8cd61dfed47d4d7eb",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-spl_sqrt_floor/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/common_audio/third_party/spl_sqrt_floor/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "41d791701e3e1c1073470403de7e342442d1e6a2af72681023b13a2f45f2125c",
+      "fetched": "2026-12-29"
+    },
+    "webrtc-spl_sqrt_floor/README.chromium": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/common_audio/third_party/spl_sqrt_floor/README.chromium",
+      "ref": "v155.0.1",
+      "sha256": "292b6fa1147d681f40ff6ff81cccbca4e933ab06ef0212e5d589ddccc6ed2d69",
+      "fetched": "2026-12-29"
+    },
+    "webrtc/AUTHORS": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/AUTHORS",
+      "ref": "v155.0.1",
+      "sha256": "a06c2ce36ff39a2ffbd3ba1b40a69e5ccb805d8f83dafb51dd68e4492b059a7c",
+      "fetched": "2026-12-29"
+    },
+    "webrtc/LICENSE": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/LICENSE",
+      "ref": "v155.0.1",
+      "sha256": "ab00a482b6a3902e40211b43c5d0441962ea99b6cc7c25c0f243fa270b78d482",
+      "fetched": "2026-12-29"
+    },
+    "webrtc/PATENTS": {
+      "url": "https://raw.githubusercontent.com/jitsi/webrtc/v155.0.1/PATENTS",
+      "ref": "v155.0.1",
+      "sha256": "01462e2068d1a04c2274f3389773014c14ed9bc3446b28303543bd3e3c064145",
+      "fetched": "2026-12-29"
+    },
+    "yoga/LICENSE": {
+      "url": "https://raw.githubusercontent.com/facebook/yoga/v1.19.0/LICENSE",
+      "ref": "v1.19.0",
+      "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+      "fetched": "2026-12-29"
+    }
+  }
+}
