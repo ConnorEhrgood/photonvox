@@ -1811,7 +1811,9 @@
       "id": "web-snippets",
       "what": "Code in React Native based on web pages: a C++ template inspired by a Stack Overflow answer (a/76255307), and reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9)",
       "why": "There is no license text: a Stack Overflow answer's CC BY-SA version depends on its date, and what the short links point to was not read (web pages).",
-      "close": "the owner's decision, or reading what the links point to."
+      "close": "the owner's decision, or reading what the links point to.",
+      "accepted": true,
+      "covers": "8bb95e2e2e3984aa"
     }
   ],
   "apkFiles": [

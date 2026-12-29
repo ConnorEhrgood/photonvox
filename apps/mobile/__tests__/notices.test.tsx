@@ -88,8 +88,8 @@ const EMBEDDED: Record<string, string[]> = {
   'npm-build:@babel/helpers': ["Babel's helper functions"],
 }
 const GAPS = ['google-sdk-terms', 'jitsi-copyright', 'branch-texts', 'stack-overflow', 'hermes-js', 'android-copies', 'web-snippets']
-/** The accepted groups: three on their own, and those under the listing policy. */
-const ACCEPTED = ['google-sdk-terms', 'jitsi-copyright', 'branch-texts', 'stack-overflow', 'hermes-js', 'android-copies']
+/** The accepted groups: four on their own, and those under the listing policy. */
+const ACCEPTED = ['google-sdk-terms', 'jitsi-copyright', 'branch-texts', 'stack-overflow', 'hermes-js', 'android-copies', 'web-snippets']
 /**
  * The third copy of the pin (make-notices.mjs PINNED_ACCEPTED and PINNED_OPEN): each accepted group's covers, whether it is under the
  * listing policy, its exact members, and the open groups. It changes only when a group is accepted or closed for real, or the digest is made
@@ -155,8 +155,15 @@ const PIN: { accepted: Record<string, { covers: string; under?: string; members:
         'embedded:Two browser checks after Stack Overflow answers (a/16459606, a/398120)',
       ],
     },
+    'web-snippets': {
+      covers: '8bb95e2e2e3984aa',
+      members: [
+        'embedded:A C++ template inspired by a Stack Overflow answer (a/76255307)',
+        'embedded:Reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9)',
+      ],
+    },
   },
-  open: ['web-snippets'],
+  open: [],
 }
 
 describe('the notices data is what the app ships', () => {
@@ -422,11 +429,7 @@ for (const change of ${JSON.stringify(changes)}) {
   let manifest = m.readManifest()
   const android = JSON.parse(android0)
   let list
-  if (change === 'SIGN_ALL') {
-    // Every group not accepted yet marked accepted in the right form, covering what each holds now: the pin does not hold them.
-    const state = m.build(sources, JSON.parse(android0), m.readManifest()).gapState
-    for (const g of manifest.m.gaps) if (g.accepted === undefined) Object.assign(g, { accepted: true, covers: state.find((x) => x.id === g.id).digest })
-  } else if (change.startsWith('RECOMPUTE:')) {
+  if (change.startsWith('RECOMPUTE:')) {
     // The change, then every accepted group's covers made to match it again with the script's own function (review 4's plant B).
     new Function('manifest', 'android', 'm', change.slice(10))(manifest, android, m)
     const state = m.build(sources, android, JSON.parse(JSON.stringify(manifest))).gapState
@@ -486,7 +489,7 @@ process.stdout.write(JSON.stringify(out))`)
       // Review 3: an acceptance holds only for what its group held when it was accepted (the adversary's MOVE and COPY plants, a member
       // added, an entry newly marked, the words edited): each voids it.
       ['for (const e of [...manifest.m.embedded, ...manifest.m.js, ...manifest.m.replace]) if (e.gap !== undefined && !["google-sdk-terms", "jitsi-copyright", "stack-overflow"].includes(e.gap)) { if (e.open !== undefined) e.gap = "stack-overflow"; else delete e.gap }; manifest.m.gaps = manifest.m.gaps.filter((g) => g.accepted !== undefined)', 'gap stack-overflow changed after it was accepted'],
-      ['const s = manifest.m.gaps.find((g) => g.id === "jitsi-copyright"); for (const g of manifest.m.gaps) if (g.accepted === undefined) Object.assign(g, { accepted: true, covers: s.covers })', 'gap web-snippets changed after it was accepted'],
+      ['manifest.m.gaps.find((g) => g.id === "web-snippets").covers = manifest.m.gaps.find((g) => g.id === "jitsi-copyright").covers', 'gap web-snippets changed after it was accepted'],
       ['manifest.m.gaps.find((g) => g.id === "google-sdk-terms").members.push("maven:com.google.firebase:firebase-messaging")', 'gap google-sdk-terms changed after it was accepted'],
       ['manifest.m.embedded.find((e) => e.name === "Opus").gap = "jitsi-copyright"', 'gap jitsi-copyright changed after it was accepted'],
       ['manifest.m.gaps.find((g) => g.id === "stack-overflow").why += " (edited)"', 'gap stack-overflow changed after it was accepted'],
@@ -496,7 +499,7 @@ process.stdout.write(JSON.stringify(out))`)
       // Review 4: plant A (open entries unmarked and the open groups deleted), plant B (an open item moved under an accepted group and the
       // covers recomputed with the script's own function), plant C (a third answer's line under the accepted group, with and without the
       // covers recomputed): each fails in make-notices itself.
-      ['for (const e of [...manifest.m.embedded, ...manifest.m.js, ...manifest.m.androidSources, ...manifest.m.replace]) if (e.gap !== undefined && !["google-sdk-terms", "jitsi-copyright", "stack-overflow"].includes(e.gap)) { delete e.gap; delete e.open }; manifest.m.gaps = manifest.m.gaps.filter((g) => g.accepted !== undefined)', 'the open groups (none) are not the ones pinned in make-notices.mjs'],
+      ['for (const e of [...manifest.m.embedded, ...manifest.m.js, ...manifest.m.androidSources, ...manifest.m.replace]) if (e.gap !== undefined && !["google-sdk-terms", "jitsi-copyright", "stack-overflow"].includes(e.gap)) { delete e.gap; delete e.open }; manifest.m.gaps = manifest.m.gaps.filter((g) => g.accepted !== undefined)', 'gap web-snippets holds 0 member(s), not the 2 pinned when it was accepted'],
       ['RECOMPUTE:manifest.m.embedded.find((e) => e.name.startsWith("es-shims packages")).gap = "stack-overflow"', 'gap stack-overflow holds 3 member(s), not the 2 pinned when it was accepted'],
       ['manifest.m.js.find((j) => j.file.endsWith("debug/src/browser.js")).notices.push("Is opera? http://stackoverflow.com/a/9851769")', 'gap stack-overflow changed after it was accepted'],
       ['RECOMPUTE:manifest.m.js.find((j) => j.file.endsWith("debug/src/browser.js")).notices.push("Is opera? http://stackoverflow.com/a/9851769")', 'gap stack-overflow: its covers is'],
@@ -504,7 +507,9 @@ process.stdout.write(JSON.stringify(out))`)
       // last case below).
       ['m.PINNED_ACCEPTED["google-sdk-terms"].members.push("maven:com.example:extra@1")', 'gap google-sdk-terms holds 7 member(s), not the 8 pinned when it was accepted'],
       ['m.PINNED_ACCEPTED["jitsi-copyright"].covers = "0000000000000000"', 'gap jitsi-copyright: its covers is'],
-      ['m.PINNED_OPEN.splice(m.PINNED_OPEN.indexOf("web-snippets"), 1)', 'the open groups (web-snippets) are not the ones pinned in make-notices.mjs (none)'],
+      ['m.PINNED_OPEN.push("web-snippets")', 'the open groups (none) are not the ones pinned in make-notices.mjs (web-snippets)'],
+      // The mark taken off web-snippets: the group is open again, which the pin does not allow.
+      ['const g = manifest.m.gaps.find((x) => x.id === "web-snippets"); delete g.accepted; delete g.covers', 'the open groups (web-snippets) are not the ones pinned in make-notices.mjs (none)'],
       // The listing policy holds only items under a known, permissive license: not one with no license (web-snippets), not a license made
       // non-permissive, not a policy of another name; and the policy mark taken off a group the pin holds under it.
       ['Object.assign(manifest.m.gaps.find((g) => g.id === "web-snippets"), { accepted: true, covers: "0123456789abcdef", under: "policy" })', 'is not covered by the listing policy'],
@@ -534,7 +539,7 @@ process.stdout.write(JSON.stringify(out))`)
       ['manifest.m.gaps.push({ id: "constructor", what: "a planted group", why: "a planted group", close: "never", accepted: true, covers: "0123456789abcdef" })', 'the accepted groups (android-copies, branch-texts, constructor,'],
       // An acceptance is "accepted": true with "covers", and "under": "policy" only where it applies: a bare string, true as a string, no
       // covers, a covers that is no digest, another field (a name, a date, a reason) are refused.
-      ...['accepted: "yes", covers: "0123456789abcdef"', 'accepted: "true", covers: "0123456789abcdef"', 'accepted: true', 'accepted: true, covers: "not a digest"',
+      ...['accepted: "yes", covers: "0123456789abcdef"', 'accepted: "true", covers: "0123456789abcdef"', 'accepted: true, covers: undefined', 'accepted: true, covers: "not a digest"',
         'accepted: true, covers: "0123456789abcdef", by: "y"', 'accepted: true, covers: "0123456789abcdef", when: "2026-01-01"', 'accepted: true, covers: "0123456789abcdef", who: "someone"',
         'accepted: false, covers: "0123456789abcdef"', 'covers: "0123456789abcdef", under: "policy"',
       ].map((v): [string, string] => [`Object.assign(manifest.m.gaps.find((g) => g.id === "web-snippets"), { ${v} })`, 'gap web-snippets']),
@@ -542,8 +547,8 @@ process.stdout.write(JSON.stringify(out))`)
     const out = drifts(['', ...cases.map(([change]) => change),
       // A module whose only text is its POM's license name and address, in no gap group: refused by --release on its own.
       'const g = manifest.m.gaps.find((x) => x.id === "google-sdk-terms"); g.members = g.members.filter((x) => x !== "maven:com.google.android.gms:play-services-stats")',
-      // An acceptance in the right form takes its group off the refused list, but it is not in the pin.
-      'SIGN_ALL'])
+      // An acceptance in the right form takes its group off the refused list, but it holds only with the pin.
+      'delete m.PINNED_ACCEPTED["web-snippets"]; m.PINNED_OPEN.push("web-snippets")'])
     expect(out[0]).toMatchObject({ drift: [], problems: [] })
     expect(out[0]?.accepted).toEqual(ACCEPTED)
     expect(out[0]?.refused.length).toBe(GAPS.length - ACCEPTED.length)

@@ -1021,8 +1021,15 @@ export const PINNED_ACCEPTED = {
       'embedded:Two browser checks after Stack Overflow answers (a/16459606, a/398120)',
     ],
   },
+  'web-snippets': {
+    covers: '8bb95e2e2e3984aa',
+    members: [
+      'embedded:A C++ template inspired by a Stack Overflow answer (a/76255307)',
+      'embedded:Reflection code based on two short links (tinyurl.com/3vff8lyu, tinyurl.com/vehggzs9)',
+    ],
+  },
 }
-export const PINNED_OPEN = ['web-snippets']
+export const PINNED_OPEN = []
 
 /** The manifest applied to the list: real license files in place of a standard text, the code inside libraries and files, and its checks. */
 export function applyManifest(components, texts, android, sources, manifest) {
