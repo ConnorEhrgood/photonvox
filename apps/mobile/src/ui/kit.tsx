@@ -22,7 +22,7 @@ import type { Theme } from './theme'
 /**
  * primary: the one main action of a view (filled, --accent-strong). secondary: every other action, "Dismiss" too (raised surface with an
  * edge). ghost: the least weight (a tab). danger: destructive or urgent (filled, --danger-strong). call: start or answer a call
- * (filled, --sev-ok, dark text: see Theme.onOk).
+ * (filled, --ok-strong, white words: --on-ok).
  */
 export type ButtonKind = 'primary' | 'secondary' | 'ghost' | 'danger' | 'call'
 
@@ -53,8 +53,7 @@ export function buttonPaint(t: Theme, kind: ButtonKind, state: { selected?: bool
       return { fill, edge: fill, label: t.onDanger, icon: t.onDanger }
     }
     case 'call': {
-      // Pressed, the green moves away from its word's color (toward the text color), so the word reads better, never worse, in both schemes.
-      const fill = pressed ? mix(t.sevOk, 85, t.text) : t.sevOk
+      const fill = pressed ? t.okStrongHover : t.okStrong
       return { fill, edge: fill, label: t.onOk, icon: t.onOk }
     }
     case 'ghost':

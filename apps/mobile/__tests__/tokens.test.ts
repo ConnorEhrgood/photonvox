@@ -226,9 +226,9 @@ function kitPairs(t: Theme): Pair[] {
         const p = buttonPaint(t, kind, { pressed })
         const filled = kind === 'primary' || kind === 'danger' || kind === 'call'
         // A filled button is its fill: at rest the fill itself must stand off the ground. (Under a finger its word still passes 4.5:1;
-        // the web's hover red on a card is a little under 3:1, see the test below.) A secondary button has an edge that must. A ghost
-        // button has neither (it is a word with an icon; the tab bar and its pill say where it is).
-        out.push(...paintPairs(`${kind} button, ${state}, on ${where}`, p, ground, { edge: (filled && !pressed) || kind === 'secondary', iconIsText: true }))
+        // the web's hover red on a card is a little under 3:1, see the test below. The green stands off the ground pressed too.) A secondary
+        // button has an edge that must. A ghost button has neither (it is a word with an icon; the tab bar and its pill say where it is).
+        out.push(...paintPairs(`${kind} button, ${state}, on ${where}`, p, ground, { edge: (filled && (!pressed || kind === 'call')) || kind === 'secondary', iconIsText: true }))
         if (kind === 'secondary' || kind === 'ghost') {
           const s = buttonPaint(t, kind, { selected: true, pressed })
           out.push(...paintPairs(`selected ${kind} button (the soft accent pill), ${state}, on ${where}`, s, ground, { edge: kind === 'secondary' }))
@@ -300,6 +300,12 @@ describe('contrast', () => {
     ['onAccent', 'accentStrongHover', TEXT],
     ['onDanger', 'dangerStrong', TEXT],
     ['onDanger', 'dangerStrongHover', TEXT],
+    ['onOk', 'okStrong', TEXT],
+    ['onOk', 'okStrongHover', TEXT],
+    ['okStrong', 'bg', EDGE],
+    ['okStrong', 'surface', EDGE],
+    ['okStrongHover', 'bg', EDGE],
+    ['okStrongHover', 'surface', EDGE],
     ['sevInfo', 'surface', TEXT],
     ['sevWarning', 'surface', TEXT],
     ['sevError', 'surface', TEXT],
@@ -324,15 +330,46 @@ describe('contrast', () => {
     })
   }
 
-  test('a filled "Answer" or "Call": dark text on the status green, in both themes', () => {
+  test('a filled "Answer" or "Call": white words on the strong green, at rest and pressed, in both themes', () => {
     for (const scheme of SCHEMES) {
       const t = themeFor(scheme)
-      expect(t.onOk).toBe(t.bg)
-      expect(ratio(t.onOk, t.sevOk)).toBeGreaterThanOrEqual(TEXT)
-      // What the app did before, and why it does not now: white on the green.
-      if (scheme === 'dark') expect(ratio(t.onAccent, t.sevOk)).toBeLessThan(2.1)
+      // White, from the tokens (--on-ok), never the page's dark: no dark lettering on a filled green.
+      expect(t.onOk).toBe(tokens[scheme].onOk)
+      expect(t.onOk).toBe('#ffffff')
+      for (const pressed of [false, true]) {
+        const p = buttonPaint(t, 'call', { pressed })
+        expect(p).toEqual({ fill: pressed ? t.okStrongHover : t.okStrong, edge: p.fill, label: t.onOk, icon: t.onOk })
+        expect(ratio(p.label, p.fill)).toBeGreaterThanOrEqual(TEXT)
+        for (const ground of [t.bg, t.surface]) expect(ratio(p.fill, ground)).toBeGreaterThanOrEqual(EDGE)
+      }
     }
-    expect(ratio(tokens.dark.bg, tokens.dark.sevOk)).toBeGreaterThan(9)
+    // Why not the status green: white on it is about 2:1 in the product's (dark) theme.
+    expect(ratio(tokens.dark.onOk, tokens.dark.sevOk)).toBeLessThan(2.1)
+  })
+
+  test('no paint puts words on the status green, and no green fill carries dark words', () => {
+    for (const scheme of SCHEMES) {
+      const t = themeFor(scheme)
+      const greens = new Set([t.sevOk, t.okStrong, t.okStrongHover])
+      const paints: [string, Paint][] = [
+        ...KINDS.flatMap((k) => [false, true].flatMap((pressed) => [false, true].map((selected) => [`${k} pressed=${pressed} selected=${selected}`, buttonPaint(t, k, { pressed, selected })] as [string, Paint]))),
+        ...TONES.flatMap((tone) => [[`${tone} badge`, badgePaint(t, tone)], [`${tone} dashed badge`, badgePaint(t, tone, true)]] as [string, Paint][]),
+        ...(['info', 'warn', 'urgent'] as const).map((tone) => [`${tone} banner`, bannerPaint(t, tone)] as [string, Paint]),
+      ]
+      const bad = paints.filter(([, p]) => p.fill === t.sevOk || (greens.has(p.fill) && (p.label !== t.onOk || p.icon !== t.onOk))).map(([what]) => what)
+      expect(bad).toEqual([])
+      // The scan below sees screens; this sees that the call kind is the one kind with a green fill.
+      expect(paints.filter(([, p]) => greens.has(p.fill)).map(([what]) => what.split(' ')[0])).toEqual(['call', 'call', 'call', 'call'])
+    }
+  })
+
+  test('no screen fills anything with the status green (sevOk is for words, icons, edges and dots)', () => {
+    const FILL = /\b(?:backgroundColor|fill|trackColor|thumbColor)\b[^\n]{0,80}?\bsevOk\b/u
+    expect(FILL.test("backgroundColor: t.sevOk")).toBe(true) // the scan finds what it is for
+    expect(FILL.test("iconColor={t.sevOk}")).toBe(false)
+    const files = [join(ROOT, 'App.tsx'), ...files2(join(ROOT, 'src'), /\.tsx?$/u)]
+    const hits = files.flatMap((f) => readFileSync(f, 'utf8').split('\n').map((line, i) => [`${relative(ROOT, f)}:${i + 1}`, line] as const)).filter(([, line]) => FILL.test(line))
+    expect(hits.map(([where]) => where)).toEqual([])
   })
 
   test('why the selected tab keeps its word in the text color: accent on the soft accent is under 4.5:1', () => {
@@ -347,7 +384,7 @@ describe('contrast', () => {
       const t = themeFor(scheme)
       expect(buttonPaint(t, 'primary')).toMatchObject({ fill: t.accentStrong, label: t.onAccent })
       expect(buttonPaint(t, 'danger')).toMatchObject({ fill: t.dangerStrong, label: t.onDanger })
-      expect(buttonPaint(t, 'call')).toMatchObject({ fill: t.sevOk, label: t.onOk })
+      expect(buttonPaint(t, 'call')).toMatchObject({ fill: t.okStrong, label: t.onOk })
     }
   })
 

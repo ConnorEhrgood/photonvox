@@ -1,4 +1,4 @@
-/* GENERATED from @photon/ui by scripts/sync-vendored.mjs. Do not edit here: change photon-ui, then re-run it. photon-ui 031c370e5fa1 */
+/* GENERATED from @photon/ui by scripts/sync-vendored.mjs. Do not edit here: change photon-ui, then re-run it. photon-ui 158079741a80 */
 /* Photon design tokens. The original colour values are lifted verbatim from PhotonConsole's web/src/index.css so all
    products look identical. Change a token here, not in an app (apps that cannot depend on this package, like
    PhotonConsole, get a vendored copy: `node scripts/sync-vendored.mjs <src> --css`, checked by `--check`). */
@@ -32,6 +32,11 @@
   --danger-strong: #c93c3c;
   --danger-strong-hover: #b53434;
   --on-danger: #fff;
+  /* A filled "go" control (a phone app's Call and Answer): white words on a deeper green of --sev-ok's family (same hue, 153deg).
+     --sev-ok itself is too light to carry white (2:1) and stays a status color only. */
+  --ok-strong: #167f50;
+  --ok-strong-hover: #15774b;
+  --on-ok: #fff;
 
   /* The company's own yellow (the ring in the Photon logo). Identity only: favicon, wordmark, sign-in. Never a status colour. */
   --brand: #f6e55a;
@@ -96,6 +101,8 @@
   --danger: #c62828;
   --danger-strong: #c93c3c;
   --danger-strong-hover: #b53434;
+  --ok-strong: #167f50;
+  --ok-strong-hover: #15774b;
   --sev-info: #1f5fd1;
   --sev-warning: #96590a;
   --sev-error: #c62828;

@@ -4,7 +4,7 @@
 import React from 'react'
 import { AppState, Linking, StyleSheet } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 import { AppShell } from '../src/AppShell'
 import { HubProvider } from '../src/calling/HubProvider'
 import { harness, uuidN } from './helpers/harness'
@@ -13,6 +13,7 @@ import { API, TENANT } from './helpers/harness'
 import { OIDC_BUILD, TENANT2, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
 import type { Routes } from './helpers/signinServer'
 import { SIGNIN_MESSAGES } from '../src/ui/text'
+import { dark } from '../src/ui/tokens'
 
 const IN = uuidN(900)
 
@@ -33,6 +34,17 @@ const press = async (h: Harness, name: string | RegExp): Promise<void> => {
 const has = (name: string | RegExp): boolean => screen.queryByRole('button', { name }) !== null
 const field = (): string => screen.getByLabelText('Pairing code or link').props.value as string
 const text = (t: string | RegExp): boolean => screen.queryByText(t) !== null
+/** How a button is painted as it shows: its fill, the color of its word and the tint of its icon. */
+const paintOf = (name: string): { fill: unknown; word: unknown; icon: unknown } => {
+  const b = screen.getByRole('button', { name })
+  return {
+    fill: (StyleSheet.flatten(b.props.style) as Record<string, unknown>)['backgroundColor'],
+    word: (StyleSheet.flatten(within(b).getByText(name).props.style) as Record<string, unknown>)['color'],
+    icon: within(b).getByTestId(/^icon-/u, { includeHiddenElements: true }).props['tintColor'],
+  }
+}
+/** A filled Call or Answer: white words on the strong green (--on-ok on --ok-strong), never dark words and never the status green. */
+const GO = { fill: dark.okStrong, word: dark.onOk, icon: dark.onOk }
 
 async function mounted(options: Options = {}): Promise<Harness> {
   const h = await harness(options)
@@ -344,6 +356,14 @@ describe('Dialer', () => {
     expect(has('Hang up')).toBe(true)
   })
 
+  test('Call is white words on the strong green', async () => {
+    const h = await mounted()
+    for (const k of ['2', '0', '2']) await press(h, `key ${k}`)
+    expect(paintOf('Call')).toEqual(GO)
+    expect(paintOf('Call').fill).not.toBe(dark.sevOk)
+    expect(paintOf('Call').word).not.toBe(dark.bg)
+  })
+
   test('Call is off while the number is empty', async () => {
     await mounted()
     expect(screen.getByRole('button', { name: 'Call' }).props.accessibilityState.disabled).toBe(true)
@@ -400,6 +420,15 @@ describe('an incoming call', () => {
     await press(h, 'Answer')
     expect(h.gw.last('answer')).toMatchObject({ call_id: IN })
     expect(screen.getByText(/In call/)).toBeTruthy()
+  })
+
+  test('Answer is white words on the strong green, Decline white words on the strong red', async () => {
+    const h = await mounted()
+    await act(async () => h.ring(IN))
+    expect(paintOf('Answer')).toEqual(GO)
+    expect(paintOf('Answer').fill).not.toBe(dark.sevOk)
+    expect(paintOf('Answer').word).not.toBe(dark.bg)
+    expect(paintOf('Decline')).toEqual({ fill: dark.dangerStrong, word: dark.onDanger, icon: dark.onDanger })
   })
 
   test('Decline declines', async () => {

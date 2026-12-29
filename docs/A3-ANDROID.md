@@ -422,7 +422,7 @@ it rests when the app is hidden and no call is up) and a network change drops th
 
 **The look** (2026-12-28): the Photon design guide (photon-ui `DESIGN.md`), dark only: `SCHEME` in `src/ui/theme.ts` is the one switch (the light values stay in the generated tokens; the Android side is `res/values/styles.xml` and `MainApplication`).
 *Tokens:* `node scripts/make-tokens.mjs` writes `src/ui/tokens.ts` from `web/src/tokens.css` (`--accent-soft`, a `color-mix`, becomes the accent at 16% alpha); `tokens.test.ts` fails when the two differ, when a color is typed anywhere else (`src/`,
-Kotlin, `res/`) and when a text or edge pair of the kit (`src/ui/kit.tsx`) is under 4.5:1 or 3:1. Filled buttons are `--accent-strong` or `--danger-strong` under white; Call and Answer are the page's dark on `--sev-ok` (the tokens have no `--on-ok`).
+Kotlin, `res/`) and when a text or edge pair of the kit (`src/ui/kit.tsx`) is under 4.5:1 or 3:1. Filled buttons are `--accent-strong` or `--danger-strong` under white; Call and Answer are white (`--on-ok`) on `--ok-strong` (`--sev-ok` stays a status color).
 A status is a word or a shape with its color, never the color alone.
 *Icons:* Material Design Icons, only the paths in use (`src/ui/icons.ts`; license: `apps/mobile/NOTICE`), each beside its word and hidden from the screen reader (`icons.test.tsx`). `scripts/make-icons.mjs` (its header says how to run it) draws every
 picture: the PNGs `<Icon>` tints (React Native has no SVG; no native code added), the notification icons (`ic_stat_pv_*`, their color `--brand`), the launch picture, the launcher icon and the reviewer's sheet `preview/icons-preview.png`. The launcher

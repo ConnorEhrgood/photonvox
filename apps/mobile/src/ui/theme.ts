@@ -16,19 +16,17 @@ export const SCHEME = 'dark' as Scheme
 /**
  * What a screen can paint with: every token but the brand yellow. That one is identity only (the ring, the launcher icon, the launch
  * screen, the notification color), and inside the app it belongs to brand.ts alone.
+ *
+ * A filled "Answer" or "Call" is the tokens' strong green with white words: okStrong (okStrongHover while pressed) under onOk, like the
+ * blue and the red. sevOk is a status color (a badge, a banner's edge, a dot) and never carries words: white on it is about 2:1.
  */
 export interface Theme extends Omit<Tokens, 'brand'> {
   dark: boolean
-  /**
-   * Text and icon on a control filled with sevOk ("Answer", "Call"). The tokens have no --on-ok and no strong green; white on sevOk is
-   * about 2:1. The page background on sevOk passes in both themes (9.5:1 dark, 5.4:1 light), so that is what the app uses.
-   */
-  onOk: string
 }
 
 export function themeFor(scheme: Scheme): Theme {
   const { brand: _identityOnly, ...c } = scheme === 'light' ? light : dark
-  return { ...c, dark: scheme !== 'light', onOk: c.bg }
+  return { ...c, dark: scheme !== 'light' }
 }
 
 const THEME = themeFor(SCHEME)
