@@ -76,7 +76,7 @@ Settings in the host's `.env`; the code's defaults are in `api/app/config.py`, t
 | `VITE_GATEWAY_ORIGINS` | empty | The gateways the browser softphone may use, set when the web image is built. Empty: no calling in the browser |
 | `OIDC_APP_CLIENT_IDS` | empty | PhotonID sign-in in the Android app; empty: pairing codes only ([A3-SIGNIN.md](docs/A3-SIGNIN.md)) |
 
-**In production,** per the deploy records (not read on the host): `NUMBER_TRANSFERS`, `MOVE_OVER_IMPORT`, `YEALINK_PHONES` and `PHONE_BUTTONS` off; `PUBLISH_HOLD` holds one customer until its
+**In production,** per the deploy records (not read on the host): `NUMBER_TRANSFERS` on since 2026-12-30; `MOVE_OVER_IMPORT`, `YEALINK_PHONES` and `PHONE_BUTTONS` off; `PUBLISH_HOLD` holds one customer until its
 911 evening; `VITE_GATEWAY_ORIGINS` names the live engine's gateway. The value of `MONITOR_ALERTS` there is not recorded. The app's calling also needs a gateway set on the instance
 (`manage set-gateway`), and adding domains needs the engine's own agent to allow it.
 

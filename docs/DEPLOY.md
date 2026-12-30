@@ -43,7 +43,7 @@ From the deploy records; not read on the host when this was written.
 |---|---|---|---|
 | 8fa15f3 | 2026-12-24 04:32 | 0031 | The December audit's release. Hickory held with `PUBLISH_HOLD` |
 | 059aff2 | 2026-12-27 04:10 | 0034 | The second way out for 911, Yealink phones, phone buttons, the spreadsheet importer: all off |
-| **48eb4c0** | **2026-12-28 04:09** | **0035** | Number transfers, off |
+| **48eb4c0** | **2026-12-28 04:09** | **0035** | Number transfers (switched on 2026-12-30 04:08) |
 
 To see what runs now: `curl -s https://api.vox.photonind.com/readyz` (`schema`, `expected`), and the commit of each container:
 `ssh prod 'docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" photonvox-api-1 photonvox-web-1'`.
@@ -293,7 +293,8 @@ delete from problem where kind = 'emergency_second_way';
 
 ## Moving numbers in from another provider (migration 0035)
 
-**Live since 2026-12-28 (48eb4c0), per the deploy record, and switched off.**
+**Live since 2026-12-28 (48eb4c0) and switched on since 2026-12-30, with the proxy file for larger papers in place. No real transfer has been sent yet.**
+While `MONITOR_ALERTS` is off, its three alerts are recorded and not mailed: look at Platform, Transfers.
 
 What it is: docs/PORTING.md. Off by default, and nothing writes a transfer while it is off, so the deploy changes no phone system and sends Telnyx nothing.
 
